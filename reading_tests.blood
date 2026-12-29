@@ -1,0 +1,103 @@
+namespace solstice
+
+fn place_of(name: str) -> Option<Place> { if parse_places(name, false) is .Some(p) { .Some(p.first.clone()) } else { .None } }
+
+fn sure_place(name: str) -> Place { place_of(name) ?? Place { section: .Main, spot: .Whole } }
+
+fn words(text: str) -> Paragraph { Paragraph { content: [.Text(text.clone())] } }
+
+fn block_at(name: str, body: Body) -> Block { Block { at: place_of(name), body: body.clone() } }
+
+fn paragraph_at(name: str, text: str) -> Block { block_at(name, .Paragraph(words(text))) }
+
+fn alone(move block: Block) -> Passage { Passage { block } }
+
+fn word_row(name: str, cells: Vec<(u64, str, str)>) -> Block { block_at(name, .Row(.Blocks([(c.0, [paragraph_at(c.1, c.2)]) for c in cells]))) }
+
+fn a_number(text: str) -> SheetCell { SheetCell { value: if Number.parse(text) is .Some(number) { .Some(.Number(number)) } else { .None } } }
+
+fn a_text(text: str) -> SheetCell { SheetCell { value: .Some(.Text(text.clone())) } }
+
+fn an_area(name: str) -> solstice.excel.Area { solstice.excel.parse_area(name) ?? solstice.excel.Area { top: 0, left: 0, bottom: 0, right: 0 } }
+
+fn harbour_survey() -> Vec<Passage> {
+    let second = Paragraph { content: [.Text("The north wall is unsafe. See the\u{A0}"), .Link { to: "https://example.com", inside: [.Text("standard")] }, .Text("."), .NoteMark { mark: Mark { number: 1 }, at: sure_place("footnotes.p3") }] }
+    [
+        alone(block_at("p1", .Paragraph(Paragraph { kind: .Heading(1), ..words("Harbour survey") }))),
+        Passage {
+            block: block_at("p2", .Paragraph(second)),
+            after: [
+                block_at("footnotes.p3", .Note { mark: Mark { number: 1 }, on: place_of("p2"), paragraph: words("Measured at low tide.") }),
+                Block { body: .Comment { on: place_of("p2"), author: "Ana", date: "2026-05-02", about: "unsafe", text: "Who says so?" } },
+                Block { body: .Change { on: place_of("p2"), kind: .Deletion, author: "Ben", text: "probably ", before: "unsafe" } },
+            ],
+        },
+        alone(block_at("p3", .Paragraph(Paragraph { kind: .Heading(2), label: "2.1", ..words("Repairs") }))),
+        alone(block_at("p4", .Paragraph(Paragraph { kind: .ListItem(1), label: "(a)", ..words("Close the gate.") }))),
+        alone(block_at("p5", .Paragraph(Paragraph { kind: .ListItem(1), label: "(b)", ..words("Run the drain.") }))),
+        alone(block_at("t1", .Table { rows: 3, columns: 3, merged: [an_area("B1:C1"), an_area("A2:A3")] })),
+        alone(word_row("t1!1", [(1, "p6", "Wall"), (2, "p7", "Length (m)")])),
+        alone(word_row("t1!2", [(1, "p8", "North"), (2, "p9", "120"), (3, "p10", "95.50")])),
+        alone(word_row("t1!3", [(2, "p12", "80")])),
+        alone(Block { body: .Header { pages: "all pages" } }),
+        alone(paragraph_at("header1.p1", "Harbour survey")),
+    ]
+}
+
+test "a place reads back from its name" {
+    for name in [
+        "p12", "t3", "t3!B2", "t3!A5:D20", "t3!5", "t3!5:20", "header1", "header1.p2", "footnotes.p3", "header1.t1", "header1.t1!B2", "slide3", "slide3.p5", "slide3.t1!2:4",
+        "slide3.notes", "slide3.notes.p1", "Costs", "Costs!B2", "Costs!XFD1048576", "Costs!201", "Costs!201:400", "'Old prices'!A5:D20", "'my part'.p1", "'It''s'!B2", "'p1'", "'slide1'.p1",
+        "'a.b'.t2", "'''a''!''b'''", "'a:b'!3", "p12:p40", "t1:t3", "header1.p2:header1.p5", "slide3.p1:slide3.p4", "slide3.notes.p1:slide3.notes.p2", "slide3:slide7", "'a:b'.p1:'a:b'.p2", "p18446744073709551615",
+    ] {
+        let read = parse_places(name, false)
+        assert read is .Some(p) && p.name() == name
+    }
+    for (text, name) in [("p40:p12", "p12:p40"), ("slide7:slide3", "slide3:slide7"), ("t3!20:5", "t3!5:20"), ("t3!d20:a5", "t3!A5:D20"), ("p3:p3", "p3"), ("'header1'.p2", "header1.p2"), ("Costs!B2:B2", "Costs!B2")] {
+        assert parse_places(text, false) is .Some(p) && p.name() == name
+    }
+}
+
+test "any name of a sheet or a part survives" {
+    for name in ["Costs", "Old prices", "It's", "'", "p1", "t12", "p0", "slide1", "slide007", "a.b", "slide3.p1", "a!b", "a!B2", "Costs!5", "R1C1", "TRUE", "7", "Übersicht", "a -->\nb", "x'!B2", "notes"] {
+        for spot in [PlaceSpot.Whole, .Grid(.Rows { first: 2, last: 9 }), .Grid(.Area(an_area("B2:C4")))] {
+            let p = Place { section: .Named(name.clone()), spot }
+            for in_workbook in [true, false] { assert parse_places(p.name(), in_workbook) is .Some(read) && read.first == p && read.last == p }
+        }
+        for spot in [PlaceSpot.Paragraph(3), .Table { number: 2 }, .Table { number: 2, cells: .Some(.Rows { first: 4, last: 4 }) }] {
+            let p = Place { section: .Named(name.clone()), spot }
+            assert parse_places(p.name(), false) is .Some(read) && read.first == p
+        }
+    }
+}
+
+test "a sheet name works without its quotes" {
+    for (text, name) in [
+        ("Old prices!A5:D20", "'Old prices'!A5:D20"), ("It's!B2", "'It''s'!B2"), ("Old prices", "'Old prices'"), ("p12", "'p12'"), ("slide3.p5", "'slide3.p5'"), ("a!b", "'a!b'"), ("a!b!3", "'a!b'!3"),
+        ("Costs!0", "'Costs!0'"), ("Costs!XFE1", "'Costs!XFE1'"),
+    ] {
+        assert parse_places(text, true) is .Some(p) && p.name() == name
+    }
+    for text in ["", "''", "'Old prices", "'a'b", "'a'!", "!B2", "a:b", "a/b!B2", "a\\b", "a?", "a*", "[a]", "Costs!2:3:4"] { assert parse_places(text, true) is .None }
+}
+
+test "text that is not a place is refused" {
+    for text in [
+        "", " ", "hello world", "p0", "p01", "p+1", "p-1", "p1 ", "p18446744073709551616", "p1.p2", "p1!B2", "p1:", ":p1", "p1:t1", "p1:header1.p2", "header1.p1:header2.p2", "header1:header2", "p1:p2:p3",
+        "header1.", "header1.x", "header1.p1.p2", ".p1", "slide0", "slide03", "slide3.", "slide3.notes.", "slide3.notes:slide4.notes", "slide3!B2", "slide3:slide4.p1", "t1!", "t1!0", "t1!05", "t1!1048577", "t1!A0", "t1!XFE1",
+        "t1!A1048577", "t1!A1:XFE1", "t1!B", "t1!B2:", "t1!1:2:3", "t1!B2:slide2", "t1!99999999999999999999", "Costs!", "Old prices!B2", "'Costs", "''", "''!B2", "'a'b", "'a'!", "Costs:Prices", "Übersicht",
+    ] {
+        std.r#test.assert_msg(parse_places(text, false) is .None, text)
+    }
+}
+
+test "a number keeps its digits and is always valid JSON" {
+    for (text, digits) in [
+        ("1234.5", "1234.5"), ("0.30000000000000004", "0.30000000000000004"), ("95.50", "95.50"), ("1E+20", "1E+20"), ("1.5e-07", "1.5e-07"), ("-0", "-0"), ("+5", "5"), (".5", "0.5"), ("-.5e3", "-0.5e3"), ("5.", "5"), ("5.e3", "5e3"),
+        ("007", "7"), ("000", "0"), ("-00.10", "-0.10"), (" 5 ", "5"),
+    ] {
+        assert Number.parse(text) is .Some(n) && n.digits == digits
+        assert std.json.Value.parse(digits)?.is_number()
+    }
+    for text in ["", "-", "+", ".", "-.", "e5", "1e", "1e+", "1.2.3", "1,5", "INF", "-INF", "NaN", "0x10", "1 2", "--1", "5%"] { assert Number.parse(text) is .None }
+}

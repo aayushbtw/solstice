@@ -1,0 +1,277 @@
+namespace solstice
+
+const SURVEY_JSON: str = """
+    {"schema": 1, "file": "survey.docx", "exit": 0, "format": "word",
+    "shown": ["p1:p13"], "next": "", "holds": {"tables": 1, "footnotes": 1},
+    "blocks": [
+    {"at": "p1", "type": "heading", "level": 1, "text": "Harbour survey"},
+    {"at": "p4", "type": "list_item", "level": 1, "label": "(a)", "text": "Close the gate."},
+    {"at": "t1", "type": "table", "rows": 3, "columns": 3, "merged": ["B1:C1", "A2:A3"]},
+    {"at": "t1!1", "cells": {"A": [{"at": "p6", "text": "Wall"}], "B": [{"at": "p7", "text": "Length (m)"}]}}
+    ],
+    "problems": [], "not_checked": []}
+
+    """
+
+const NASTY: Vec<str> = [
+    "", " ", "a", "é", "1", "<!-- p9 -->", "<!--", "<!-", "-->", "<br>", "<br", "<", "`", "[", "]", "](x)", "[a](b)", "![a](b)", "[^1]", "[^1]: ", "[^", "^1]", ":", "(x)", "!", "\\", "\\\\", "�", "# ", "#", "- ", "-", "1.", "1) ", "> ", "|", "| a |", "~~~", "--!>",
+    "\n", "\t", "\u{A0}",
+]
+
+fn check_json(p: Passage, want: str) needs { std.test.Asserts } { std.r#test.assert_eq_str(want, p.json(), want) }
+
+fn check_body(body: Body, want: str) needs { std.test.Asserts } fails { std.json.Bad } {
+    let json = alone(Block { body: body.clone() }).json()
+    std.r#test.assert_eq_str(want, json, want)
+    let _ = std.json.Value.parse(json)?
+}
+
+test "the JSON of a Word document is as in the design" {
+    let report = ReadReport {
+        file: "survey.docx", format: .Some(.Word), extent: "all of p1 to p13", shown: [Places { first: sure_place("p1"), last: sure_place("p13") }],
+        holds: [Held { one: "table", many: "tables", count: 1 }, Held { one: "footnote", many: "footnotes", count: 1 }, Held { one: "hidden sheet", many: "hidden sheets", count: 0 }],
+    }
+    let all = harbour_survey()
+    let json = report.json([all[i].json() for i in [0u64, 3, 5, 6]])
+    std.r#test.assert_eq_str("survey", json, SURVEY_JSON)
+    let _ = std.json.Value.parse(json)?
+}
+
+test "the report lists what the file holds, its problems and what was not read" {
+    let report = ReadReport {
+        file: "a\u{A0}\"b.xlsx", format: .Some(.Excel), exit: 1, extent: "", next: place_of("'Old prices'!5"), holds: [Held { one: "hidden sheet", many: "hidden sheets", count: 2 }],
+        problems: [Problem { check: "read", kind: "unknown_place", severity: "error", message: "There is no {\n  sheet.", fix: "Use Costs." }],
+        not_checked: [Unread { part: "a.xml", element: "m:oMath", count: 3, characters: 120, reason: "The structure is lost." }, Unread { part: "b.xml", reason: "R" }],
+    }
+    let want = """
+        {"schema": 1, "file": "a\\u00a0\\"b.xlsx", "exit": 1, "format": "excel",
+        "shown": [], "next": "'Old prices'!5", "holds": {"hidden_sheets": 2},
+        "blocks": [],
+        "problems": [{"check": "read", "kind": "unknown_place", "detail": "", "severity": "error", "message": "There is no {\\n  sheet.", "fix": "Use Costs."}], "not_checked": [{"part": "a.xml", "element": "m:oMath", "count": 3, "characters": 120, "reason": "The structure is lost."}, {"part": "b.xml", "reason": "R"}]}
+
+        """
+    std.r#test.assert_eq_str("report", report.json([]), want)
+    std.r#test.assert_eq_str("no format", ReadReport { file: "x.bin", exit: 2, extent: "" }.json([]), "{\"schema\": 1, \"file\": \"x.bin\", \"exit\": 2,\n\"shown\": [], \"next\": \"\", \"holds\": {},\n\"blocks\": [],\n\"problems\": [], \"not_checked\": []}\n")
+}
+
+test "a paragraph keeps its exact text and names the rest" {
+    let p = Paragraph {
+        label: "(a)",
+        content: [
+            .Text("a\u{A0}\u{2011}\u{AD}\n\\<!-- \"é\t"), .Link { to: "https://example.com", inside: [.Text("b"), .Picture { alt: "in", part: "i.png" }] }, .NoteMark { mark: Mark { number: 1 }, at: sure_place("footnotes.p3") },
+            .Picture { part: "word/media/image1.png" }, .Symbol { font: "Wingdings", code: "F0FC" }, .Text("�"),
+            field_of("IF", [.Text("c"), link_to("d", "e"), field_of("PAGE", [.Text("3")])]), .Link { to: "f", inside: [field_of("TOC", [])] },
+        ],
+        looks: [NamedLook { kind: .Raised, text: "7", with: "10" }, NamedLook { kind: .SymbolFont, text: "x", with: "Symbol" }, NamedLook { kind: .Struck, text: "y" }],
+    }
+    check_json(alone(block_at("p1", .Paragraph(p))), "{\"at\": \"p1\", \"type\": \"paragraph\", \"label\": \"(a)\", \"text\": \"a\\u00a0\\u2011\\u00ad\\n\\\\<!-- \\\"é\\tb�ce3\", \"links\": [{\"text\": \"b\", \"to\": \"https://example.com\"}, {\"text\": \"e\", \"to\": \"d\"}, {\"to\": \"f\"}], \"notes\": [\"footnotes.p3\"], \"pictures\": [{\"alt\": \"in\", \"part\": \"i.png\"}, {\"part\": \"word/media/image1.png\"}], \"looks\": [{\"kind\": \"raised\", \"text\": \"7\", \"with\": \"10\"}, {\"kind\": \"symbol_font\", \"text\": \"x\", \"with\": \"Symbol\"}, {\"kind\": \"struck\", \"text\": \"y\"}, {\"kind\": \"symbol\", \"with\": \"Wingdings F0FC\"}], \"fields\": [{\"code\": \"IF\", \"text\": \"ce3\"}, {\"code\": \"PAGE\", \"text\": \"3\"}, {\"code\": \"TOC\"}]}")
+    check_json(alone(Block { at: place_of("p7"), is_searched: false, body: .Paragraph(Paragraph {}) }), "{\"at\": \"p7\", \"type\": \"paragraph\", \"edit\": false}")
+}
+
+test "what belongs to a block follows it on lines of its own" {
+    let lines = harbour_survey()[1].json().split("\n")
+    assert lines.len() == 4 && lines[0].ends_with("},") && lines[1] == "{\"at\": \"footnotes.p3\", \"type\": \"footnote\", \"on\": \"p2\", \"mark\": \"1\", \"text\": \"Measured at low tide.\"},"
+    assert lines[2] == "{\"type\": \"comment\", \"on\": \"p2\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"about\": \"unsafe\", \"text\": \"Who says so?\", \"edit\": false},"
+    assert lines[3] == "{\"type\": \"change\", \"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"text\": \"probably \", \"before\": \"unsafe\", \"edit\": false}"
+}
+
+test "a cell of a Word table holds blocks" {
+    let blocks: Vec<Block> = [paragraph_at("p1", "a"), block_at("p2", .Paragraph(Paragraph { kind: .Heading(2), ..words("b") })), block_at("t2", .Table { rows: 1, columns: 1 }), word_row("t2!1", [(1, "p3", "c")]), block_at("p4", .Paragraph(Paragraph {}))]
+    check_json(alone(block_at("t1!1", .Row(.Blocks([(28, blocks)])))), "{\"at\": \"t1!1\", \"cells\": {\"AB\": [{\"at\": \"p1\", \"text\": \"a\"}, {\"at\": \"p2\", \"type\": \"heading\", \"level\": 2, \"text\": \"b\"}, {\"at\": \"t2\", \"type\": \"table\", \"rows\": 1, \"columns\": 1}, {\"at\": \"t2!1\", \"cells\": {\"A\": [{\"at\": \"p3\", \"text\": \"c\"}]}}, {\"at\": \"p4\"}]}}")
+}
+
+test "a row of a sheet keeps the type and the digits of each value" {
+    let cells: Vec<(u64, SheetCell)> = [
+        (1, a_text("007")), (2, a_number("1234.50")), (3, a_number("0.30000000000000004")), (4, SheetCell { value: .Some(.Bool(true)) }), (5, SheetCell { value: .Some(.Date { text: "2026-01-05", stored: "46027" }) }),
+        (6, SheetCell { value: .Some(.Time { text: "10:30:00", stored: "0.4375" }) }), (7, SheetCell { value: .Some(.Duration { text: "37:30:00", stored: "1.5625" }), formula: "=A1" }), (8, SheetCell { value: .Some(.Error("#N/A")) }),
+        (9, SheetCell { value: .Some(.Rich("#VALUE!")) }), (10, SheetCell { formula: "=B1", ..a_number("5") }), (11, SheetCell { formula: "=B2", ..a_text("") }), (12, SheetCell { formula: "=B3" }), (13, a_text("")),
+    ]
+    check_json(alone(block_at("Costs!2", .Row(.Values(cells)))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"007\", \"B\": 1234.50, \"C\": 0.30000000000000004, \"D\": true, \"E\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}, \"F\": {\"time\": \"10:30:00\", \"stored\": \"0.4375\"}, \"G\": {\"duration\": \"37:30:00\", \"stored\": \"1.5625\", \"formula\": \"=A1\"}, \"H\": {\"error\": \"#N/A\"}, \"I\": {\"rich_value\": \"#VALUE!\"}, \"J\": {\"value\": 5, \"formula\": \"=B1\"}, \"K\": {\"value\": \"\", \"formula\": \"=B2\"}, \"L\": {\"formula\": \"=B3\"}, \"M\": \"\"}}")
+}
+
+test "a row of a sheet is as in the design" {
+    let due = SheetCell { value: .Some(.Date { text: "2026-01-05", stored: "46027" }) }
+    check_json(alone(block_at("Costs!2", .Row(.Values([(1, a_text("Bolt")), (2, a_number("1234.5")), (4, due)])))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"Bolt\", \"B\": 1234.5, \"D\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}}}")
+}
+
+test "JSON keeps control characters as exact text" {
+    let json = std.json.Value.parse(alone(paragraph_at("p1", "a\u{1B}[31m\u{7F}\u{9B}")).json())?
+    assert json_text(json) == "a\u{1B}[31m\u{7F}\u{9B}"
+}
+
+test "every other block has its type and fields" {
+    check_body(.Note { mark: Mark { is_endnote: true, number: 2 }, on: on_p2(), paragraph: words("a") }, "{\"type\": \"endnote\", \"on\": \"p2\", \"mark\": \"e2\", \"text\": \"a\"}")?
+    check_body(.Comment { text: "a", is_resolved: true, replies: [Reply { author: "Ben", text: "b" }] }, "{\"type\": \"comment\", \"text\": \"a\", \"replies\": [{\"author\": \"Ben\", \"text\": \"b\"}], \"resolved\": true, \"edit\": false}")?
+    for (kind, name) in [(ChangeKind.Insertion, "insertion"), (.Deletion, "deletion"), (.Move, "move"), (.Formatting, "formatting")] { check_body(.Change { kind, text: "\n" }, "{\"type\": \"change\", \"kind\": \"$name\", \"text\": \"\\n\", \"edit\": false}")? }
+    check_body(.Change { kind: .Deletion, is_paragraph_end: true }, "{\"type\": \"change\", \"kind\": \"deletion\", \"paragraph_end\": true, \"edit\": false}")?
+    check_body(.Table { rows: 9, columns: 2, shown: .Some((2, 3)) }, "{\"type\": \"table\", \"rows\": 9, \"columns\": 2}")?
+    check_body(.Sheet { name: "Old prices", range: .Some(an_area("A1:B1")), is_hidden: true, columns: [1] }, "{\"type\": \"sheet\", \"name\": \"Old prices\", \"range\": \"A1:B1\", \"hidden\": true}")?
+    check_body(.Sheet { name: "Costs" }, "{\"type\": \"sheet\", \"name\": \"Costs\"}")?
+    check_body(.Slide { number: 3, is_hidden: true, section: "Intro" }, "{\"type\": \"slide\", \"number\": 3, \"hidden\": true, \"section\": \"Intro\"}")?
+    check_body(.TextBox(on_p2()), "{\"type\": \"text_box\", \"on\": \"p2\"}")?
+    check_body(.Header { pages: "all pages" }, "{\"type\": \"header\", \"pages\": \"all pages\"}")?
+    check_body(.Footer { pages: "first page", is_shown: false }, "{\"type\": \"footer\", \"pages\": \"first page\", \"shown\": false}")?
+    check_body(.SlideNotes(sure_place("slide3")), "{\"type\": \"slide_notes\", \"on\": \"slide3\"}")?
+    check_body(.Picture { on: on_p2(), alt: "a", part: "i.png" }, "{\"type\": \"picture\", \"on\": \"p2\", \"alt\": \"a\", \"part\": \"i.png\", \"edit\": false}")?
+    check_body(.Chart { on: on_p2(), kind: "bar", title: "Costs", part: "c.xml", columns: 2 }, "{\"type\": \"chart\", \"on\": \"p2\", \"kind\": \"bar\", \"title\": \"Costs\", \"part\": \"c.xml\", \"edit\": false}")?
+    check_body(.Diagram { on: on_p2(), part: "d.xml" }, "{\"type\": \"diagram\", \"on\": \"p2\", \"part\": \"d.xml\", \"edit\": false}")?
+    check_body(.Equation { on: on_p2(), part: "d.xml", text: "x=2" }, "{\"type\": \"equation\", \"on\": \"p2\", \"part\": \"d.xml\", \"text\": \"x=2\", \"edit\": false}")?
+    for (kind, name) in [(ListKind.Formulas, "formulas"), (.NumberFormats, "number_formats"), (.Merged, "merged"), (.Hidden, "hidden"), (.Names, "names"), (.Tables, "tables"), (.Links, "links")] {
+        check_body(.List { kind, on: sure_place("Costs"), items: [ListItem { range: "B4", value: "x" }, ListItem { range: "C5" }] }, "{\"type\": \"$name\", \"on\": \"Costs\", \"items\": [{\"range\": \"B4\", \"value\": \"x\"}, {\"range\": \"C5\"}], \"edit\": false}")?
+    }
+}
+
+struct Read { text: Vec<u8> = [], marks: str = "" }
+
+fn holds(text: str, at: u64, word: str) -> bool { at < text.len() && text.is_char_boundary(at) && std.text.starts_with(text[at..], word) }
+
+fn end_of(text: str, at: u64, end: u8) -> u64 {
+    let i = at
+    while i < text.len() && text.byte(i) != end { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+    i
+}
+
+fn address_end(text: str, at: u64) -> u64 { if holds(text, at + 1, "<") { end_of(text, at + 2, '>') + 2 } else { end_of(text, at + 1, ')') + 1 } }
+
+/// Where the comment at `at` ends for a parser of HTML5.
+fn comment_end(text: str, at: u64) -> u64 fails { std.NotFound } {
+    let end = std.text.find_from(text, "-->", at)? + 3
+    if (try std.text.find_from(text, "--!>", at)).ok() is .Some(early) { std.num.min(end, early + 4) } else { end }
+}
+
+/// The text after the rows of the table at the start of `text`. Only an empty line or a comment ends them.
+fn after_table(text: str) -> str fails { std.NotFound } {
+    let at = std.text.find(text, "\n|")? + 1
+    while at < text.len() && !holds(text, at, "\n") && !holds(text, at, "<!--") { at = std.text.find_from(text, "\n", at)? + 1 }
+    text[if holds(text, at, "\n") { at + 1 } else { at }..].clone()
+}
+
+/// A link has a `(` after its `]`, also when its text looks like a note mark.
+fn note_end(text: str, at: u64) -> Option<u64> {
+    if !holds(text, at, "[^") { return .None }
+    let from = if holds(text, at + 2, "e") { at + 3 } else { at + 2 }
+    let end = solstice.excel.digits_end(text, from)
+    if end > from && holds(text, end, "]") && !holds(text, end + 1, "(") { .Some(end + 1) } else { .None }
+}
+
+fn read_back(text: str) -> Read fails { std.NotFound } {
+    let r = Read {}
+    let open: Vec<(u64, bool)> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let is_escape = b == '\\' && i + 1 < text.len() && (text.byte(i + 1) > ' ' && text.byte(i + 1) < 0x7F && !std.text.is_ascii_alnum(text.byte(i + 1)) || holds(text, i + 1, "�"))
+        if is_escape {
+            let size: u64 = if text.byte(i + 1) == 0xEF { 3 } else { 1 }
+            r.text.push_str(text[i + 1..i + 1 + size])
+            i += 1 + size
+        } else if holds(text, i, " <!-- ") || holds(text, i, "<!-- ") {
+            r.marks.push("c")
+            i = comment_end(text, i)?
+        } else if holds(text, i, "<br>") {
+            r.text.push('\n')
+            i += 4
+        } else if note_end(text, i) is .Some(end) {
+            r.marks.push("n")
+            i = end
+        } else if holds(text, i, "![") && note_end(text, i + 1) is .None {
+            open.push((r.text.len(), true))
+            r.text.push_str("![")
+            i += 2
+        } else if holds(text, i, "�") {
+            r.marks.push("s")
+            i += 3
+        } else if b == ']' && !open.is_empty() {
+            let (start, is_picture) = open.pop()?
+            if holds(text, i, "](") {
+                r.marks.push(if is_picture { "p" } else { "l" })
+                if is_picture { r.text.truncate(start) } else { let _ = r.text.remove(start)? }
+                i = address_end(text, i + 1)
+            } else {
+                r.text.push(b)
+                i += 1
+            }
+        } else {
+            if b == '[' { open.push((r.text.len(), false)) }
+            r.text.push(b)
+            i += 1
+        }
+    }
+    r
+}
+
+fn start_mark(line: str) -> (str, u64) {
+    let at: u64 = 0
+    while holds(line, at, " ") || holds(line, at, "\t") { at += 1 }
+    let end = at
+    while holds(line, end, "#") { end += 1 }
+    if end > at && end <= at + 6 && (end == line.len() || holds(line, end, " ") || holds(line, end, "\t")) { return ("heading", end + 1) }
+    let digits = solstice.excel.digits_end(line, at)
+    if digits > at && digits <= at + 9 && (holds(line, digits, ".") || holds(line, digits, ")")) { end = digits + 1 }
+    if holds(line, at, "-") || holds(line, at, "*") || holds(line, at, "+") { end = at + 1 }
+    if end > at && !holds(line, at, "#") && (end == line.len() || holds(line, end, " ") || holds(line, end, "\t")) { return ("list_item", end + 1) }
+    if note_end(line, at) is .Some(note) && holds(line, note, ":") { return ("footnote", note + 2) }
+    if holds(line, at, ">") || holds(line, at, "|") || holds(line, at, "~~~") { return ("other", at) }
+    ("paragraph", 0)
+}
+
+fn json_text(json: std.json.Value) -> str { if json.get_view("text") is .Some(text) { text.as_str() ?? "" } else { "" } }
+
+fn check_same(body: Body, marks: str) needs { std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+    let passage = alone(block_at("p1", body))
+    let line = markdown_of([passage.clone()])
+    let row = word_row("t1!1", [(1, "p2", "a")])
+    assert after_table(markdown_of([alone(block_at("t1", .Table { rows: 1, columns: 1 })), alone(row), passage.clone()]))? == line
+    let json = std.json.Value.parse(passage.json())?
+    let kind = json.get("type")?.as_str() ?? ""
+    let (mark, from) = start_mark(line[..line.len() - 1].clone())
+    let read = read_back(line[from..line.len() - 1].clone())?
+    let after = if kind == "paragraph" || kind == "heading" { "paragraph" } else { start_mark(line[from..line.len() - 1].clone()).0 }
+    std.r#test.assert_msg(line.len() == (std.text.find(line, "\n") ?? 0) + 1 && mark == kind && after == "paragraph" && read.marks == "${marks}c" && std.text.from_utf8_lossy(read.text) == json_text(json), line)
+}
+
+fn note_one() -> Inline { .NoteMark { mark: Mark { number: 1 }, at: sure_place("footnotes.p1") } }
+
+fn link_to(to: str, text: str) -> Inline { .Link { to: to.clone(), inside: [.Text(text.clone())] } }
+
+test "no text can pose as a mark, whatever stands around it" {
+    for a in NASTY {
+        for b in NASTY {
+            let contents: Vec<(Vec<Inline>, str)> = [
+                ([.Text(a.clone()), .Text(b.clone()), .Text(a.clone())], ""), ([.Text(a.clone()), link_to("(x) $b", b), .Text(b.clone())], "l"), ([.Text(a.clone()), note_one(), .Text(b.clone())], "n"),
+                ([.Text(a.clone()), .Picture { alt: b.clone(), part: a.clone() }, .Symbol { font: "Wingdings", code: b.clone() }, .Text(b.clone())], "ps"),
+                ([.Text(a.clone()), field_of(b, [.Text(b.clone())]), .Text(a.clone())], ""), ([field_of("IF", [.Text(a.clone()), link_to("x", b), field_of(a, [.Text(b.clone())])]), .Text(a.clone())], "l"),
+                ([note_one(), field_of("IF", [.Text(a.clone())]), .Text(b.clone())], "n"),
+            ]
+            for (content, marks) in contents { check_same(.Paragraph(Paragraph { content: content.clone() }), marks)? }
+        }
+        for b in NASTY {
+            let content: Vec<Inline> = [.Text("$a$b"), link_to("x", a), .Text("$b$a")]
+            for kind in [ParagraphKind.Heading(2), .ListItem(1), .ListItem(3)] { check_same(.Paragraph(Paragraph { kind, content: content.clone() }), "l")? }
+            check_same(.Note { mark: Mark { number: 1 }, paragraph: Paragraph { content } }, "l")?
+        }
+    }
+}
+
+test "no text can leave its cell" {
+    for a in NASTY {
+        for b in NASTY {
+            let struck = Paragraph { content: [.Text(a.clone()), link_to(b, b), .Text(b.clone())], looks: [NamedLook { kind: .Struck, text: "\\$a$b" }] }
+            let cells: Vec<Vec<Block>> = [[paragraph_at("p1", a), paragraph_at("p2", b)], [block_at("p3", .Paragraph(struck)), paragraph_at("p4", "$b$a")], [paragraph_at("p5", "$a$b")]]
+            let row = alone(block_at("t1!1", .Row(.Blocks([(1, cells[0].clone()), (2, cells[1].clone()), (4, cells[2].clone())]))))
+            let printed = markdown_of([alone(block_at("t1", .Table { rows: 1, columns: 4 })), row.clone()]).split("\n")
+            assert printed.len() == 4 && printed[2] == "| --- | --- | --- | --- |"
+            let json = std.json.Value.parse(row.json())?.get("cells")?
+            let at: u64 = 1
+            for name in ["A", "B", "C", "D"] {
+                let end = end_of(printed[1], at, '|')
+                let cell = printed[1][at..end].clone()
+                at = end + 1
+                let want = if json.get_view(name) is .Some(blocks) { std.text.join([json_text(blocks.at(i)?) for i in 0..blocks.len()], "\n") } else { "" }
+                let got = if cell == " " { "" } else { std.text.from_utf8_lossy(read_back(cell[1..cell.len() - 1].clone())?.text) }
+                std.r#test.assert_msg(got == want, "$name of ${printed[1]}")
+            }
+            assert at == printed[1].len()
+        }
+    }
+}

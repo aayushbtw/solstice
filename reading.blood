@@ -1,0 +1,352 @@
+namespace solstice
+
+@derive(Copy, Eq)
+pub enum Cells { Area { area: solstice.excel.Area }, Rows { first: u64, last: u64 } }
+
+/// A part of the file. `Named` is a sheet, or a part such as `header1`.
+@derive(Eq)
+pub enum Section { Main, Named { name: str }, Slide { number: u64 }, Notes { slide: u64 } }
+
+/// A spot in a section. `Grid` is cells of a sheet.
+@derive(Copy, Eq)
+pub enum PlaceSpot { Whole, Paragraph { number: u64 }, Table { number: u64, cells: Option<Cells> = .None }, Grid { cells: Cells } }
+
+@derive(Eq)
+pub struct Place { pub section: Section, pub spot: PlaceSpot }
+
+/// One place, or a range such as `p12:p40`.
+@derive(Eq)
+pub struct Places { pub first: Place, pub last: Place }
+
+priv fn Cells.name(c: Cells) -> str {
+    match c {
+        .Area(area) => area.name(),
+        .Rows { first, last } => if first == last { "$first" } else { "$first:$last" },
+    }
+}
+
+priv fn is_numbered(word: str, start: str) -> bool {
+    word.starts_with(start) && word.len() > start.len() && solstice.excel.digits_end(word, start.len()) == word.len()
+}
+
+priv fn needs_quotes(name: str) -> bool {
+    solstice.excel.needs_quotes(name) || name.contains(".") || ["p", "t", "slide"].any({ start => is_numbered(name, start) })
+}
+
+priv fn place_name(name: str) -> str { if needs_quotes(name) { "'${name.replace("'", "''")}'" } else { name.clone() } }
+
+priv fn Section.name(s: Section) -> str {
+    match s {
+        .Main => "",
+        .Named(name) => place_name(name),
+        .Slide(number) => "slide$number",
+        .Notes(slide) => "slide$slide.notes",
+    }
+}
+
+pub fn Place.name(p: Place) -> str {
+    let section = p.section.name()
+    let start = if section == "" { "" } else { "$section." }
+    match p.spot {
+        .Whole => section,
+        .Paragraph(number) => "${start}p$number",
+        .Table { number, cells } => if cells is .Some(c) { "${start}t$number!${c.name()}" } else { "${start}t$number" },
+        .Grid(cells) => "$section!${cells.name()}",
+    }
+}
+
+pub fn Places.name(p: Places) -> str { if p.first == p.last { p.first.name() } else { "${p.first.name()}:${p.last.name()}" } }
+
+priv fn whole_number(text: str) -> Option<u64> {
+    if text == "" || text.byte(0) == '0' || solstice.excel.digits_end(text, 0) != text.len() { return .None }
+    (try std.num.parse_u64(text)).ok()
+}
+
+priv fn number_after(word: str, start: str) -> Option<u64> { if is_numbered(word, start) { whole_number(word[start.len()..].clone()) } else { .None } }
+
+priv fn parse_cells(text: str) -> Option<Cells> {
+    if solstice.excel.parse_area(text) is .Some(area) {
+        let last = solstice.excel.Cell { row: area.bottom, col: area.right }
+        return if last.fits() { .Some(.Area(area)) } else { .None }
+    }
+    let ends = text.split(":")
+    if ends.len() > 2 { return .None }
+    let a = whole_number(ends[0])?
+    let b = whole_number(ends[ends.len() - 1])?
+    if std.num.max(a, b) > solstice.excel.MAX_ROW { return .None }
+    .Some(.Rows { first: std.num.min(a, b), last: std.num.max(a, b) })
+}
+
+priv fn quoted_name(text: str, from: u64) -> Option<(str, u64)> {
+    if from >= text.len() || text.byte(from) != '\'' { return .None }
+    let name = ""
+    let at = from + 1
+    while true {
+        let end = (try std.text.find_from(text, "'", at)).ok()?
+        name.push(text[at..end])
+        at = end + 1
+        if at == text.len() || text.byte(at) != '\'' { break }
+        name.push("'")
+        at += 1
+    }
+    if name == "" { .None } else { .Some((name, at)) }
+}
+
+priv struct PlaceReader { text: str, at: u64 = 0 }
+
+priv fn PlaceReader.skip(mut r: PlaceReader, mark: u8) -> bool {
+    let is_there = r.at < r.text.len() && r.text.byte(r.at) == mark
+    if is_there { r.at += 1 }
+    is_there
+}
+
+priv fn PlaceReader.word(mut r: PlaceReader) -> str {
+    let start = r.at
+    r.at = std.text.find_byte_from(r.text, start, { b => b == '.' || b == '!' || b == ':' }) ?? r.text.len()
+    r.text[start..r.at].clone()
+}
+
+priv fn parse_spot(word: str) -> Option<PlaceSpot> {
+    if number_after(word, "p") is .Some(number) { return .Some(.Paragraph(number)) }
+    if number_after(word, "t") is .Some(number) { return .Some(.Table { number }) }
+    .None
+}
+
+priv fn PlaceReader.place(mut r: PlaceReader) -> Option<Place> {
+    let section: Section = .Main
+    if quoted_name(r.text, r.at) is .Some(found) {
+        section = .Named(found.0.clone())
+        r.at = found.1
+    } else {
+        let word = r.word()
+        if parse_spot(word) is .Some(spot) { return .Some(Place { section: .Main, spot }) }
+        if number_after(word, "slide") is .Some(number) { section = .Slide(number) } else if needs_quotes(word) { return .None } else { section = .Named(word) }
+    }
+    if !r.skip('.') { return .Some(Place { section, spot: .Whole }) }
+    let word = r.word()
+    if word == "notes" && section is .Slide(slide) {
+        section = .Notes(slide)
+        if !r.skip('.') { return .Some(Place { section, spot: .Whole }) }
+        word = r.word()
+    }
+    let spot = parse_spot(word)?
+    .Some(Place { section, spot })
+}
+
+priv fn one_place(p: Place) -> Option<Places> { .Some(Places { first: p.clone(), last: p.clone() }) }
+
+priv fn with_cells(p: Place, cells: Cells) -> Option<Places> {
+    let spot: PlaceSpot = match p.spot {
+        .Table { number, .. } => .Table { number, cells: .Some(cells) },
+        .Whole if p.section is .Named(_) => .Grid(cells),
+        _ => return .None,
+    }
+    one_place(Place { section: p.section.clone(), spot })
+}
+
+priv fn place_range(a: Place, b: Place) -> Option<Places> {
+    let is_ordered = if a.section is .Slide(x) && b.section is .Slide(y) && a.spot is .Whole && b.spot is .Whole {
+        x <= y
+    } else if a.section != b.section {
+        return .None
+    } else if a.spot is .Paragraph(x) && b.spot is .Paragraph(y) {
+        x <= y
+    } else if a.spot is .Table { number: x, .. } && b.spot is .Table { number: y, .. } {
+        x <= y
+    } else {
+        return .None
+    }
+    .Some(if is_ordered { Places { first: a.clone(), last: b.clone() } } else { Places { first: b.clone(), last: a.clone() } })
+}
+
+priv fn sheet_place(name: str, cells: Option<Cells>) -> Option<Places> {
+    one_place(Place { section: .Named(name.clone()), spot: if cells is .Some(c) { .Grid(c) } else { .Whole } })
+}
+
+/// A shell takes quotes away, so a name without them is taken as it is.
+priv fn parse_sheet_place(text: str) -> Option<Places> {
+    if text.starts_with("'") {
+        let (name, end) = quoted_name(text, 0)?
+        if end == text.len() { return sheet_place(name, .None) }
+        return if text.byte(end) == '!' { sheet_place(name, .Some(parse_cells(text[end + 1..].clone())?)) } else { .None }
+    }
+    let name = text.clone()
+    let cells: Option<Cells> = .None
+    if (try std.text.rfind(text, "!")).ok() is .Some(at) && parse_cells(text[at + 1..].clone()) is .Some(found) {
+        name = text[..at].clone()
+        cells = .Some(found)
+    }
+    if name == "" || std.text.find_byte_from(name, 0, { b => b == ':' || b == '\\' || b == '/' || b == '?' || b == '*' || b == '[' || b == ']' }) is .Some(_) { return .None }
+    sheet_place(name, cells)
+}
+
+/// Reads what `Places.name` prints. In a workbook every text that can be the name of a sheet is one.
+pub fn parse_places(text: str, in_workbook: bool) -> Option<Places> {
+    if in_workbook { return parse_sheet_place(text) }
+    let r = PlaceReader { text: text.clone() }
+    let first = r.place()?
+    if r.at == text.len() { return one_place(first) }
+    if r.skip('!') { return with_cells(first, parse_cells(text[r.at..].clone())?) }
+    if !r.skip(':') { return .None }
+    let last = r.place()?
+    if r.at < text.len() { .None } else { place_range(first, last) }
+}
+
+/// The number of a note, counted through the whole file.
+@derive(Copy, Eq)
+pub struct Mark { pub is_endnote: bool = false, pub number: u64 }
+
+pub fn Mark.name(m: Mark) -> str { if m.is_endnote { "e${m.number}" } else { "${m.number}" } }
+
+/// `Text` holds a line break as "\n". `Symbol` is a character that only its font defines, with its code.
+/// `Field` has the stored result of a field. `edit --replace` finds no text across its edges.
+pub enum Inline {
+    Text { text: str }
+    Link { to: str, inside: Vec<Inline> }
+    NoteMark { mark: Mark, at: Place }
+    Picture { alt: str = "", part: str }
+    Symbol { font: str, code: str }
+    Field { code: str, inside: Vec<Inline> }
+}
+
+@derive(Copy, Eq)
+pub enum LookKind { Struck, Hidden, Raised, Lowered, SymbolFont, Reading }
+
+/// A look that changes the meaning of `text`. `with` is the text beside a raised or lowered one, the font, or the reading.
+pub struct NamedLook { pub kind: LookKind, pub text: str, pub with: str = "" }
+
+@derive(Copy, Eq)
+pub enum ParagraphKind { Plain, Heading { level: u64 }, ListItem { level: u64 } }
+
+/// `label` is what the file's program shows in front, such as `(a)`.
+pub struct Paragraph {
+    pub kind: ParagraphKind = .Plain
+    pub label: str = ""
+    pub content: Vec<Inline> = []
+    pub looks: Vec<NamedLook> = []
+}
+
+/// A block with what belongs to it: notes, comments, tracked changes, text boxes with their paragraphs, or the lists of a sheet row.
+/// A cut never separates them. Each row of a top-level table, sheet or chart is a passage of its own, never in the `after` of its table.
+pub struct Passage { pub block: Block, pub after: Vec<Block> = [] }
+
+/// `is_searched` is whether `edit --replace` finds its text.
+pub struct Block { pub at: Option<Place> = .None, pub is_searched: bool = true, pub body: Body }
+
+pub struct Reply { pub author: str = "", pub date: str = "", pub text: str }
+
+@derive(Copy, Eq)
+pub enum ChangeKind { Insertion, Deletion, Move, Formatting }
+
+@derive(Copy, Eq)
+pub enum ListKind { Formulas, NumberFormats, Merged, Hidden, Names, Tables, Links }
+
+pub struct ListItem { pub range: str, pub value: str = "" }
+
+pub enum Body {
+    Paragraph { paragraph: Paragraph }
+    /// A note with several paragraphs is several blocks with the same mark.
+    Note { mark: Mark, on: Option<Place> = .None, paragraph: Paragraph }
+    Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
+    /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds.
+    Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false }
+    /// Its rows follow as blocks. `shown` is the first and the last row that follow after a cut.
+    Table { rows: u64, columns: u64, merged: Vec<solstice.excel.Area> = [], shown: Option<(u64, u64)> = .None }
+    /// Its rows follow as blocks. `columns` are the numbers of the columns that hold something.
+    Sheet { name: str, range: Option<solstice.excel.Area> = .None, is_hidden: bool = false, columns: Vec<u64> = [], shown: Option<(u64, u64)> = .None }
+    Row { cells: RowCells }
+    Slide { number: u64, is_hidden: bool = false, section: str = "" }
+    TextBox { on: Option<Place> = .None }
+    Header { pages: str, is_shown: bool = true }
+    Footer { pages: str, is_shown: bool = true }
+    SlideNotes { on: Place }
+    /// A picture that is not in a paragraph.
+    Picture { on: Option<Place> = .None, alt: str = "", part: str }
+    /// Its values follow as rows without a place.
+    Chart { on: Option<Place> = .None, kind: str = "", title: str = "", part: str, columns: u64 }
+    /// Its items follow as list items.
+    Diagram { on: Option<Place> = .None, part: str }
+    Equation { on: Option<Place> = .None, part: str, text: str }
+    List { kind: ListKind, on: Place, items: Vec<ListItem> }
+}
+
+/// Each cell has the number of its column, from 1. The columns ascend, and blank cells are left out.
+pub enum RowCells { Blocks { cells: Vec<(u64, Vec<Block>)> }, Values { cells: Vec<(u64, SheetCell)> } }
+
+/// `formula` starts with its `=`. With a formula and no value, the file does not hold the result.
+pub struct SheetCell { pub value: Option<CellValue> = .None, pub formula: str = "" }
+
+/// `stored` is what the file holds. A `Date` can have a time. `Rich` is a value that the file stores as an error for older programs.
+pub enum CellValue {
+    Text { text: str }
+    Number { number: Number }
+    Bool { on: bool }
+    Date { text: str, stored: str }
+    Time { text: str, stored: str }
+    Duration { text: str, stored: str }
+    Error { text: str }
+    Rich { stored: str }
+}
+
+/// A number with the digits of the file, which are always valid as a JSON number.
+pub struct Number { priv digits: str }
+
+/// Reads a finite number as XML writes one, also `+5`, `.5`, `5.` and `007`, which JSON does not allow.
+pub fn Number.parse(text: str) -> Option<Number> {
+    let word = text.trim()
+    let sign = if word.starts_with("-") { "-" } else { "" }
+    let start: u64 = if sign == "-" || word.starts_with("+") { 1 } else { 0 }
+    let whole_end = solstice.excel.digits_end(word, start)
+    let end = whole_end
+    let fraction = ""
+    if end < word.len() && word.byte(end) == '.' {
+        end = solstice.excel.digits_end(word, whole_end + 1)
+        fraction = word[whole_end + 1..end].clone()
+    }
+    if whole_end == start && fraction == "" { return .None }
+    let exponent = word[end..].clone()
+    if exponent != "" {
+        if exponent.byte(0) != 'e' && exponent.byte(0) != 'E' { return .None }
+        let from: u64 = if exponent.len() > 1 && (exponent.byte(1) == '+' || exponent.byte(1) == '-') { 2 } else { 1 }
+        if from == exponent.len() || solstice.excel.digits_end(exponent, from) != exponent.len() { return .None }
+    }
+    while start + 1 < whole_end && word.byte(start) == '0' { start += 1 }
+    let whole = if start == whole_end { "0" } else { word[start..whole_end].clone() }
+    let point = if fraction == "" { "" } else { "." }
+    .Some(Number { digits: "$sign$whole$point$fraction$exponent" })
+}
+
+/// A count of something in the whole file, such as `hidden sheet` and `hidden sheets`.
+pub struct Held { pub one: str, pub many: str, pub count: u64 }
+
+/// Content that was not read. `count` is how often the element is there, and `characters` how much text it has.
+pub struct Unread { pub part: str, pub element: str = "", pub count: u64 = 0, pub characters: u64 = 0, pub reason: str }
+
+/// What `read` says besides the blocks. `extent` says what is shown, such as `all of p1 to p13`.
+/// A file that is no Office file has no `format`.
+pub struct ReadReport {
+    pub file: str
+    pub format: Option<Format> = .None
+    pub exit: u8 = 0
+    pub extent: str
+    pub shown: Vec<Places> = []
+    /// Where to go on after a cut.
+    pub next: Option<Place> = .None
+    pub holds: Vec<Held> = []
+    pub problems: Vec<Problem> = []
+    pub not_checked: Vec<Unread> = []
+}
+
+priv fn can_be_searched(b: Body) -> bool { !(b is .Comment { .. } | .Change { .. } | .Chart { .. } | .Diagram { .. } | .Equation { .. } | .Picture { .. } | .List { .. }) }
+
+priv fn list_name(k: ListKind) -> str {
+    match k {
+        .Formulas => "formulas",
+        .NumberFormats => "number formats",
+        .Merged => "merged",
+        .Hidden => "hidden",
+        .Names => "names",
+        .Tables => "tables",
+        .Links => "links",
+    }
+}
