@@ -1,0 +1,124 @@
+namespace solstice.word
+
+const WALL: str = "\"path\": \"wall.png\", \"alt\": \"A wall\""
+const NOT_WEB: str = "Download the image, and write the path of the file, such as \"path\": \"wall.png\"."
+
+priv fn requested(fields: str) -> Vec<ImageRequest> fails { solstice.Mistake } {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"image\", $fields}]}")?
+    let images: Vec<ImageRequest> = []
+    read_document(mut d, mut images)
+    images
+}
+
+test "an image keeps its fields, and only path and alt are needed" {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"image\", $WALL}, {\"type\": \"image\", \"path\": \"/a b/ü.png\", \"alt\": \"The \\\"gate\\\" <1 & 2>\", \"caption\": [\"In \", {\"text\": \"May\", \"bold\": true}], \"align\": \"right\", \"width_percent\": 40}]}")?
+    let images: Vec<ImageRequest> = []
+    let .Some(doc) = read_document(mut d, mut images) else { fail std.NotFound {} }
+    assert doc.content[0].body == .Image(ImageBlock { path: "wall.png", alt: "A wall", caption: [], align: .Left, width_percent: .None })
+    assert doc.content[1].body == .Image(ImageBlock { path: "/a b/ü.png", alt: "The \"gate\" <1 & 2>", caption: [.Span(Span { text: "In " }), .Span(Span { text: "May", bold: true })], align: .Right, width_percent: .Some(40) })
+    assert images.len() == 2 && images[1].path == "/a b/ü.png" && d.place(images[1].at) == "content[1].path" && images[1].page == .Some(Page {})
+}
+
+test "each mistake in the fields of an image has a place, a message and a fix" {
+    check_rows([
+        Row { json: "\"path\": \"wall.png\"", want: r#"missing_field content[0] This image needs the field "alt". | Add "alt": "Crack across the north wall" with your own value. Describe what the image shows, for people who cannot see it."# },
+        Row { json: r#""path": "wall.png", "alt": " ""#, want: r#"bad_text content[0].alt "alt" holds no text. | Describe what the image shows, such as "Crack across the north wall"."# },
+        Row { json: r#""path": "wall.png", "alt": null"#, want: r#"wrong_type content[0].alt "alt" must be text in quotes, not null. | Describe what the image shows, such as "Crack across the north wall"."# },
+        Row { json: r#""path": "wall.png", "alt": ["A ", "wall"]"#, want: r#"wrong_type content[0].alt "alt" must be text in quotes, not a list. | Write all its words as one text in quotes, such as "Crack across the north wall". A description has no styles of its own."# },
+        Row { json: r#""path": "wall.png", "alt": "A **wet** wall""#, want: r#"markdown content[0].alt "alt" holds Markdown, which would print with its marks: "**wet**". | Write it without the marks: "A wet wall"."# },
+        Row { json: r#""path": "wall.png", "alt": "A\nwall""#, want: r#"bad_text content[0].alt "alt" has a line break, but a description is one line. | Write a space in its place: "A wall"."# },
+        Row { json: "\"alt\": \"A wall\"", want: r#"missing_field content[0] This image needs the field "path". | Add "path": "wall.png" with your own value."# },
+        Row { json: "$WALL, \"caption\": \"\"", want: r#"bad_text content[0].caption "caption" holds no text. | Leave out "caption", or write its text."# },
+        Row { json: "$WALL, \"width_percent\": 0", want: r#"bad_value content[0].width_percent "width_percent" must be from 1 to 100, not 0. | Write a whole number from 1 to 100, such as "width_percent": 50 here."# },
+        Row { json: "$WALL, \"width_percent\": \"50\"", want: r#"wrong_type content[0].width_percent "width_percent" must be a whole number, not text. | Write "width_percent": 50 instead."# },
+        Row { json: "$WALL, \"align\": \"centre\"", want: r#"bad_value content[0].align "align" cannot be "centre". | Write "align": "center" instead."# },
+        Row { json: "$WALL, \"width\": 300", want: "unknown_field content[0].width This image has no field \"width\". | $SET_WIDTH" },
+        Row { json: r#""data": "iVBORw0KGgo=", "alt": "A wall""#, want: r#"unknown_field content[0].data This image has no field "data". | Save the image as a PNG or JPEG file, and write its path, such as "path": "wall.png"."# },
+    ], "$BEFORE{\"type\": \"image\", ", "}]}")?
+    assert problems("$BEFORE{\"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"A\\twall\"}]}")?.starts_with("bad_text content[0].alt ")
+}
+
+test "a path that cannot name a file is refused before any file is read" {
+    check_rows([
+        Row { json: "\"\"", want: r#"bad_text content[0].path "path" holds no text. | Write the path of a PNG or JPEG file, such as "path": "wall.png"."# },
+        Row { json: "\" \"", want: r#"bad_text content[0].path "path" holds no text. | Write the path of a PNG or JPEG file, such as "path": "wall.png"."# },
+        Row { json: "7", want: r#"wrong_type content[0].path "path" must be text in quotes, not a number. | Put quotes around it: "7"."# },
+        Row { json: r#""photos\new.png""#, want: r#"bad_text content[0].path "path" holds the control character U+000A. | Write the path without it, and with / between folders, such as "path": "photos/wall.png". If the name of the file holds it, rename the file."# },
+        Row { json: r#""a\u001b[31m.png""#, want: r#"bad_text content[0].path "path" holds the control character U+001B. | Write the path without it, and with / between folders, such as "path": "photos/wall.png". If the name of the file holds it, rename the file."# },
+        Row { json: r#""a\u0000.png""#, want: r#"bad_text content[0].path "path" holds the control character U+0000. | Write the path without it, and with / between folders, such as "path": "photos/wall.png". If the name of the file holds it, rename the file."# },
+        Row { json: r#""data:image/png;base64,iVBORw0KGgo=""#, want: r#"bad_value content[0].path "path" holds an image itself, not the path of a file: "data:image/png;base64,iVBORw0KGgo=". | Save the image as a PNG or JPEG file, and write its path, such as "path": "wall.png"."# },
+        Row { json: "\"file:///tmp/north%20wall.png\"", want: r#"bad_value content[0].path "path" must be a plain path, not the address "file:///tmp/north%20wall.png". | Write "path": "/tmp/north wall.png" instead."# },
+        Row { json: "\"FILE://localhost/tmp/wall.png\"", want: r#"bad_value content[0].path "path" must be a plain path, not the address "FILE://localhost/tmp/wall.png". | Write "path": "/tmp/wall.png" instead."# },
+        Row { json: "\"file:///tmp/%00\"", want: r#"bad_value content[0].path "path" must be a plain path, not the address "file:///tmp/%00". | Write the path of a PNG or JPEG file, such as "path": "wall.png"."# },
+        Row { json: "\"file:\"", want: r#"bad_value content[0].path "path" must be a plain path, not the address "file:". | Write the path of a PNG or JPEG file, such as "path": "wall.png"."# },
+        Row { json: "\"~/wall.png\"", want: r#"bad_value content[0].path Solstice does not know the folder that ~ stands for in "~/wall.png". | Write the whole path, such as "path": "/home/ada/wall.png"."# },
+    ], "$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": ", "}]}")?
+    for address in ["http://example.com/a.png", "HTTPS://example.com/a.png", " https://example.com/a.png", "ftp://example.com/a.png", "//example.com/a.png", "www.example.com/a.png"] {
+        let folder = if address.starts_with("www") { " If it is a folder on this computer, write ./ before it." } else { "" }
+        std.r#test.assert_eq_str(address, problems("$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": \"$address\"}]}")?, "bad_value content[0].path \"path\" must be a file on this computer, not the web address \"$address\". | $NOT_WEB$folder")
+    }
+    for path in ["www.png", "http/a.png", "~a.png", "a:b.png", "./www.example.com/a.png", "ünï cödé.png", "a//b.png", "http.png", "data/a.png", "file.png", "."] {
+        std.r#test.assert_eq_str(path, problems("$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": \"$path\"}]}")?, "")
+    }
+}
+
+test "other names for path still ask for the file" {
+    for name in ["src", "url", "file", "image", "filename", "fileName", "source"] {
+        let fields = "\"$name\": \"wall.png\", \"alt\": \"A wall\""
+        std.r#test.assert_eq_str(name, problems("$BEFORE{\"type\": \"image\", $fields}]}")?, "unknown_field content[0].$name This image has no field \"$name\". | Rename it to \"path\".")
+        assert [r.path.clone() for r in requested(fields)?] == ["wall.png"]
+    }
+}
+
+test "a file is asked for next to other mistakes, with what is known of its size" {
+    let plain = requested("\"path\": \"wall.png\", \"width_percent\": 50")?
+    assert plain.len() == 1 && plain[0].page is .Some(_) && plain[0].width_percent is .Some(asked) && asked.1 == 50
+    for (fields, is_page_known) in [("$WALL, \"width_percent\": 500", true), ("$WALL, \"width_percent\": 50, \"width_percent\": 60", true), ("$WALL}], \"page\": {\"size\": \"A9\"}, \"x\": [{\"a\": 1", false)] {
+        let images = requested(fields)?
+        std.r#test.assert_msg(images.len() == 1 && images[0].width_percent is .None && images[0].page.is_some() == is_page_known, fields)
+    }
+    assert requested("\"path\": \"https://example.com/a.png\", \"alt\": \"A wall\"")?.is_empty()
+}
+
+test "an image is drawn at its own size, or smaller to fit the page" {
+    let wide = Page { orientation: .Landscape, margins: .Narrow }
+    let cases: Vec<(u64, u64, Option<u64>, Page, u64, u64)> = [
+        (5, 3, .None, Page {}, 47_625, 28_575),
+        (601, 100, .None, Page {}, 5_724_525, 952_500),
+        (2_000, 100, .None, Page {}, 5_731_510, 286_575),
+        (100, 2_000, .None, Page {}, 376_691, 7_533_830),
+        (4_000, 4_000, .None, Page {}, 5_731_510, 5_731_510),
+        (4_000, 4_000, .None, wide, 5_649_023, 5_649_023),
+        (2_000, 100, .None, wide, 9_777_730, 488_886),
+        (5, 3, .Some(100), Page {}, 5_731_510, 3_438_906),
+        (5, 3, .Some(50), Page {}, 2_865_755, 1_719_453),
+        (2_000, 1_000, .Some(1), Page {}, 57_315, 28_657),
+        (60_000_000, 1, .None, Page {}, 5_731_510, 1),
+        (60_000_000, 1, .Some(1), Page {}, 57_315, 1),
+        (1, 60_000_000, .None, Page {}, 1, 7_533_830),
+        (1, 60_000_000, .Some(100), wide, 9_777_730, 586_663_800_000_000),
+    ]
+    for (width, height, percent, page, cx, cy) in cases {
+        let got = drawn_size(width, height, percent, page)
+        std.r#test.assert_eq_str("$width by $height", "${got.width} by ${got.height}", "$cx by $cy")
+    }
+}
+
+test "the largest width that the fix gives fits, and one percent more does not" {
+    for (width, height) in [(1u64, 1u64), (100, 2_000), (3, 4), (10, 1_300), (5, 700), (999, 1_000), (1, 60_000_000)] {
+        for page in [Page {}, Page { orientation: .Landscape }, Page { size: .Letter, margins: .Wide }, Page { orientation: .Landscape, margins: .Narrow }] {
+            for percent in [1u64, 2, 50, 99, 100] {
+                let d = solstice.Description.parse("{}")?
+                let at = d.root()
+                check_height(mut d, ImageRequest { at, path: "a", width_percent: .Some((at, percent)), page: .Some(page) }, width, height)
+                assert (d.count() == 0) == fits_height(width, height, percent, page)
+                if d.count() == 0 { continue }
+                let fix = d.mistakes()[0].fix.clone()
+                if fix.starts_with("Write \"width_percent\": ") {
+                    let n = std.num.parse_u64((fix.replace("Write \"width_percent\": ", "").split(","))[0])?
+                    assert n < percent && fits_height(width, height, n, page) && !fits_height(width, height, n + 1, page)
+                } else { assert fix.starts_with("Leave out \"width_percent\"") && !fits_height(width, height, 1, page) }
+            }
+        }
+    }
+}

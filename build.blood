@@ -91,7 +91,8 @@ priv fn mistake_problem(m: Mistake) -> BuildProblem {
     BuildProblem { kind: m.kind.name(), at: m.at.clone(), line: .Some(m.line), message: m.message.clone(), fix: m.fix.clone() }
 }
 
-priv fn read_description(mut r: BuildReport, data: [u8]) -> Option<solstice.word.Document> {
+/// The document and its images, or `.None` with the mistakes in `r`.
+priv fn read_description(mut r: BuildReport, data: [u8]) -> Option<(solstice.word.Document, Pictures)> needs { std.sys.Fs } {
     let d = Description.parse(data) catch {
         mistake => {
             r.exit = 2
@@ -99,14 +100,17 @@ priv fn read_description(mut r: BuildReport, data: [u8]) -> Option<solstice.word
             return .None
         },
     }
-    let doc = solstice.word.read_document(mut d)
-    if doc is .None {
+    let requests: Vec<solstice.word.ImageRequest> = []
+    let doc = solstice.word.read_document(mut d, mut requests)
+    let pictures = load_images(mut d, requests, r.file, r.output, MAX_FILE_BYTES)
+    if doc is .None || d.count() > 0 {
         r.exit = 1
         r.problems = [mistake_problem(m) for m in d.mistakes()]
         let more = d.count() - r.problems.len()
         if more > 0 { r.more_problems = .Some(more) }
+        return .None
     }
-    doc
+    .Some((doc?, pictures))
 }
 
 priv fn finish_build(mut r: BuildReport, word: BuiltWord, mode: u16) needs { std.sys.Fs } {
@@ -132,8 +136,8 @@ fn build_file(job: BuildJob, mode: u16) -> BuildReport needs { std.sys.Fs } {
             return report
         },
     }
-    let .Some(doc) = read_description(mut report, data) else { return report }
-    let word = try { build_word(doc)? } catch {
+    let .Some((doc, pictures)) = read_description(mut report, data) else { return report }
+    let word = try { build_word(doc, pictures)? } catch {
         Fault { kind, part, why } => {
             stop_for_fault(mut report, Fault { kind, part, why })
             return report

@@ -1,5 +1,8 @@
 namespace solstice
 
+const START_OF_SCAN: u8 = 0xDA
+const END_OF_IMAGE: u8 = 0xD9
+
 @derive(Copy, Eq)
 priv enum PictureKind { Png, Jpeg }
 
@@ -13,7 +16,7 @@ priv fn bad_picture(message: str, fix: str) -> BadPicture { BadPicture { kind: .
 
 priv fn unreadable_picture(kind: std.sys.IoKind) -> BadPicture {
     match kind {
-        .NotFound | .NotDir => bad_picture("The image file does not exist.", "Correct the path, or save the image there."),
+        .NotFound | .NotDir => bad_picture("The image file does not exist. A relative path starts at the folder of the description.", "Correct the path, or save the image there."),
         .Denied | .NotPermitted => bad_picture("Reading the image file is not permitted.", "Give yourself permission to read it, or save a copy that you may read."),
         .IsDir => bad_picture("The path of the image is a folder, not a file.", "Give the path of one PNG or JPEG file in that folder."),
         _ => bad_picture("Reading the image file failed: ${kind.message()}.", "Save a copy of the image as an ordinary file, and give the path of the copy."),
@@ -24,7 +27,6 @@ priv fn special_file() -> BadPicture {
     bad_picture("The path of the image is a device, a pipe or a socket, not a regular file.", "Save the image as an ordinary file, and give its path.")
 }
 
-/// `room` is how many bytes the image may have.
 priv fn read_picture_file(path: str, room: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, BadPicture } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -110,8 +112,7 @@ priv fn jpeg_orientation(data: [u8]) -> Option<u16> {
         if r.u8()? != 0xFF { return .None }
         let marker = r.u8()?
         while marker == 0xFF { marker = r.u8()? }
-        // The pixels or the end of the image.
-        if marker == 0xDA || marker == 0xD9 { return .None }
+        if marker == START_OF_SCAN || marker == END_OF_IMAGE { return .None }
         if marker == 0x01 || marker >= 0xD0 && marker <= 0xD7 { continue }
         let length = r.u16_be()?.to_u64()
         if length < 2 { return .None }

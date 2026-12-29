@@ -4,9 +4,14 @@ const BEFORE: str = "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"l
 
 priv struct Row { json: str, want: str }
 
+priv fn read_without_images(mut d: solstice.Description) -> Option<Document> {
+    let images: Vec<ImageRequest> = []
+    read_document(mut d, mut images)
+}
+
 priv fn problems(json: str) -> str fails { solstice.Mistake } {
     let d = solstice.Description.parse(json)?
-    let is_read = read_document(mut d) is .Some(_)
+    let is_read = read_without_images(mut d) is .Some(_)
     let all = std.text.join(["${m.kind.name()} ${m.at} ${m.message} | ${m.fix}" for m in d.mistakes()], "\n")
     if is_read == (all == "") { all } else { "read: $is_read, but: $all" }
 }
@@ -39,6 +44,7 @@ priv fn printed(doc: Document) -> str {
             .Table(_) => {},
             .Quote(q) => out.push(printed_text(q.text)),
             .Code(c) => out.push(letters(c.text)),
+            .Image(_) => {},
         }
     }
     out
@@ -86,7 +92,7 @@ priv fn shown_after(fix: str, lead: str) -> Option<str> {
 
 priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts } fails { solstice.Mistake } {
     let d = solstice.Description.parse(source)?
-    read_document(mut d)
+    read_without_images(mut d)
     let count: u64 = 0
     let before = if value_at(d, d.root(), "content") is .Some(content) { written(d, value_at(d, d.root(), "content[0].text") ?? content) } else { "" }
     for m in d.mistakes() {
@@ -97,7 +103,7 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
             let from = d.nodes[v.index.to_u64()].at.to_u64()
             let corrected = "${source[..from]}$json${source[from + d.raw(v).len()..]}"
             let again = solstice.Description.parse(corrected)?
-            let doc = read_document(mut again)
+            let doc = read_without_images(mut again)
             std.r#test.assert_eq_str(corrected, std.text.join([left.message.clone() for left in again.mistakes()], " "), "")
             if doc is .Some(read) && same { std.r#test.assert_eq_str(corrected, printed(read), before) }
             // With `same`, a list may keep a number that a paragraph has after its bullet.
@@ -502,7 +508,7 @@ test "very long text is read in reasonable time" {
 
 test "styles, line breaks and text are read as written" {
     let d = solstice.Description.parse("$BEFORE${r#"{"type": "paragraph", "text": ["The \"north\"\r\nwall ", {"text": "**a**", "bold": true, "italic": true, "strike": true, "code": true}, {"text": "2", "superscript": true}, {"text": "i", "subscript": true}]}]}"#}")?
-    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
     let .Paragraph(p) = doc.content[0].body else { fail std.Malformed { at: 0 } }
     assert p.text == [
         .Span(Span { text: "The \"north\"\nwall " }), .Span(Span { text: "**a**", bold: true, italic: true, strike: true, code: true }),

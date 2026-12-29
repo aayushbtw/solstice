@@ -116,7 +116,7 @@ test "the file checks find what the element table does not allow" {
         (DOCUMENT_PART, "</w:tblGrid>", "</w:tblGrid><w:tblPr/>", "$body/w:tbl[1]/w:tblPr[2]: the element is out of order. It belongs before w:tblGrid."),
         (DOCUMENT_PART, "<w:b/><w:i/>", "<w:b/><w:b/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:b[2]: there are too many of this element."),
         (DOCUMENT_PART, "<w:b/><w:i/>", "<w:bold/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:bold[1]: the element is not in the table for CT_RPr."),
-        (DOCUMENT_PART, "<w:t>Chart</w:t>", "<w:drawing/>", "$body/w:p[2]/w:hyperlink[2]/w:r[1]/w:drawing[1]: the type CT_Drawing is not in the table."),
+        (DOCUMENT_PART, "<w:t>Chart</w:t>", "<w:drawing/>", "$body/w:p[2]/w:hyperlink[2]/w:r[1]/w:drawing[1]: it holds none of the elements that a CT_Drawing needs."),
         ("word/numbering.xml", "<w:abstractNumId w:val=\"0\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>", "<w:abstractNumId w:val=\"0\"/></w:num><w:nums/>", "word/numbering.xml, w:numbering/w:nums[1]: the element is not in the table for CT_Numbering."),
         (DOCUMENT_PART, "<w:tblPr><w:tblStyle w:val=\"TableNormal\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/></w:tblPr>", "", "$body/w:tbl[1]: w:tblPr is missing."),
         ("word/header1.xml", "<w:p><w:bookmarkStart w:id=\"3\" w:name=\"head\"/><w:bookmarkEnd w:id=\"3\"/></w:p>", "", "word/header1.xml, w:hdr: it holds none of the elements that a CT_HdrFtr needs."),

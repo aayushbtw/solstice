@@ -1,0 +1,188 @@
+namespace solstice
+
+fn image_json(fields: str) -> str { "{\"type\": \"image\", \"alt\": \"A red gate\", $fields}" }
+
+fn write_images(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$folder/photos")?
+    std.sys.Fs.write("$folder/gate.png", small_png())?
+    std.sys.Fs.write("$folder/copy.png", small_png())?
+    std.sys.Fs.write("$folder/photos/quay.jpg", small_jpeg())?
+    std.sys.Fs.write("$folder/wide.png", image.png_encode(dots(2_000, 100)) ?? [])?
+    std.sys.Fs.write("$folder/tall.png", image.png_encode(dots(100, 2_000)) ?? [])?
+}
+
+const IMAGES_CONTENT: str = """
+    {"type": "heading", "level": 1, "text": "Gates"},
+    {"type": "image", "path": "gate.png", "alt": "A red gate with a \\"1 < 2\\" sign & a bell"},
+    {"type": "paragraph", "text": "The quay is next to it."},
+    {"type": "image", "path": "photos/quay.jpg", "alt": "The quay at low tide", "caption": ["The quay in ", {"text": "May", "italic": true}], "align": "center"},
+    {"type": "image", "path": "wide.png", "alt": "The harbour from the sea", "align": "right", "width_percent": 60},
+    {"type": "page_break"},
+    {"type": "image", "path": "tall.png", "alt": "The mast", "caption": "The mast"},
+    {"type": "image", "path": "copy.png", "alt": "The red gate again"},
+    {"type": "table", "header": ["Gate"], "rows": [["Red"]]},
+    {"type": "image", "path": "gate.png", "alt": "The red gate once more", "width_percent": 100}
+    """
+
+fn build_images(content: str) -> BuildReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("in.json", std.bytes.of_str(describe("", content)))?
+    build_file(build_job("in.json", "out.docx"), 0)
+}
+
+fn problem_lines(r: BuildReport) -> str { std.text.join(["${p.kind} ${p.at}: ${p.message} ${p.fix}" for p in r.problems], "\n") }
+
+test "documents with images pass the file checks, in both themes and on each page, and always have the same bytes" {
+    provide { std.sys.MemFs } {
+        write_images(".")?
+        for theme in ["clean", "classic"] {
+            for page in ["{}", r#"{"orientation": "landscape", "margins": "narrow"}"#, r#"{"size": "Letter", "margins": "wide"}"#] {
+                std.sys.Fs.write("in.json", std.bytes.of_str(describe("\"theme\": \"$theme\", \"page\": $page, ", if page.contains("landscape") { IMAGES_CONTENT.replace(", \"width_percent\": 100", "") } else { IMAGES_CONTENT })))?
+                let report = build_file(build_job("in.json", "out.docx"), 0)
+                std.r#test.assert_eq_str("problems", problem_lines(report), "")
+                let data = std.sys.Fs.read("out.docx")?
+                std.r#test.assert_eq_str("$theme $page", std.text.join(file_checks(data), "\n"), "")
+                assert check("out.docx", data).exit == 0
+                assert build_file(build_job("in.json", "again.docx"), 0).exit == 0 && std.sys.Fs.read("again.docx")? == data
+                assert report.text().contains(", 6 images")
+                assert [n.check.clone() for n in report.not_checked] == ["layout", "alt_text", "image_metadata", "fonts"]
+            }
+        }
+    }
+}
+
+const DRAWN: str = """
+    <w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="47625" cy="28575"/><wp:docPr id="1" name="Picture 1" descr="A red gate"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="image1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="47625" cy="28575"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+    """
+
+fn image_body(content: str) -> str needs { std.test.Asserts, std.sys.Fs } fails { Fault, Refused, std.NotFound, std.Malformed } {
+    let xml = part_text(build_here(describe("\"show_title\": false, ", content))?.package, "word/document.xml")?
+    xml[std.text.find(xml, "<w:body>")? + 8..std.text.find(xml, "<w:sectPr>")?].clone()
+}
+
+test "an image stands in a paragraph with single line spacing, and a caption stays below it" {
+    let spacing = "<w:spacing w:line=\"240\" w:lineRule=\"auto\"/>"
+    let drawn = one_line(DRAWN)
+    provide { std.sys.MemFs } {
+        write_images(".")?
+        std.r#test.assert_eq_str("plain", image_body(image_json("\"path\": \"gate.png\""))?, "<w:p><w:pPr>$spacing</w:pPr>$drawn</w:p>")
+        for (align, jc) in [("left", ""), ("center", "<w:jc w:val=\"center\"/>"), ("right", "<w:jc w:val=\"right\"/>")] {
+            let body = image_body("{\"type\": \"paragraph\", \"text\": \"a\"}, {\"type\": \"page_break\"}, ${image_json("\"path\": \"gate.png\", \"caption\": \"May\", \"align\": \"$align\"")}")?
+            let image = "<w:p><w:pPr><w:keepNext/><w:pageBreakBefore/>$spacing$jc</w:pPr>$drawn</w:p>"
+            std.r#test.assert_eq_str(align, body, "<w:p><w:r><w:t>a</w:t></w:r></w:p>$image<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>$jc</w:pPr><w:r><w:t>May</w:t></w:r></w:p>")
+        }
+    }
+}
+
+test "equal images are stored once, in the order of their first use, with the bytes of the file" {
+    provide { std.sys.MemFs } {
+        write_images(".")?
+        let package = build_here(describe("", IMAGES_CONTENT))?.package
+        let media = [package.name(i) for i in 0..package.len() if package.name(i).contains("media/")]
+        assert media == ["word/media/image1.png", "word/media/image2.jpeg", "word/media/image3.png", "word/media/image4.png"]
+        assert package.archive.bytes("word/media/image2.jpeg", limits(ROOM))? == small_jpeg()
+        let xml = part_text(package, "word/document.xml")?
+        let links = [(part.split("\""))[0].clone() for part in xml.split("r:embed=\"")]
+        assert links.slice(1, links.len()) == ["image1", "image2", "image3", "image4", "image1", "image1"]
+        assert xml.contains("descr=\"A red gate with a &quot;1 &lt; 2&quot; sign &amp; a bell\"")
+        assert xml.contains("<wp:extent cx=\"376691\" cy=\"7533830\"/><wp:docPr id=\"4\" name=\"Picture 4\"")
+    }
+}
+
+test "a relative path starts at the folder of the description" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        write_images("$root/survey")?
+        for path in ["gate.png", "./photos/../gate.png", "../survey/photos/quay.jpg", "$root/survey/gate.png"] {
+            std.sys.Fs.write("$root/survey/in.json", std.bytes.of_str(describe("", image_json("\"path\": \"$path\""))))?
+            let report = build_file(build_job("$root/survey/in.json", "$root/out.docx"), 0)
+            std.r#test.assert_msg(report.exit == 0, report.text())
+        }
+        std.sys.Fs.write("$root/in.json", std.bytes.of_str(describe("", image_json("\"path\": \"gate.png\""))))?
+        std.r#test.assert_eq_str("missing", problem_lines(build_file(build_job("$root/in.json", "$root/out.docx"), 0)), "bad_image content[0].path: \"gate.png\": The image file does not exist. A relative path starts at the folder of the description. Correct the path, or save the image there.")
+    }
+}
+
+test "all mistakes come out in one run, in the order of the file, and OUT stays as it was" {
+    provide { std.sys.MemFs } {
+        write_images(".")?
+        std.sys.Fs.write("anim.gif", b"GIF89a\x01\x00\x01\x00".to_vec())?
+        std.sys.Fs.write("cut.png", small_png()[..40].to_vec())?
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        let report = build_images(std.text.join([
+            image_json("\"path\": \"none.png\""), "{\"type\": \"paragraph\"}", image_json("\"src\": \"anim.gif\", \"align\": \"up\""), image_json("\"path\": \"https://example.com/a.png\""),
+            image_json("\"path\": \"tall.png\", \"width_percent\": 50"), "{\"type\": \"image\", \"path\": \"cut.png\"}", image_json("\"path\": \"none.png\""), image_json("\"path\": \"photos\""), image_json("\"path\": \"gate.png\""),
+        ], ","))?
+        let lines: Vec<str> = [
+            "bad_image content[0].path: \"none.png\": The image file does not exist. A relative path starts at the folder of the description. Correct the path, or save the image there.",
+            "missing_field content[1]: This paragraph needs the field \"text\". Add \"text\": \"The north wall is dry.\" with your own value.",
+            "unknown_field content[2].src: This image has no field \"src\". Rename it to \"path\".",
+            "bad_image content[2].src: \"anim.gif\": The file holds a GIF image, not a PNG or JPEG image. Open it in the program that made it or an image editor, and save it as PNG or JPEG. Changing its name is not enough.",
+            "bad_value content[2].align: \"align\" cannot be \"up\". Write \"align\" as \"left\", \"center\" or \"right\".",
+            "bad_value content[3].path: \"path\" must be a file on this computer, not the web address \"https://example.com/a.png\". Download the image, and write the path of the file, such as \"path\": \"wall.png\".",
+            "bad_value content[4].width_percent: At 50 percent of the text width, this image is taller than 85 percent of the text height. Write \"width_percent\": 6, the largest that fits, or leave it out to fit the image to the page.",
+            "missing_field content[5]: This image needs the field \"alt\". Add \"alt\": \"Crack across the north wall\" with your own value. Describe what the image shows, for people who cannot see it.",
+            "bad_image content[5].path: \"cut.png\": The image is damaged or cut short. Export or download it again, and check that it opens in an image viewer.",
+            "bad_image content[6].path: \"none.png\": The image file does not exist. A relative path starts at the folder of the description. Correct the path, or save the image there.",
+            "bad_image content[7].path: \"photos\": The path of the image is a folder, not a file. Give the path of one PNG or JPEG file in that folder.",
+        ]
+        std.r#test.assert_eq_str("problems", problem_lines(report), std.text.join(lines, "\n"))
+        assert report.exit == 1 && report.built is .None && std.sys.Fs.read("out.docx")? == b"old".to_vec()
+    }
+}
+
+test "an image that no width in percent fits is told to leave it out" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("pole.png", image.png_encode(dots(1, 200)) ?? [])?
+        std.r#test.assert_eq_str("pole", problem_lines(build_images(image_json("\"path\": \"pole.png\", \"width_percent\": 1"))?), "bad_value content[0].width_percent: At 1 percent of the text width, this image is taller than 85 percent of the text height. Leave out \"width_percent\", which reduces the image to fit the page. Even 1 percent is too much for its shape.")
+        assert build_images(image_json("\"path\": \"pole.png\""))?.exit == 0
+    }
+}
+
+test "a page with a mistake says nothing about a tall image, but the image is still read" {
+    provide { std.sys.MemFs } {
+        write_images(".")?
+        std.sys.Fs.write("in.json", std.bytes.of_str(describe("\"page\": {\"size\": \"A9\"}, ", "${image_json("\"path\": \"tall.png\", \"width_percent\": 100")}, ${image_json("\"path\": \"none.png\"")}")))?
+        assert [p.at.clone() for p in build_file(build_job("in.json", "out.docx"), 0).problems] == ["page.size", "content[1].path"]
+    }
+}
+
+test "OUT cannot be an image of the document, also through a link" {
+    let want = "The build writes its result to this file, which would destroy the image. Give -o another name, or give the path of another file."
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        std.sys.Fs.write("$root/gate.docx", small_png())?
+        std.sys.Fs.symlink("gate.docx", "$root/soft.png")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/gate.docx"), std.path.OsPath.from_str("$root/hard.png"))?
+        for path in ["gate.docx", "soft.png", "hard.png"] {
+            std.sys.Fs.write("$root/in.json", std.bytes.of_str(describe("", image_json("\"path\": \"$path\""))))?
+            std.r#test.assert_eq_str(path, problem_lines(build_file(build_job("$root/in.json", "$root/gate.docx"), 0)), "bad_image content[0].path: \"$path\": $want")
+            assert build_file(build_job("$root/in.json", "$root/other.docx"), 0).exit == 0
+        }
+        assert std.sys.Fs.read("$root/gate.docx")? == small_png()
+    }
+}
+
+test "together the images may not pass the size limit, and equal ones count once" {
+    let png = small_png()
+    let jpeg = small_jpeg()
+    let content = std.text.join([image_json("\"path\": \"$name\"") for name in ["gate.png", "copy.png", "quay.jpg", "quay.jpg", "gate.png"]], ",")
+    provide { std.sys.MemFs } {
+        for (name, data) in [("gate.png", png.clone()), ("copy.png", png.clone()), ("quay.jpg", jpeg.clone())] { std.sys.Fs.write(name, data)? }
+        for (room, want) in [(png.len() * 2 + jpeg.len(), 0u64), (std.num.max(png.len() * 2, png.len() + jpeg.len()), 0), (png.len() * 2, if jpeg.len() > png.len() { 2 } else { 0 })] {
+            let d = Description.parse(std.bytes.of_str(describe("", content)))?
+            let requests: Vec<solstice.word.ImageRequest> = []
+            solstice.word.read_document(mut d, mut requests)
+            let pictures = load_images(mut d, requests, "in.json", "out.docx", room)
+            let found = d.mistakes()
+            std.r#test.assert_eq("$room", found.len(), want)
+            assert pictures.files.len() == (if want == 0 { 2 } else { 1 })
+            for i in 0..found.len() {
+                std.r#test.assert_eq_str("$room", "${found[i].kind.name()} ${found[i].at} ${found[i].message}", "too_large content[${i + 2}].path \"quay.jpg\": The image file has ${jpeg.len()} bytes, and there is room for only ${room - png.len()}.")
+            }
+        }
+    }
+}

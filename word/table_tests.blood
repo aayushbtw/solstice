@@ -35,9 +35,9 @@ test "documents with tables pass the file checks and the check command" {
         assert_checks("tables", word.package, "")
         assert check("built.docx", word.package.archive.to_bytes()).exit == 0
         assert word.counts.tables == tables && word.counts.paragraphs == 1
-        assert word.counts.line().ends_with(", 1 paragraph, 0 lists, $tables tables, 0 quotes, 0 code blocks.")
+        assert word.counts.line().ends_with(", 1 paragraph, 0 lists, $tables tables, 0 quotes, 0 code blocks, 0 images.")
     }
-    assert build_text(describe("", r#"{"type": "table", "caption": "a", "header": ["a"], "rows": [["b"]]}"#))?.counts.line().ends_with(" 0 headings, 0 paragraphs, 0 lists, 1 table, 0 quotes, 0 code blocks.")
+    assert build_text(describe("", r#"{"type": "table", "caption": "a", "header": ["a"], "rows": [["b"]]}"#))?.counts.line().ends_with(" 0 headings, 0 paragraphs, 0 lists, 1 table, 0 quotes, 0 code blocks, 0 images.")
 }
 
 test "a table fills the text width, repeats its header row and keeps each row on one page" {

@@ -28,7 +28,7 @@ priv fn write_row(mut w: WordWriter, columns: Vec<solstice.word.Column>, cells: 
 
 /// A gap keeps the table apart from the next block. `ends_page` leaves it out, because on a full page it would make an empty one.
 priv fn write_table(mut w: WordWriter, block: solstice.word.TableBlock, ends_page: bool) fails { Refused } {
-    if !block.caption.is_empty() { write_caption(mut w, block.caption, true)? } else if w.pending_page_break { write_gap(mut w, 0)? }
+    if !block.caption.is_empty() { write_caption(mut w, block.caption, true, .Left)? } else if w.pending_page_break { write_gap(mut w, 0)? }
     let width: u64 = 0
     for column in block.columns { width += column.width }
     open_element(mut w.x, "w:tbl", [])?

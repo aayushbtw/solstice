@@ -4,12 +4,14 @@ fn describe(fields: str, content: str) -> str { "{\"format\": \"word/1\", \"titl
 
 fn new_build() -> BuildReport { BuildReport { file: "in.json", output: "out.docx" } }
 
-fn build_text(json: str) -> BuiltWord needs { std.test.Asserts } fails { Fault, Refused, std.NotFound } {
+fn build_text(json: str) -> BuiltWord needs { std.test.Asserts } fails { Fault, Refused, std.NotFound } { provide { std.sys.MemFs } { build_here(json)? } }
+
+fn build_here(json: str) -> BuiltWord needs { std.test.Asserts, std.sys.Fs } fails { Fault, Refused, std.NotFound } {
     let report = new_build()
     let doc = read_description(mut report, std.bytes.of_str(json))
     std.r#test.assert_eq_str("problems", std.text.join([p.text() for p in report.problems], "\n"), "")
-    let .Some(it) = doc else { fail std.NotFound {} }
-    build_word(it)?
+    let .Some((it, pictures)) = doc else { fail std.NotFound {} }
+    build_word(it, pictures)?
 }
 
 fn body_of(json: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {

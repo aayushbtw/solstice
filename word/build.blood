@@ -10,6 +10,7 @@ namespace solstice
     pub tables: u64 = 0
     pub quotes: u64 = 0
     pub code_blocks: u64 = 0
+    pub images: u64 = 0
 }
 
 fn BuildCounts.line(c: BuildCounts) -> str {
@@ -21,6 +22,7 @@ fn BuildCounts.line(c: BuildCounts) -> str {
         counted(c.tables, "table", "tables"),
         counted(c.quotes, "quote", "quotes"),
         counted(c.code_blocks, "code block", "code blocks"),
+        counted(c.images, "image", "images"),
     ]
     "${std.text.join(parts, ", ")}."
 }
@@ -32,6 +34,8 @@ struct WordWriter {
     counts: BuildCounts
     fonts: Vec<str>
     not_checked: Vec<NotChecked>
+    page: solstice.word.Page
+    pictures: view Pictures
     number_lists: Vec<NumberList> = []
     pending_page_break: bool = false
 }
@@ -49,6 +53,7 @@ priv fn write_blocks(mut w: WordWriter, blocks: Vec<solstice.word.Block>) fails 
             .Table(b) => write_table(mut w, b, i + 1 < blocks.len() && blocks[i + 1].starts_page)?,
             .Quote(b) => write_quote(mut w, b)?,
             .Code(b) => write_code(mut w, b)?,
+            .Image(b) => write_image(mut w, b)?,
         }
         if w.pending_page_break { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A block took no notice of the page break before it." } }
     }
@@ -66,7 +71,7 @@ priv fn write_title(mut w: WordWriter, doc: solstice.word.Document) fails { Refu
 
 struct BuiltWord { package: Package, counts: BuildCounts, not_checked: Vec<NotChecked> }
 
-priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refused } {
+priv fn build_word(doc: solstice.word.Document, pictures: Pictures) -> BuiltWord fails { Fault, Refused } {
     let look = look_of(doc.theme, doc.accent)
     let w = WordWriter {
         x: word_part("w:document")?,
@@ -77,6 +82,8 @@ priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refu
         },
         fonts: [look.font.clone()],
         not_checked: [NotChecked { check: "layout", reason: "Word lays out the pages, so page breaks and page count are unknown." }],
+        page: doc.page,
+        pictures,
         look,
     }
     open_element(mut w.x, "w:body", [])?
@@ -86,5 +93,6 @@ priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refu
     w.not_checked.push(NotChecked { check: "fonts", reason: "The file uses ${std.text.join(w.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." })
     let WordWriter { x, package, counts, not_checked, number_lists, .. } = move w
     apply_changes(mut package, [Change { part: "word/document.xml", data: .Some(finish_xml(move x)) }, Change { part: "word/numbering.xml", data: .Some(numbering_part(number_lists)?) }])?
+    add_pictures(mut package, pictures.files)?
     BuiltWord { package, counts, not_checked }
 }
