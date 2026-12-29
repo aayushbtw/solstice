@@ -27,7 +27,7 @@ priv struct Look {
     caption: TextLook
 }
 
-priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false }
+priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, num: Option<u64> = .None }
 
 priv fn rgb(hex: u64) -> solstice.word.Color { solstice.word.Color { r: (hex >> 16).to_u8(), g: (hex >> 8 & 0xFF).to_u8(), b: (hex & 0xFF).to_u8() } }
 
@@ -81,7 +81,7 @@ priv fn theme_look(theme: solstice.word.Theme) -> Look {
 }
 
 priv fn style_rows(look: Look) -> Vec<StyleRow> {
-    let rows = [
+    let rows: Vec<StyleRow> = [
         StyleRow { id: "Title", name: "Title", priority: 10, look: look.title, major_font: true, single_line: true, keep_next: true },
         StyleRow { id: "Subtitle", name: "Subtitle", priority: 11, look: look.subtitle, single_line: true, keep_next: true },
     ]
@@ -89,6 +89,9 @@ priv fn style_rows(look: Look) -> Vec<StyleRow> {
         rows.push(StyleRow { id: "Heading${i + 1}", name: "heading ${i + 1}", priority: 9, level: .Some(i), look: look.headings[i], major_font: true, single_line: true, keep_next: true })
     }
     rows.push(StyleRow { id: "Caption", name: "caption", priority: 35, look: look.caption })
+    let item = TextLook { half_points: look.half_points, points_after: 4 }
+    rows.push(StyleRow { id: "ListBullet", name: "List Bullet", priority: 36, look: item, num: .Some(BULLET_NUM) })
+    rows.push(StyleRow { id: "ListNumber", name: "List Number", priority: 36, look: item, num: .Some(NUMBER_NUM) })
     rows
 }
 
@@ -119,12 +122,13 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
     let own = row.look
     open_style(mut x, "paragraph", row.id, row.name)?
     leaf(mut x, "w:basedOn", [("w:val", "Normal")])?
-    leaf(mut x, "w:next", [("w:val", "Normal")])?
+    leaf(mut x, "w:next", [("w:val", if row.num is .Some(_) { row.id.clone() } else { "Normal" })])?
     leaf(mut x, "w:uiPriority", [("w:val", "${row.priority}")])?
     leaf(mut x, "w:qFormat", [])?
     open_element(mut x, "w:pPr", [])?
     if row.keep_next { leaf(mut x, "w:keepNext", [])? }
     if row.level.is_some() { leaf(mut x, "w:keepLines", [])? }
+    if row.num is .Some(num) { write_num(mut x, .None, num)? }
     let spacing: Vec<(str, str)> = [("w:before", "${own.points_before * 20}"), ("w:after", "${own.points_after * 20}")]
     if row.single_line {
         spacing.push(("w:line", "240"))
@@ -262,5 +266,7 @@ priv fn themed(title: str, language: str, theme: solstice.word.Theme, accent: Op
     ])?
     add_part(mut p, "word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme_part(look)?)?
     add_relationships(mut p, "word/document.xml", [Relationship { id: "rId4", kind: "$OFFICE_LINK/theme", target: "word/theme/theme1.xml" }])?
+    add_part(mut p, "word/numbering.xml", "$WORD_TYPE.numbering+xml", numbering_part([])?)?
+    add_relationships(mut p, "word/document.xml", [Relationship { id: "listNumbering", kind: "$OFFICE_LINK/numbering", target: "word/numbering.xml" }])?
     p
 }

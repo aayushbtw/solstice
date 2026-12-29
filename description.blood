@@ -31,10 +31,12 @@ pub fn MistakeKind.name(k: MistakeKind) -> str {
 pub struct Mistake { pub kind: MistakeKind, pub at: str, pub line: u64, pub message: str, pub fix: str }
 
 /// `example` is a valid value as JSON text. Fixes show it.
-pub struct Field { pub name: str, pub example: str, pub required: bool = false }
+/// `goes_with` names another field, and the only value of it, as JSON text, that this field can stand with.
+pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None }
 
 /// A wrong name that people often write. With `instead`, its value is checked as that field.
-pub struct Hint { pub name: str, pub instead: str = "", pub fix: str }
+/// `settles` names a field that the fix already asks for, so that it is not reported as missing too.
+pub struct Hint { pub name: str, pub instead: str = "", pub settles: str = "", pub fix: str }
 
 /// The fields that an object may have. A shape for `Description.block` is named after its type and lists `type` as a field.
 /// Fixes show `whole`, a valid object as JSON text, when not all fields can stand together.
@@ -474,6 +476,7 @@ pub fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<
         let fix = ""
         if shape.hints.find_index({ h => plain(h.name) == plain(name) }) is .Some(i) {
             let hint = shape.hints[i]
+            if shape.fields.find_index({ f => f.name == hint.settles }) is .Some(asked) { settled[asked] = true }
             if lacking.contains(hint.instead) { near.push(hint.instead.clone()) }
             let is_taken = hint.instead != "" && near.is_empty()
             fix = if is_taken { "Move what it holds into \"${hint.instead}\", which is already there." } else { hint.fix.clone() }
@@ -492,10 +495,19 @@ pub fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<
     for i in 0..found.len() {
         let field = shape.fields[i]
         if field.required && found[i] is .None && !settled[i] {
-            d.mistake(v, .MissingField, "This ${shape.name} needs the field \"${field.name}\".", "Add \"${field.name}\": ${field.example} with your own value.")
+            let example = "${field.example} with your own value"
+            for j in 0..found.len() {
+                if shape.fields[j].goes_with is .Some(other) && other.0 == field.name && found[j] is .Some(value) && !(d.kind(value) is .Null) { example = other.1.clone() }
+            }
+            d.mistake(v, .MissingField, "This ${shape.name} needs the field \"${field.name}\".", "Add \"${field.name}\": $example.")
         }
         if !field.required && found[i] is .Some(value) && d.kind(value) is .Null {
-            d.wrong_type(value, "a value", "Leave \"${field.name}\" out, or give it a value, such as \"${field.name}\": ${field.example}.")
+            let fix = "Leave \"${field.name}\" out, or give it a value, such as \"${field.name}\": ${field.example}."
+            if field.goes_with is .Some(other) && shape.fields.find_index({ f => f.name == other.0 }) is .Some(j) {
+                let given = if found[j] is .Some(at) { d.raw(at).to_owned() } else { "" }
+                if given != other.1 { fix = "Leave \"${field.name}\" out, because it only goes with \"${other.0}\": ${other.1}." }
+            }
+            d.wrong_type(value, "a value", fix)
             found[i] = .None
         }
     }

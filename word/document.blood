@@ -43,6 +43,7 @@ pub struct ParagraphBlock { pub text: Vec<Inline> }
 pub enum Body {
     Heading(HeadingBlock)
     Paragraph(ParagraphBlock)
+    List(ListBlock)
 }
 
 @derive(Eq)
@@ -97,6 +98,7 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
         solstice.Shape { name: "heading", fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true)], hints: all_hints([renamed(["depth", "heading_level"], "level"), renamed(["heading"], "text"), advised(["style"], LOOKS), text_hints()]) },
         solstice.Shape { name: "paragraph", fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)], hints: all_hints([advised(["style", "heading", "level"], NO_STYLE), text_hints()]) },
         solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: advised(["text", "content"], "Put the text in a paragraph block after the page break.") },
+        list_shape(),
     ]
 }
 
@@ -175,7 +177,7 @@ priv fn read_paragraph(mut d: solstice.Description, v: solstice.Value, o: solsti
 
 priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after: Vec<Rank>) {
     let fix = match d.kind(v) {
-        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else { "Put it in a paragraph block, such as $PARAGRAPH." },
+        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else if has_inner_marks(d.string(v) ?? "") { NESTED_LINES } else { "Put it in a paragraph block, such as $PARAGRAPH." },
         .Array => "Put its blocks in the outer list, in its place.",
         _ => "Write a block in its place, such as $PARAGRAPH.",
     }
@@ -203,6 +205,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
         let body: Option<Body> = if o is .Some(found) {
             match found.shape.name {
                 "heading" => read_heading(mut d, v, found, mut outline),
+                "list" => read_list(mut d, found),
                 _ => read_paragraph(mut d, v, found, mut outline),
             }
         } else {

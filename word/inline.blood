@@ -41,6 +41,8 @@ pub struct TextRule {
     pub line_marks: bool = false
     /// True for a paragraph block, so that a fix may write several blocks in its place.
     pub splits: bool = false
+    /// True for a list item, where the list draws the marks and a typed number is refused too.
+    pub item: bool = false
     /// The headings above this place, from the outermost one.
     pub after: Vec<Rank> = []
 }
@@ -97,11 +99,12 @@ priv fn span_shape() -> solstice.Shape {
 
 priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool = false }
 
+/// `first` is true until the item holds words.
 @derive(Copy)
-priv struct Line { blank: bool = true, start: bool = true }
+priv struct Line { blank: bool = true, start: bool = true, first: bool = false }
 
 @derive(Copy, Eq)
-priv enum MarkKind { Code, Bold, BoldItalic, Link, Heading, List }
+priv enum MarkKind { Code, Bold, BoldItalic, Link, Heading, List, Quote }
 
 @derive(Copy)
 priv struct Mark { kind: MarkKind, from: u64, to: u64, inner: u64, end: u64 }
@@ -174,22 +177,105 @@ priv fn marked_levels(text: str, started: bool, mut ranks: Vec<Rank>) -> Vec<u64
     all
 }
 
-priv fn line_mark(text: str, start: u64, started: bool) -> Option<Mark> {
-    let from = start
+/// The length of a typed number such as `1. ` at the start of `line`, or 0.
+priv fn number_mark(line: str) -> u64 {
+    let count: u64 = 0
+    while count < line.len() && std.text.is_ascii_digit(line.byte(count)) { count += 1 }
+    if count > 0 && count <= 3 && line[count..].starts_with(". ") { count + 2 } else { 0 }
+}
+
+priv fn bullet_mark(line: str) -> u64 {
+    for mark in ["- ", "* ", "• "] { if line.starts_with(mark) { return mark.len() } }
+    0
+}
+
+priv fn mark_length(line: str, numbers: bool) -> u64 {
+    let signs = heading_signs(line)
+    if signs > 0 { signs + 1 } else if line.starts_with("> ") { 2 } else if numbers && number_mark(line) > 0 { number_mark(line) } else { bullet_mark(line) }
+}
+
+/// `text` without the marks at its start.
+priv fn unmarked(text: str, numbers: bool) -> str {
+    let at: u64 = 0
+    while mark_length(text[at..], numbers) > 0 {
+        at += mark_length(text[at..], numbers)
+        while at < text.len() && text.byte(at) == ' ' { at += 1 }
+    }
+    text[at..].clone()
+}
+
+priv fn has_bullets(text: str, started: bool) -> bool {
     let is_start = started
+    for line in text.split("\n") {
+        if is_start && bullet_mark(line) > 0 { return true }
+        is_start = true
+    }
+    false
+}
+
+priv fn is_indented(line: str) -> bool { line.trim_start().len() < line.len() }
+
+priv fn is_inner_mark(line: str) -> bool {
+    let words = line.trim_start()
+    is_indented(line) && (bullet_mark(words) > 0 || number_mark(words) > 0)
+}
+
+/// Whether an indented mark stands under a line with a mark, as an inner list does in Markdown.
+priv fn has_inner_marks(text: str) -> bool {
+    let is_open = false
+    for line in text.split("\n") {
+        if is_open && is_inner_mark(line) { return true }
+        if has_words(line) { is_open = bullet_mark(line) > 0 || is_open && is_indented(line) }
+    }
+    false
+}
+
+priv fn without_empty_start(text: str) -> str {
+    let at: u64 = 0
+    while std.bytes.find_byte_opt(text[at..], '\n') is .Some(n) && !has_words(text[at..at + n]) { at += n + 1 }
+    text[at..].clone()
+}
+
+/// The items that the lines of one item stand for, or `.None` when some of them belong to an inner list.
+priv fn item_lines(text: str) -> Option<Vec<str>> {
+    let items: Vec<str> = []
+    let is_numbered = false
+    let is_open = false
+    for written in text.split("\n") {
+        if !has_words(written) { continue }
+        let line = if items.is_empty() { written.trim_start() } else { written.clone() }
+        is_numbered = is_numbered || items.is_empty() && number_mark(line) > 0
+        if mark_length(line, is_numbered) > 0 {
+            is_open = true
+            let words = unmarked(line, true)
+            if has_words(words) { items.push(words.trim()) }
+        } else if is_open && is_inner_mark(line) {
+            return .None
+        } else if items.is_empty() {
+            items.push(line.clone())
+        } else {
+            items[items.len() - 1].push("\n$line")
+        }
+    }
+    .Some(items)
+}
+
+priv fn line_mark(text: str, start: u64, at: Line) -> Option<Mark> {
+    let from = start
+    let is_start = at.start
+    let is_first = at.first
     while true {
         let to = std.bytes.find_byte_opt(text[from..], '\n').map({ move n => from + n }) ?? text.len()
         let line: view str = text[from..to]
         if is_start {
-            let signs = heading_signs(line)
-            if signs > 0 { return .Some(Mark { kind: .Heading, from, to, inner: from + signs + 1, end: to }) }
-            for mark in ["- ", "* ", "• ", "> "] {
-                if line.starts_with(mark) { return .Some(Mark { kind: .List, from, to, inner: from + mark.len(), end: to }) }
-            }
+            let len = mark_length(line, is_first)
+            let kind: MarkKind = if heading_signs(line) > 0 { .Heading } else if line.starts_with("> ") { .Quote } else { .List }
+            if len > 0 { return .Some(Mark { kind, from, to, inner: from + len, end: to }) }
         }
         if to == text.len() { break }
         from = to + 1
         is_start = true
+        is_first = is_first && !has_words(line)
     }
     .None
 }
@@ -331,9 +417,9 @@ priv fn inline_mark(text: str, links: Vec<Mark>, from: u64, to: u64) -> Option<M
     .None
 }
 
-priv fn first_mark(text: str, rule: TextRule, started: bool) -> Option<Flaw> {
+priv fn first_mark(text: str, rule: TextRule, at: Line) -> Option<Flaw> {
     let links = find_links(text)
-    let line: Option<Mark> = if rule.line_marks { line_mark(text, 0, started) } else { .None }
+    let line: Option<Mark> = if rule.line_marks { line_mark(text, 0, at) } else { .None }
     let inline = inline_mark(text, links, 0, text.len())
     let first: Option<Mark> = .None
     let more: u64 = 0
@@ -341,7 +427,7 @@ priv fn first_mark(text: str, rule: TextRule, started: bool) -> Option<Flaw> {
         let next = if inline is .Some(m) && (line is .None || line is .Some(other) && m.from < other.from) { inline } else { line }
         let .Some(mark) = next else { break }
         if first is .None { first = next } else { more += 1 }
-        if line is .Some(m) && m.from < mark.to { line = line_mark(text, mark.to, false) }
+        if line is .Some(m) && m.from < mark.to { line = line_mark(text, mark.to, Line { start: false }) }
         if inline is .Some(m) && m.from < mark.to { inline = inline_mark(text, links, mark.to, text.len()) }
     }
     .Some(.Mark(first?, more))
@@ -349,7 +435,7 @@ priv fn first_mark(text: str, rule: TextRule, started: bool) -> Option<Flaw> {
 
 priv fn flaws(text: str, plain: bool, rule: TextRule, mut line: Line, last: bool) -> Vec<Flaw> {
     let all: Vec<Flaw> = []
-    let is_start = line.start
+    let at = line
     let holds = false
     let breaks = false
     let empty_line = false
@@ -360,11 +446,14 @@ priv fn flaws(text: str, plain: bool, rule: TextRule, mut line: Line, last: bool
             breaks = true
             holds = true
             empty_line = empty_line || line.blank
-            line = Line {}
+            line = Line { first: line.first }
             continue
         }
         line.start = false
-        if is_shown(char) { line.blank = false }
+        if is_shown(char) {
+            line.blank = false
+            line.first = false
+        }
         if is_banned(c) && !banned.contains(c) { banned.push(c) }
         if is_shown(char) || std.text.is_whitespace(char) { holds = true }
     }
@@ -372,7 +461,7 @@ priv fn flaws(text: str, plain: bool, rule: TextRule, mut line: Line, last: bool
     if breaks && !rule.line_breaks { all.push(.LineBreak) }
     if rule.line_breaks && (empty_line || last && line.blank) { all.push(.EmptyLine) }
     for c in banned { all.push(.Char(c)) }
-    if plain && first_mark(text, rule, is_start) is .Some(mark) { all.push(mark) }
+    if plain && first_mark(text, rule, at) is .Some(mark) { all.push(mark) }
     all
 }
 
@@ -405,7 +494,7 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
                 let address = std.text.strip_prefix(written, "mailto:") ?? written.to_owned()
                 if !written.starts_with("#") && words != written && words != address { add_text(mut out, style, " ($address)") }
             },
-            .Heading | .List => {},
+            .Heading | .List | .Quote => {},
         }
         at = m.to
     }
@@ -414,7 +503,7 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
 
 priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line) -> Vec<Chunk> {
     let spans: Vec<Span> = []
-    unmark(text, find_links(text), 0, text.len(), Span { text: "" }, mut spans)
+    unmark(text, find_links(text), 0, text.len(), Span { text: "", ..p.span.clone() }, mut spans)
     let pieces: Vec<Chunk> = []
     let now = line
     for span in spans {
@@ -453,32 +542,84 @@ priv fn fitting(json: str, limit: u64) -> Option<str> {
     if is_cut { .None } else { .Some(text) }
 }
 
-// Level 0 is a paragraph.
-priv struct Part { level: u64, pieces: Vec<Chunk> }
+priv enum Part { Paragraph(Vec<Chunk>), Heading(u64, Vec<Chunk>), List(Vec<Vec<Chunk>>) }
 
 priv fn Part.json(b: Part) -> str {
-    if b.level == 0 { "{\"type\": \"paragraph\", \"text\": ${text_json(b.pieces)}}" } else { "{\"type\": \"heading\", \"level\": ${b.level}, \"text\": ${text_json(b.pieces)}}" }
+    match b {
+        .Paragraph(pieces) => "{\"type\": \"paragraph\", \"text\": ${text_json(pieces)}}",
+        .Heading(level, pieces) => "{\"type\": \"heading\", \"level\": $level, \"text\": ${text_json(pieces)}}",
+        .List(items) => "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [${std.text.join([text_json(item) for item in items], ", ")}]}",
+    }
 }
 
-priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { Part { level, pieces: corrected(p, words.trim(), heading_rule(), Line {}) } }
+priv fn Part.passes(b: Part, rule: TextRule) -> bool {
+    match b {
+        .Paragraph(pieces) => passes(pieces, rule, Line {}, true),
+        .Heading(_, pieces) => passes(pieces, heading_rule(), Line {}, true),
+        .List(items) => items.all({ item => passes(item, item_rule(), Line { first: true }, true) }),
+    }
+}
+
+priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { .Heading(level, corrected(p, words.trim(), heading_rule(), Line {})) }
+
+priv fn item_pieces(p: Chunk, words: str) -> Vec<Chunk> { corrected(p, words, item_rule(), Line { first: true }) }
+
+/// `pieces` without the marks that stood inside Markdown, as in `**1.** Close`. Code keeps its text.
+priv fn unmarked_pieces(pieces: Vec<Chunk>) -> Vec<Chunk> {
+    if pieces.is_empty() || pieces[0].span.code { return pieces.clone() }
+    let text = std.text.join([p.span.text.clone() for p in pieces], "")
+    let extra = text.len() - unmarked(text, true).len()
+    let all: Vec<Chunk> = []
+    for p in pieces {
+        let cut = std.num.min(extra, p.span.text.len())
+        extra -= cut
+        if cut < p.span.text.len() { all.push(Chunk { span: Span { text: p.span.text[cut..].clone(), ..p.span.clone() }, ..p.clone() }) }
+    }
+    all
+}
+
+priv fn add_lines(mut parts: Vec<Part>, p: Chunk, mut lines: Vec<str>, rule: TextRule) {
+    if !lines.is_empty() { parts.push(.Paragraph(corrected(p, std.text.join(lines, "\n"), rule, Line {}))) }
+    lines.clear()
+}
+
+priv fn add_list(mut parts: Vec<Part>, p: Chunk, mut items: Vec<str>) {
+    if !items.is_empty() { parts.push(.List([item_pieces(p, item) for item in items])) }
+    items.clear()
+}
 
 priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
-    if text.len() > 4 * MAX_FIXED { return .None }
+    if text.len() > 4 * MAX_FIXED || has_inner_marks(text) { return .None }
     let parts: Vec<Part> = []
     let lines: Vec<str> = []
+    let items: Vec<str> = []
     let ranks = rule.after.clone()
     for line in text.split("\n") {
         let level = marked_level(line, mut ranks)
+        if bullet_mark(line) > 0 {
+            add_lines(mut parts, p, mut lines, rule)
+            let words = unmarked(line, false)
+            if has_words(words) { items.push(words.trim()) }
+            continue
+        }
         if level == 0 && has_words(line) {
+            if !items.is_empty() && is_indented(line) {
+                items[items.len() - 1].push("\n$line")
+                continue
+            }
+            add_list(mut parts, p, mut items)
             lines.push(line.clone())
             continue
         }
-        if !lines.is_empty() { parts.push(Part { level: 0, pieces: corrected(p, std.text.join(lines, "\n"), rule, Line {}) }) }
-        lines.clear()
-        if level > 0 { parts.push(heading_part(p, line[heading_signs(line)..], level)) }
+        add_lines(mut parts, p, mut lines, rule)
+        if level > 0 {
+            add_list(mut parts, p, mut items)
+            parts.push(heading_part(p, line[heading_signs(line)..], level))
+        }
     }
-    if !lines.is_empty() { parts.push(Part { level: 0, pieces: corrected(p, std.text.join(lines, "\n"), rule, Line {}) }) }
-    if parts.all({ part => passes(part.pieces, if part.level == 0 { rule } else { heading_rule() }, Line {}, true) }) { .Some(parts) } else { .None }
+    add_lines(mut parts, p, mut lines, rule)
+    add_list(mut parts, p, mut items)
+    if parts.all({ part => part.passes(rule) }) { .Some(parts) } else { .None }
 }
 
 priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<str> {
@@ -488,13 +629,15 @@ priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<st
 }
 
 priv fn rewritten(p: Chunk, rule: TextRule) -> Option<str> {
+    if has_inner_marks(p.span.text) { return .Some(NESTED_LINES) }
     let parts = split(p, p.span.text, rule)?
     if parts.is_empty() { return .None }
-    if parts.len() == 1 && parts[0].level == 0 { return .Some("Write it like this: ${fitting(text_json(parts[0].pieces), MAX_FIXED)?}.") }
+    if parts.len() == 1 && parts[0] is .Paragraph(pieces) { return .Some("Write it like this: ${fitting(text_json(pieces), MAX_FIXED)?}.") }
     .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.")
 }
 
-priv struct Spot { piece: Chunk, line: Line, alone: bool, last: bool, after: Vec<Rank> }
+// `is_item` is true for a string that is a whole item of a list, so that a fix may write several items in its place.
+priv struct Spot { piece: Chunk, line: Line, alone: bool, last: bool, after: Vec<Rank>, is_item: bool = false }
 
 priv fn Spot.fitting(s: Spot, new: Vec<Chunk>, rule: TextRule, limit: u64) -> Option<str> {
     if !passes(new, rule, s.line, s.last) { return .None }
@@ -516,15 +659,43 @@ priv fn Spot.keep(s: Spot, m: Mark, rule: TextRule, limit: u64) -> (str, bool) {
     ("write the text as a span, {\"text\": \"...\"}", false)
 }
 
+priv fn Spot.fix_item(s: Spot, rule: TextRule) -> Option<str> {
+    let text = s.piece.span.text.clone()
+    if text.len() > 4 * MAX_FIXED { return .None }
+    if !s.alone {
+        let is_start = s.line.first && s.line.start
+        let written = if is_start { without_empty_start(text) } else { text.clone() }
+        let words = if is_start { unmarked(written, true) } else { written.clone() }
+        let has_more_numbers = is_start && number_mark(written) > 0 && words.split("\n").any({ line => number_mark(line) > 0 })
+        if !has_words(words) || has_more_numbers || line_mark(words, 0, s.line) is .Some(_) { return .None }
+        let marked = corrected(s.piece, words, rule, s.line)
+        let pieces = if is_start { unmarked_pieces(marked) } else { marked }
+        if pieces.is_empty() { return .Some("Write the item without this part, because the list draws its own mark.") }
+        return .Some("Write this in its place: ${s.fitting(pieces, rule, MAX_FIXED)?}.")
+    }
+    let lines = item_lines(text)?
+    if lines.is_empty() || lines.len() > 1 && !s.is_item { return .None }
+    let items = [unmarked_pieces(item_pieces(s.piece, line)) for line in lines]
+    if !items.all({ item => passes(item, rule, Line { first: true }, true) }) { return .None }
+    let json = fitting(std.text.join([text_json(item) for item in items], ", "), MAX_FIXED)?
+    .Some(if items.len() == 1 { "Write it like this: $json." } else { "Write these items in its place: $json." })
+}
+
 priv fn Spot.fix_part(s: Spot, m: Mark, rule: TextRule) -> str {
     let text = s.piece.span.text.clone()
     let is_short = m.to - m.from <= 4 * MAX_FIXED
+    let is_whole_line = s.last || m.to < text.len()
+    if m.kind is .List {
+        let part = Part.List([item_pieces(s.piece, if is_short { unmarked(text[m.from..m.end], false).trim() } else { "" })])
+        let shown: Option<str> = if is_whole_line && part.passes(rule) { fitting(part.json(), MAX_FIXED_PART) } else { .None }
+        let around = "The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it."
+        return "Write this line as an item of a list block${if shown is .Some(json) { ": $json" } else { ", such as $LIST_BLOCK" }}. $around"
+    }
     if m.kind is .Heading {
         let ranks = s.after.clone()
         let level = marked_level(text[m.from..m.to], mut ranks)
         let part = heading_part(s.piece, if is_short { text[m.inner..m.end] } else { "" }, level)
-        let is_whole_line = s.last || m.to < text.len()
-        let shown: Option<str> = if is_whole_line && passes(part.pieces, heading_rule(), Line {}, true) { fitting(part.json(), MAX_FIXED_PART) } else { .None }
+        let shown: Option<str> = if is_whole_line && part.passes(rule) { fitting(part.json(), MAX_FIXED_PART) } else { .None }
         let around = "Put the lines before and after it in paragraph blocks."
         return if shown is .Some(json) { "Write this line as a block of its own: $json. $around" } else { "Write this line as a heading block of its own, such as {\"type\": \"heading\", \"level\": $level, \"text\": \"Findings\"}. $around" }
     }
@@ -544,13 +715,20 @@ priv fn Spot.fix_mark(s: Spot, m: Mark, more: u64, rule: TextRule, is_full: bool
     let (keep, is_part) = s.keep(m, rule, if is_full { MAX_FIXED } else { MAX_FIXED_PART })
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
-    let has_headings = rule.line_marks && !marked_levels(p.span.text, s.line.start, mut ranks).is_empty()
+    let has_blocks = rule.line_marks && (has_bullets(p.span.text, s.line.start) || !marked_levels(p.span.text, s.line.start, mut ranks).is_empty())
     let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
-    let fix: Option<str> = if !is_short { .None } else if s.alone && rule.splits { rewritten(p, rule) } else if has_headings { .None } else {
+    let fix: Option<str> = if !is_short { .None } else if rule.item { s.fix_item(rule) } else if s.alone && rule.splits { rewritten(p, rule) } else if has_blocks { .None } else {
         s.fitting(corrected(p, p.span.text, rule, s.line), rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json." } else { "Write this in its place: $json." } })
     }
-    if m.kind is .List && !has_headings && (fix is .None || !has_styles) {
-        let styles = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}." } else if is_part { others } else { "" }
+    let spans = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}." } else { "" }
+    if rule.item && line_mark(p.span.text, 0, s.line) is .Some(_) {
+        let is_nested = s.alone && p.span.text.len() <= 4 * MAX_FIXED && item_lines(p.span.text) is .None
+        let lines = if is_nested { "Write the indented lines as an inner list, such as $INNER_LIST." } else { "Write one item for each line that starts with a mark, without the mark, because the list draws its own." }
+        if s.alone && !s.is_item { lines.push(" Keep the inner list on the item that it belongs to.") }
+        return "${fix ?? "$lines$spans"} To print the marks as they are, $keep."
+    }
+    if m.kind is .Quote && !has_blocks && (fix is .None || !has_styles) {
+        let styles = if has_styles { spans } else if is_part { others } else { "" }
         return "To print it with this mark, $keep.$styles"
     }
     "${fix ?? "${s.fix_part(m, rule)}$others"} To print the marks as they are, $keep."
@@ -578,7 +756,7 @@ priv fn Spot.report(s: Spot, mut d: solstice.Description, flaw: Flaw, rule: Text
         .Empty => d.mistake(at, .BadText, "$name holds no text.", "Write text in it, or take its item out of the list."),
         .EmptyLine => {
             let words = if rule.splits { "Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go." } else { "Write the text without the empty line." }
-            let fix: Option<str> = if s.alone && s.piece.plain && rule.splits { rewritten(s.piece, rule) } else { .None }
+            let fix: Option<str> = if !s.alone || !s.piece.plain { .None } else if rule.item { s.fix_item(rule) } else if rule.splits { rewritten(s.piece, rule) } else { .None }
             d.mistake(at, .BadText, "$name has an empty line.", fix ?? words)
         },
         .LineBreak => {
@@ -806,9 +984,12 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     let pieces: Vec<Chunk> = []
     read_pieces(mut d, v, rule, mut pieces)
     if pieces.any({ p => has_words(p.span.text) }) {
-        let line = Line {}
+        let line = Line { first: rule.item }
+        let is_one_string = rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
+        if is_one_string { pieces[0].at = v }
+        let is_alone = is_one_string || !(kind is .Array | .Object)
         for i in 0..pieces.len() {
-            let spot = Spot { piece: pieces[i].clone(), line, alone: !(kind is .Array | .Object), last: i + 1 == pieces.len(), after: ranks.clone() }
+            let spot = Spot { piece: pieces[i].clone(), line, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v) }
             let found = flaws(spot.piece.span.text, spot.piece.plain, rule, mut line, spot.last)
             for flaw in found { spot.report(mut d, flaw, rule) }
             if spot.piece.is_break && found.is_empty() {
@@ -820,8 +1001,15 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         d.mistake(v, .BadText, "${d.subject(v)} holds no text.", rule.empty)
     }
     if kind is .Object {
+        let first = Line { first: true }
+        if rule.item && d.count() == count && pieces.len() == 1 && line_mark(pieces[0].span.text, 0, first) is .Some(m) {
+            let spot = Spot { piece: pieces[0].clone(), line: first, alone: true, last: true, after: [], is_item: d.is_item(v) }
+            d.wrong_type(v, "text in quotes or a list in [ ]", "Its text holds the mark ${solstice.quoted(pieces[0].span.text[m.from..m.inner])}. ${spot.fix_mark(m, 0, rule, true)}")
+            return []
+        }
         let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
-        d.wrong_type(v, "text in quotes or a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Put [ ] around it." })
+        let inner = if rule.item && d.is_item(v) { " An item with an inner list needs \"items\", such as $INNER_LIST." } else { "" }
+        d.wrong_type(v, "text in quotes or a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json.$inner" } else { "Put [ ] around it.$inner" })
     }
     [.Span(p.span.clone()) for p in pieces]
 }
