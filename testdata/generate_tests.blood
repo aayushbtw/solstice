@@ -1,0 +1,28 @@
+namespace solstice.testdata
+
+test "testdata/word holds exactly what the generator makes" {
+    provide { std.sys.Host } {
+        let want = files()?
+        let stale: Vec<str> = []
+        for file in want {
+            if (std.sys.Fs.read(file.path) ?? []) != file.data {
+                stale.push(file.path.clone())
+            }
+        }
+        if !stale.is_empty() { std.r#test.fail_msg("missing or changed: ${std.text.join(stale, " ")}") }
+
+        let stray: Vec<str> = []
+        for dir in std.sys.Fs.list(ROOT)? {
+            let folder = "$ROOT/${dir.name}"
+            if !(dir.kind is .Dir) {
+                stray.push(folder.clone())
+                continue
+            }
+            for entry in std.sys.Fs.list(folder)? {
+                let path = "$folder/${entry.name}"
+                if !want.any({ file => file.path == path }) { stray.push(path.clone()) }
+            }
+        }
+        if !stray.is_empty() { std.r#test.fail_msg("not made by the generator: ${std.text.join(stray, " ")}") }
+    }
+}

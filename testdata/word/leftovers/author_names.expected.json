@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "why": "The names are only in the document properties, not in any text.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "docProps/core.xml",
+      "detail": "Pat Example"
+    },
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "docProps/core.xml",
+      "detail": "Sam Sample"
+    }
+  ]
+}

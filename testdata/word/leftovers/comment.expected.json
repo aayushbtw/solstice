@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The comment text is in its own part, and the body holds only a reference to it.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "comment",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Is there a second choice?"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The body is clean and the tracked deletion is in the page header.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/header1.xml",
+      "paragraph": 1,
+      "detail": " draft two"
+    }
+  ]
+}

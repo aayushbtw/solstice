@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "No run names a font: the invented font is named only by a style.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "fonts",
+      "kind": "font_not_embedded",
+      "part": "word/styles.xml",
+      "detail": "Invented Harbour"
+    }
+  ]
+}

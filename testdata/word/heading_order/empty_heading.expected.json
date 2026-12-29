@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "One heading has no run at all and another holds only spaces.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "heading_order",
+      "kind": "empty_heading",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": ""
+    },
+    {
+      "check": "heading_order",
+      "kind": "empty_heading",
+      "part": "word/document.xml",
+      "paragraph": 5,
+      "detail": ""
+    }
+  ]
+}

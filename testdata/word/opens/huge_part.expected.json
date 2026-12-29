@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The file is small, but its document XML unpacks to 80 MB of spaces.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "too_large",
+      "part": "word/document.xml",
+      "detail": ""
+    }
+  ]
+}

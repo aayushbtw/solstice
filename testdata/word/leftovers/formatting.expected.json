@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "The text never changed: one run became italic and one paragraph became centered, and both changes are tracked.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_formatting",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "on time"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_formatting",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": "The boat will not wait."
+    }
+  ]
+}

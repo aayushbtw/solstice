@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The comments part is still in the zip but no relationship leads to it, so a reader that follows relationships never sees it.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "comment",
+      "part": "word/comments.xml",
+      "detail": "The old price was too high."
+    }
+  ]
+}

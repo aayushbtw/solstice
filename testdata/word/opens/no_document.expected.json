@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The zip is sound and its relationships name word/document.xml, but that part is absent.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "missing_part",
+      "part": "word/document.xml",
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "A move is stored as two halves in two paragraphs but is one change.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_move",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": " Then we swim."
+    }
+  ]
+}

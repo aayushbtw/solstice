@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The text is not white but a pale grey that is almost as hard to see on a white page.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "contrast",
+      "kind": "low_contrast",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Parking costs extra."
+    }
+  ]
+}

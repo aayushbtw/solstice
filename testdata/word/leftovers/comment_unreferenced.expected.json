@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The comments part is linked, but nothing in the body refers to its comment, so Word does not show it.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "comment",
+      "part": "word/comments.xml",
+      "detail": "Do not tell the guests about the cake."
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "The document binds the WordprocessingML namespace to the prefix x, so a search for w:ins or w:del finds nothing.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "two warm"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": " and a kite"
+    }
+  ]
+}

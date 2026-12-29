@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The hyperlink uses relationship rId99, which the document never defines.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "broken_links",
+      "kind": "missing_relationship",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "rId99"
+    }
+  ]
+}

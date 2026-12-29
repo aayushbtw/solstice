@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The XML is well formed but nests 100,000 elements, which can exhaust the stack of a recursive reader.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "too_deep",
+      "part": "word/document.xml",
+      "detail": ""
+    }
+  ]
+}

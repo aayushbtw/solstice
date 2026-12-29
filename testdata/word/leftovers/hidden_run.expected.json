@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "One hidden run is in a table cell and the other sits between two visible runs.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": " key under the mat"
+    },
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": " for now"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "why": "The file is plain text that was given a .docx name.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "bad_zip",
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The text color would be fine on a white page, but the paragraph shading behind it is nearly as dark.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "contrast",
+      "kind": "low_contrast",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Wear a coat."
+    }
+  ]
+}

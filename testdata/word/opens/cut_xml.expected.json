@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The zip is sound, but the document XML stops halfway through.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "bad_xml",
+      "part": "word/document.xml",
+      "detail": ""
+    }
+  ]
+}

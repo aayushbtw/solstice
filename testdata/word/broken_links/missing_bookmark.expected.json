@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The link points to a bookmark inside the document that does not exist.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "broken_links",
+      "kind": "missing_bookmark",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "harbour"
+    }
+  ]
+}

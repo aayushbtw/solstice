@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "why": "The invented font is embedded through the font table, although the embedded part holds dummy bytes and not a real font.",
+  "exit": 0,
+  "problems": []
+}

@@ -20,6 +20,8 @@ Word files come first:
 
 Excel, PowerPoint and PDF come later. Solstice does not edit documents.
 
+[Test Word files](testdata/README.md) with known right answers are ready for each planned check.
+
 `solstice check FILE` will exit with one of these statuses:
 
 - `0`: no problems found.

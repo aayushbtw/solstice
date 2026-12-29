@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "Two closing tags are in the wrong order, which a scanner that does not match tags accepts.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "bad_xml",
+      "part": "word/document.xml",
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The heading styles have German ids and names, and only w:outlineLvl shows that level 2 is skipped.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "heading_order",
+      "kind": "skipped_level",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": "Brot"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The text is white and no shading is set, so it is white on a white page.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "contrast",
+      "kind": "low_contrast",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": " under the boat"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "why": "The first half of a good file: it starts like a zip, but the directory at its end is gone.",
+  "exit": 2,
+  "problems": [
+    {
+      "check": "opens",
+      "kind": "bad_zip",
+      "detail": ""
+    }
+  ]
+}

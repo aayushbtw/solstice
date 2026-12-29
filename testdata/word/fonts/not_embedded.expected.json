@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "Two paragraphs use one invented font, and the font table lists that font without embedding it.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "fonts",
+      "kind": "font_not_embedded",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Invented Harbour"
+    }
+  ]
+}

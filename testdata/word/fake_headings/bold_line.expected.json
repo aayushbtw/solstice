@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "Two short bold lines act as headings, and the second is split into two bold runs.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "fake_headings",
+      "kind": "fake_heading",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "What to bring"
+    },
+    {
+      "check": "fake_headings",
+      "kind": "fake_heading",
+      "part": "word/document.xml",
+      "paragraph": 5,
+      "detail": "Getting home"
+    }
+  ]
+}

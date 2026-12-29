@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The first level 3 heading skips level 2, while the second one and the step back up to level 1 are fine.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "heading_order",
+      "kind": "skipped_level",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Soup"
+    }
+  ]
+}

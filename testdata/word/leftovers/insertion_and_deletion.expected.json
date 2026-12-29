@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "One insertion covers two runs with different formatting, so it is one problem and not two.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "two warm"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": " and a kite"
+    }
+  ]
+}

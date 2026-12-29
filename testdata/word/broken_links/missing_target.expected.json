@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The picture's relationship exists, but the image it points to is not in the zip.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "broken_links",
+      "kind": "missing_target",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "media/boat.png"
+    }
+  ]
+}

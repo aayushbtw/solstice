@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "why": "No run is hidden directly: a paragraph style hides one, and a character style inherits hiding from its parent style for the other.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Count the chairs twice."
+    },
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": " at three"
+    }
+  ]
+}

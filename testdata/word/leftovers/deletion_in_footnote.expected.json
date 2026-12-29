@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "why": "The tracked deletion is in a footnote, after the two separator footnotes that each hold a paragraph.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/footnotes.xml",
+      "paragraph": 3,
+      "detail": " Or sandals."
+    }
+  ]
+}

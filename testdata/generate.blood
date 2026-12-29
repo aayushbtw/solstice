@@ -1,0 +1,575 @@
+namespace solstice.testdata
+
+pub const ROOT: str = "testdata/word"
+
+const DOCUMENT: str = "word/document.xml"
+const DOCUMENT_RELS: str = "word/_rels/document.xml.rels"
+const W: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+const OFFICE_RELS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const PACKAGE: str = "http://schemas.openxmlformats.org/package/2006"
+const XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+
+@derive(std.Json) pub struct Problem {
+    pub check: str,
+    pub kind: str,
+    @std.Json(omit_empty) pub part: str = DOCUMENT,
+    @std.Json(omit_empty) pub paragraph: Option<u64> = .None,
+    pub detail: str = "",
+}
+
+@derive(std.Json) struct Expected {
+    schema: u64,
+    why: str,
+    exit: u64,
+    problems: Vec<Problem>,
+}
+
+/// One zip entry.
+pub struct Part { pub path: str, pub text: str }
+
+pub enum Damage {
+    None
+    PlainText
+    CutZip
+    Without { path: str }
+}
+
+/// `parts` are added to the clean base document and replace its parts of the same path.
+pub struct Case {
+    pub check: str,
+    pub name: str,
+    pub why: str,
+    pub parts: Vec<Part> = [],
+    pub damage: Damage = .None,
+    pub problems: Vec<Problem> = [],
+}
+
+pub struct File { pub path: str, pub data: Vec<u8> }
+
+fn run(props: str, text: str) -> str {
+    let rpr = if props == "" { "" } else { "<w:rPr>$props</w:rPr>" }
+    "<w:r>$rpr<w:t xml:space=\"preserve\">$text</w:t></w:r>"
+}
+
+fn para(props: str, inner: str) -> str {
+    let ppr = if props == "" { "" } else { "<w:pPr>$props</w:pPr>" }
+    "<w:p>$ppr$inner</w:p>"
+}
+
+fn plain(text: str) -> str { para("", run("", text)) }
+
+fn styled(style: str, text: str) -> str {
+    para("<w:pStyle w:val=\"$style\"/>", if text == "" { "" } else { run("", text) })
+}
+
+fn cell(props: str, inner: str) -> str {
+    "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/>$props</w:tcPr>$inner</w:tc></w:tr></w:tbl>"
+}
+
+fn shade(fill: str) -> str { "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"$fill\"/>" }
+
+fn by(id: u64) -> str {
+    "w:id=\"$id\" w:author=\"Pat Example\" w:date=\"2024-05-04T09:30:00Z\""
+}
+
+fn inserted(id: u64, text: str) -> str { "<w:ins ${by(id)}>${run("", text)}</w:ins>" }
+
+fn deleted(id: u64, text: str) -> str {
+    "<w:del ${by(id)}><w:r><w:delText xml:space=\"preserve\">$text</w:delText></w:r></w:del>"
+}
+
+/// Every document starts with the same heading and sentence, so a case's own paragraphs start at 3.
+fn document_with(body: str, section: str) -> Part {
+    let start = "${styled("Heading1", "Lighthouse picnic")}${plain("We meet at the red gate at noon and walk to the shore together.")}"
+    Part {
+        path: DOCUMENT,
+        text: "$XML<w:document xmlns:w=\"$W\" xmlns:r=\"$OFFICE_RELS\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>$start$body<w:sectPr>$section<w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+    }
+}
+
+fn document(body: str) -> Part { document_with(body, "") }
+
+fn styles(extra: str) -> Part {
+    let headings = ""
+    for level in 1..=3 {
+        headings.push("<w:style w:type=\"paragraph\" w:styleId=\"Heading$level\"><w:name w:val=\"heading $level\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"${level - 1}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>")
+    }
+    Part {
+        path: "word/styles.xml",
+        text: "$XML<w:styles xmlns:w=\"$W\"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style><w:style w:type=\"character\" w:default=\"1\" w:styleId=\"DefaultParagraphFont\"><w:name w:val=\"Default Paragraph Font\"/></w:style>$headings$extra</w:styles>",
+    }
+}
+
+fn based_on(style: str) -> str { "<w:basedOn w:val=\"$style\"/>" }
+
+fn style(kind: str, id: str, inner: str) -> str {
+    "<w:style w:type=\"$kind\" w:customStyle=\"1\" w:styleId=\"$id\"><w:name w:val=\"$id\"/>$inner</w:style>"
+}
+
+fn rel(id: str, kind: str, target: str) -> str {
+    "<Relationship Id=\"$id\" Type=\"$OFFICE_RELS/$kind\" Target=\"$target\"/>"
+}
+
+fn rels(path: str, inner: str) -> Part {
+    Part { path: path.clone(), text: "$XML<Relationships xmlns=\"$PACKAGE/relationships\">$inner</Relationships>" }
+}
+
+fn document_rels(extra: str) -> Part {
+    rels(DOCUMENT_RELS, "${rel("rId1", "styles", "styles.xml")}$extra")
+}
+
+fn core(properties: str) -> Part {
+    Part {
+        path: "docProps/core.xml",
+        text: "$XML<cp:coreProperties xmlns:cp=\"$PACKAGE/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Lighthouse picnic</dc:title>$properties</cp:coreProperties>",
+    }
+}
+
+fn comments(text: str) -> Part {
+    Part {
+        path: "word/comments.xml",
+        text: "$XML<w:comments xmlns:w=\"$W\"><w:comment ${by(0)} w:initials=\"PE\">${plain(text)}</w:comment></w:comments>",
+    }
+}
+
+fn fonts(inner: str) -> Part {
+    Part {
+        path: "word/fontTable.xml",
+        text: "$XML<w:fonts xmlns:w=\"$W\" xmlns:r=\"$OFFICE_RELS\"><w:font w:name=\"Invented Harbour\"><w:charset w:val=\"00\"/><w:family w:val=\"auto\"/><w:pitch w:val=\"variable\"/>$inner</w:font></w:fonts>",
+    }
+}
+
+fn content_type(path: str) -> str {
+    match path {
+        "docProps/core.xml" => "application/vnd.openxmlformats-package.core-properties+xml",
+        "word/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        "word/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        "word/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+        "word/header1.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+        "word/footnotes.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+        "word/fontTable.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
+        _ => "",
+    }
+}
+
+fn content_types(parts: Vec<Part>) -> Part {
+    let overrides = ""
+    for part in parts {
+        let kind = content_type(part.path)
+        if kind != "" {
+            overrides.push("<Override PartName=\"/${part.path}\" ContentType=\"$kind\"/>")
+        }
+    }
+    Part {
+        path: "[Content_Types].xml",
+        text: "$XML<Types xmlns=\"$PACKAGE/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>$overrides</Types>",
+    }
+}
+
+fn base() -> Vec<Part> {
+    [
+        rels("_rels/.rels", "${rel("rId1", "officeDocument", DOCUMENT)}<Relationship Id=\"rId2\" Type=\"$PACKAGE/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>"),
+        core(""),
+        document(""),
+        document_rels(""),
+        styles(""),
+    ]
+}
+
+fn repeat(text: str, times: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() * times)
+    for _ in 0..times { out.push_str(text) }
+    out.to_str() ?? ""
+}
+
+fn leftovers() -> Vec<Case> {
+    let vanish = "<w:rPr><w:vanish/></w:rPr>"
+    let range = "${by(10)} w:name=\"move1\""
+    let edited = document("${para("", "${run("", "Bring ")}<w:ins ${by(1)}>${run("", "two ")}${run("<w:i/>", "warm")}</w:ins>${run("", " blankets")}${deleted(2, " and a kite")}${run("", ".")}")}")
+    [
+        Case {
+            check: "leftovers", name: "clean",
+            why: "Nothing is wrong: this is the shared document that every other file changes.",
+        },
+        Case {
+            check: "leftovers", name: "insertion_and_deletion",
+            why: "One insertion covers two runs with different formatting, so it is one problem and not two.",
+            parts: [edited.clone()],
+            problems: [
+                Problem { check: "leftovers", kind: "tracked_insertion", paragraph: .Some(3), detail: "two warm" },
+                Problem { check: "leftovers", kind: "tracked_deletion", paragraph: .Some(3), detail: " and a kite" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "other_prefix",
+            why: "The document binds the WordprocessingML namespace to the prefix x, so a search for w:ins or w:del finds nothing.",
+            parts: [Part { path: DOCUMENT, text: edited.text.replace("w:", "x:").replace("xmlns:w=", "xmlns:x=") }],
+            problems: [
+                Problem { check: "leftovers", kind: "tracked_insertion", paragraph: .Some(3), detail: "two warm" },
+                Problem { check: "leftovers", kind: "tracked_deletion", paragraph: .Some(3), detail: " and a kite" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "move",
+            why: "A move is stored as two halves in two paragraphs but is one change.",
+            parts: [document("${para("", "${run("", "First we eat.")}<w:moveFromRangeStart $range/><w:moveFrom ${by(11)}>${run("", " Then we swim.")}</w:moveFrom><w:moveFromRangeEnd w:id=\"10\"/>")}${para("", "${run("", "After lunch we rest.")}<w:moveToRangeStart ${by(12)} w:name=\"move1\"/><w:moveTo ${by(13)}>${run("", " Then we swim.")}</w:moveTo><w:moveToRangeEnd w:id=\"12\"/>")}")],
+            problems: [Problem { check: "leftovers", kind: "tracked_move", paragraph: .Some(3), detail: " Then we swim." }],
+        },
+        Case {
+            check: "leftovers", name: "formatting",
+            why: "The text never changed: one run became italic and one paragraph became centered, and both changes are tracked.",
+            parts: [document("${para("", "${run("", "Please be ")}${run("<w:i/><w:rPrChange ${by(1)}><w:rPr/></w:rPrChange>", "on time")}${run("", ".")}")}${para("<w:jc w:val=\"center\"/><w:pPrChange ${by(2)}><w:pPr/></w:pPrChange>", run("", "The boat will not wait."))}")],
+            problems: [
+                Problem { check: "leftovers", kind: "tracked_formatting", paragraph: .Some(3), detail: "on time" },
+                Problem { check: "leftovers", kind: "tracked_formatting", paragraph: .Some(4), detail: "The boat will not wait." },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "comment",
+            why: "The comment text is in its own part, and the body holds only a reference to it.",
+            parts: [
+                document(para("", "<w:commentRangeStart w:id=\"0\"/>${run("", "Lunch is soup.")}<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>")),
+                document_rels(rel("rId2", "comments", "comments.xml")),
+                comments("Is there a second choice?"),
+            ],
+            problems: [Problem { check: "leftovers", kind: "comment", paragraph: .Some(3), detail: "Is there a second choice?" }],
+        },
+        Case {
+            check: "leftovers", name: "comment_unreferenced",
+            why: "The comments part is linked, but nothing in the body refers to its comment, so Word does not show it.",
+            parts: [
+                document_rels(rel("rId2", "comments", "comments.xml")),
+                comments("Do not tell the guests about the cake."),
+            ],
+            problems: [Problem { check: "leftovers", kind: "comment", part: "word/comments.xml", detail: "Do not tell the guests about the cake." }],
+        },
+        Case {
+            check: "leftovers", name: "comment_no_relationship",
+            why: "The comments part is still in the zip but no relationship leads to it, so a reader that follows relationships never sees it.",
+            parts: [comments("The old price was too high.")],
+            problems: [Problem { check: "leftovers", kind: "comment", part: "word/comments.xml", detail: "The old price was too high." }],
+        },
+        Case {
+            check: "leftovers", name: "hidden_run",
+            why: "One hidden run is in a table cell and the other sits between two visible runs.",
+            parts: [document("${cell("", para("", "${run("", "Meeting point")}${run("<w:vanish/>", " key under the mat")}"))}${para("", "${run("", "Tickets are free")}${run("<w:vanish/>", " for now")}${run("", ".")}")}")],
+            problems: [
+                Problem { check: "leftovers", kind: "hidden_text", paragraph: .Some(3), detail: " key under the mat" },
+                Problem { check: "leftovers", kind: "hidden_text", paragraph: .Some(4), detail: " for now" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "hidden_by_style",
+            why: "No run is hidden directly: a paragraph style hides one, and a character style inherits hiding from its parent style for the other.",
+            parts: [
+                styles("${style("paragraph", "StaffNote", "${based_on("Normal")}$vanish")}${style("character", "Unseen", "${based_on("DefaultParagraphFont")}$vanish")}${style("character", "Quiet", "${based_on("Unseen")}<w:rPr><w:i/></w:rPr>")}"),
+                document("${styled("StaffNote", "Count the chairs twice.")}${para("", "${run("", "The tide is low")}${run("<w:rStyle w:val=\"Quiet\"/>", " at three")}${run("", ".")}")}"),
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "hidden_text", paragraph: .Some(3), detail: "Count the chairs twice." },
+                Problem { check: "leftovers", kind: "hidden_text", paragraph: .Some(4), detail: " at three" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "author_names",
+            why: "The names are only in the document properties, not in any text.",
+            parts: [core("<dc:creator>Pat Example</dc:creator><cp:lastModifiedBy>Sam Sample</cp:lastModifiedBy>")],
+            problems: [
+                Problem { check: "leftovers", kind: "author_name", part: "docProps/core.xml", detail: "Pat Example" },
+                Problem { check: "leftovers", kind: "author_name", part: "docProps/core.xml", detail: "Sam Sample" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "deletion_in_header",
+            why: "The body is clean and the tracked deletion is in the page header.",
+            parts: [
+                document_with("", "<w:headerReference w:type=\"default\" r:id=\"rId2\"/>"),
+                document_rels(rel("rId2", "header", "header1.xml")),
+                Part { path: "word/header1.xml", text: "$XML<w:hdr xmlns:w=\"$W\">${para("", "${run("", "Picnic notes")}${deleted(1, " draft two")}")}</w:hdr>" },
+            ],
+            problems: [Problem { check: "leftovers", kind: "tracked_deletion", part: "word/header1.xml", paragraph: .Some(1), detail: " draft two" }],
+        },
+        Case {
+            check: "leftovers", name: "deletion_in_footnote",
+            why: "The tracked deletion is in a footnote, after the two separator footnotes that each hold a paragraph.",
+            parts: [
+                document(para("", "${run("", "The path is steep.")}<w:r><w:footnoteReference w:id=\"1\"/></w:r>")),
+                document_rels(rel("rId2", "footnotes", "footnotes.xml")),
+                Part { path: "word/footnotes.xml", text: "$XML<w:footnotes xmlns:w=\"$W\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id=\"1\">${para("", "<w:r><w:footnoteRef/></w:r>${run("", " Wear boots.")}${deleted(1, " Or sandals.")}")}</w:footnote></w:footnotes>" },
+            ],
+            problems: [Problem { check: "leftovers", kind: "tracked_deletion", part: "word/footnotes.xml", paragraph: .Some(3), detail: " Or sandals." }],
+        },
+        Case {
+            check: "leftovers", name: "vanish_off",
+            why: "Both runs carry w:vanish with a value that turns it off, so the text is visible.",
+            parts: [document(para("", "${run("<w:vanish w:val=\"0\"/>", "Everyone can ")}${run("<w:vanish w:val=\"false\"/>", "read this.")}"))],
+        },
+        Case {
+            check: "leftovers", name: "hidden_style_switched_off",
+            why: "The paragraph style hides its text, but the only run turns hiding off again.",
+            parts: [
+                styles(style("paragraph", "StaffNote", "${based_on("Normal")}$vanish")),
+                document(para("<w:pStyle w:val=\"StaffNote\"/>", run("<w:vanish w:val=\"0\"/>", "Staff eat with the guests."))),
+            ],
+        },
+        Case {
+            check: "leftovers", name: "words_only",
+            why: "The visible text talks about comments, deletions and hidden text and even spells out a tag, but none of them is present.",
+            parts: [document(plain("Each comment was deleted, the author hid nothing, and &lt;w:del&gt; and &lt;w:vanish/&gt; are only words here."))],
+        },
+    ]
+}
+
+fn opens() -> Vec<Case> {
+    let whole = document("").text
+    [
+        Case {
+            check: "opens", name: "plain_text",
+            why: "The file is plain text that was given a .docx name.",
+            damage: .PlainText,
+            problems: [Problem { check: "opens", kind: "bad_zip", part: "" }],
+        },
+        Case {
+            check: "opens", name: "cut_zip",
+            why: "The first half of a good file: it starts like a zip, but the directory at its end is gone.",
+            damage: .CutZip,
+            problems: [Problem { check: "opens", kind: "bad_zip", part: "" }],
+        },
+        Case {
+            check: "opens", name: "no_document",
+            why: "The zip is sound and its relationships name word/document.xml, but that part is absent.",
+            damage: .Without { path: DOCUMENT },
+            problems: [Problem { check: "opens", kind: "missing_part" }],
+        },
+        Case {
+            check: "opens", name: "cut_xml",
+            why: "The zip is sound, but the document XML stops halfway through.",
+            parts: [Part { path: DOCUMENT, text: whole[0..whole.len() / 2].clone() }],
+            problems: [Problem { check: "opens", kind: "bad_xml" }],
+        },
+        Case {
+            check: "opens", name: "mismatched_tag",
+            why: "Two closing tags are in the wrong order, which a scanner that does not match tags accepts.",
+            parts: [document("<w:p><w:r><w:t>The gate is open.</w:r></w:t></w:p>")],
+            problems: [Problem { check: "opens", kind: "bad_xml" }],
+        },
+        Case {
+            check: "opens", name: "deep_nesting",
+            why: "The XML is well formed but nests 100,000 elements, which can exhaust the stack of a recursive reader.",
+            parts: [document(para("", "${repeat("<w:smartTag w:element=\"a\">", 100000)}${repeat("</w:smartTag>", 100000)}"))],
+            problems: [Problem { check: "opens", kind: "too_deep" }],
+        },
+        Case {
+            check: "opens", name: "huge_part",
+            why: "The file is small, but its document XML unpacks to 80 MB of spaces.",
+            parts: [document(repeat(" ", 80000000))],
+            problems: [Problem { check: "opens", kind: "too_large" }],
+        },
+    ]
+}
+
+fn fake_headings() -> Vec<Case> {
+    [
+        Case {
+            check: "fake_headings", name: "bold_line",
+            why: "Two short bold lines act as headings, and the second is split into two bold runs.",
+            parts: [document("${para("", run("<w:b/>", "What to bring"))}${plain("Bring a hat, a cup and something to share with the others.")}${para("", "${run("<w:b/>", "Getting ")}${run("<w:b/><w:i/>", "home")}")}${plain("The last boat leaves the pier at six and does not wait for anyone.")}")],
+            problems: [
+                Problem { check: "fake_headings", kind: "fake_heading", paragraph: .Some(3), detail: "What to bring" },
+                Problem { check: "fake_headings", kind: "fake_heading", paragraph: .Some(5), detail: "Getting home" },
+            ],
+        },
+        Case {
+            check: "fake_headings", name: "bold_text",
+            why: "Bold is used for a phrase inside a sentence, for a whole long paragraph and on a real heading, and none of these is a fake heading.",
+            parts: [document("${para("", "${run("", "Please ")}${run("<w:b/>", "do not feed")}${run("", " the gulls.")}")}${para("", run("<w:b/>", "The path along the shore floods at high tide, so everyone must be back across the stones before four in the afternoon. If you are late, stay on the island side, keep away from the water, and wait at the hut until somebody comes to fetch you with the small boat. Do not try to wade across alone, even when the water looks shallow."))}${para("<w:pStyle w:val=\"Heading2\"/>", run("<w:b/>", "Food"))}${plain("There is soup for everyone and bread for those who want it.")}")],
+        },
+    ]
+}
+
+fn heading_order() -> Vec<Case> {
+    let foreign = styles("${style("paragraph", "Kapitel", "${based_on("Normal")}<w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr>")}${style("paragraph", "Abschnitt", "${based_on("Kapitel")}<w:pPr><w:outlineLvl w:val=\"1\"/></w:pPr>")}${style("paragraph", "Punkt", "${based_on("Kapitel")}<w:pPr><w:outlineLvl w:val=\"2\"/></w:pPr>")}")
+    [
+        Case {
+            check: "heading_order", name: "skipped_level",
+            why: "The first level 3 heading skips level 2, while the second one and the step back up to level 1 are fine.",
+            parts: [document("${styled("Heading3", "Soup")}${plain("There are two pots.")}${styled("Heading3", "Bread")}${plain("There are nine loaves.")}${styled("Heading1", "Games")}${plain("Bring a ball.")}")],
+            problems: [Problem { check: "heading_order", kind: "skipped_level", paragraph: .Some(3), detail: "Soup" }],
+        },
+        Case {
+            check: "heading_order", name: "empty_heading",
+            why: "One heading has no run at all and another holds only spaces.",
+            parts: [document("${styled("Heading2", "")}${plain("The field is dry.")}${styled("Heading2", "  ")}${plain("The barn is open.")}")],
+            problems: [
+                Problem { check: "heading_order", kind: "empty_heading", paragraph: .Some(3) },
+                Problem { check: "heading_order", kind: "empty_heading", paragraph: .Some(5) },
+            ],
+        },
+        Case {
+            check: "heading_order", name: "foreign_styles",
+            why: "The heading styles have German ids and names, and only w:outlineLvl shows that their levels are in order.",
+            parts: [
+                foreign.clone(),
+                document("${styled("Kapitel", "Essen")}${styled("Abschnitt", "Suppe")}${styled("Punkt", "Brot")}${plain("Es gibt genug Brot.")}"),
+            ],
+        },
+        Case {
+            check: "heading_order", name: "foreign_styles_skipped",
+            why: "The heading styles have German ids and names, and only w:outlineLvl shows that level 2 is skipped.",
+            parts: [
+                foreign.clone(),
+                document("${styled("Kapitel", "Essen")}${styled("Punkt", "Brot")}${plain("Es gibt genug Brot.")}"),
+            ],
+            problems: [Problem { check: "heading_order", kind: "skipped_level", paragraph: .Some(4), detail: "Brot" }],
+        },
+    ]
+}
+
+fn contrast() -> Vec<Case> {
+    let white = "<w:color w:val=\"FFFFFF\"/>"
+    [
+        Case {
+            check: "contrast", name: "white_text",
+            why: "The text is white and no shading is set, so it is white on a white page.",
+            parts: [document(para("", "${run("", "The answer is")}${run(white, " under the boat")}${run("", ".")}"))],
+            problems: [Problem { check: "contrast", kind: "low_contrast", paragraph: .Some(3), detail: " under the boat" }],
+        },
+        Case {
+            check: "contrast", name: "pale_grey_text",
+            why: "The text is not white but a pale grey that is almost as hard to see on a white page.",
+            parts: [document(para("", run("<w:color w:val=\"EEEEEE\"/>", "Parking costs extra.")))],
+            problems: [Problem { check: "contrast", kind: "low_contrast", paragraph: .Some(3), detail: "Parking costs extra." }],
+        },
+        Case {
+            check: "contrast", name: "dark_on_dark",
+            why: "The text color would be fine on a white page, but the paragraph shading behind it is nearly as dark.",
+            parts: [document(para(shade("222222"), run("<w:color w:val=\"111111\"/>", "Wear a coat.")))],
+            problems: [Problem { check: "contrast", kind: "low_contrast", paragraph: .Some(3), detail: "Wear a coat." }],
+        },
+        Case {
+            check: "contrast", name: "shaded_text",
+            why: "White text sits on black shading set by the run, the paragraph or the table cell, and automatic color turns white on black.",
+            parts: [document("${para("", run("$white${shade("000000")}", "Shaded run."))}${para(shade("000000"), run(white, "Shaded paragraph."))}${cell(shade("000000"), para("", run(white, "Shaded cell.")))}${para("", "${run("<w:color w:val=\"auto\"/>", "Automatic on the page")}${run("<w:color w:val=\"auto\"/>${shade("000000")}", " and on black.")}")}")],
+        },
+    ]
+}
+
+fn broken_links() -> Vec<Case> {
+    let picture = "<w:r><w:drawing><wp:inline><wp:extent cx=\"914400\" cy=\"914400\"/><wp:docPr id=\"1\" name=\"Picture 1\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"1\" name=\"Picture 1\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"914400\" cy=\"914400\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    [
+        Case {
+            check: "broken_links", name: "missing_relationship",
+            why: "The hyperlink uses relationship rId99, which the document never defines.",
+            parts: [document(para("", "<w:hyperlink r:id=\"rId99\">${run("", "See the map")}</w:hyperlink>"))],
+            problems: [Problem { check: "broken_links", kind: "missing_relationship", paragraph: .Some(3), detail: "rId99" }],
+        },
+        Case {
+            check: "broken_links", name: "missing_target",
+            why: "The picture's relationship exists, but the image it points to is not in the zip.",
+            parts: [document(para("", picture)), document_rels(rel("rId2", "image", "media/boat.png"))],
+            problems: [Problem { check: "broken_links", kind: "missing_target", paragraph: .Some(3), detail: "media/boat.png" }],
+        },
+        Case {
+            check: "broken_links", name: "missing_bookmark",
+            why: "The link points to a bookmark inside the document that does not exist.",
+            parts: [document(para("", "<w:hyperlink w:anchor=\"harbour\">${run("", "Go to the harbour part")}</w:hyperlink>"))],
+            problems: [Problem { check: "broken_links", kind: "missing_bookmark", paragraph: .Some(3), detail: "harbour" }],
+        },
+        Case {
+            check: "broken_links", name: "valid_links",
+            why: "The links go to a web page, to a named place in that web page, to a bookmark set later and to Word's built-in _top, which needs no bookmark.",
+            parts: [
+                document_rels("<Relationship Id=\"rId2\" Type=\"$OFFICE_RELS/hyperlink\" Target=\"https://example.com/map\" TargetMode=\"External\"/>"),
+                document("${para("", "<w:hyperlink r:id=\"rId2\">${run("", "Map")}</w:hyperlink>${run("", ", ")}<w:hyperlink r:id=\"rId2\" w:anchor=\"pier\">${run("", "pier on the map")}</w:hyperlink>${run("", ", ")}<w:hyperlink w:anchor=\"harbour\">${run("", "harbour")}</w:hyperlink>${run("", " or ")}<w:hyperlink w:anchor=\"_top\">${run("", "start")}</w:hyperlink>")}${para("", "<w:bookmarkStart w:id=\"0\" w:name=\"harbour\"/>${run("", "The harbour is small.")}<w:bookmarkEnd w:id=\"0\"/>")}"),
+            ],
+        },
+    ]
+}
+
+fn font_files() -> Vec<Case> {
+    let named = "<w:rFonts w:ascii=\"Invented Harbour\" w:hAnsi=\"Invented Harbour\"/>"
+    let text = document("${para("", run(named, "Welcome aboard."))}${para("", run(named, "Mind the step."))}")
+    [
+        Case {
+            check: "fonts", name: "not_embedded",
+            why: "Two paragraphs use one invented font, and the font table lists that font without embedding it.",
+            parts: [text.clone(), document_rels(rel("rId2", "fontTable", "fontTable.xml")), fonts("")],
+            problems: [Problem { check: "fonts", kind: "font_not_embedded", paragraph: .Some(3), detail: "Invented Harbour" }],
+        },
+        Case {
+            check: "fonts", name: "not_embedded_in_style",
+            why: "No run names a font: the invented font is named only by a style.",
+            parts: [
+                styles(style("paragraph", "Motto", "${based_on("Normal")}<w:rPr>$named</w:rPr>")),
+                document(styled("Motto", "Slow is fine.")),
+            ],
+            problems: [Problem { check: "fonts", kind: "font_not_embedded", part: "word/styles.xml", detail: "Invented Harbour" }],
+        },
+        Case {
+            check: "fonts", name: "embedded",
+            why: "The invented font is embedded through the font table, although the embedded part holds dummy bytes and not a real font.",
+            parts: [
+                text.clone(),
+                document_rels(rel("rId2", "fontTable", "fontTable.xml")),
+                fonts("<w:embedRegular r:id=\"rId1\" w:fontKey=\"{00000000-0000-4000-8000-000000000001}\"/>"),
+                rels("word/_rels/fontTable.xml.rels", rel("rId1", "font", "fonts/font1.odttf")),
+                Part { path: "word/fonts/font1.odttf", text: "These are dummy bytes. They are not a real font file.\n" },
+            ],
+        },
+    ]
+}
+
+pub fn cases() -> Vec<Case> {
+    let all = leftovers()
+    all.append_move(opens())
+    all.append_move(fake_headings())
+    all.append_move(heading_order())
+    all.append_move(contrast())
+    all.append_move(broken_links())
+    all.append_move(font_files())
+    all
+}
+
+fn docx(c: Case) -> Vec<u8> fails { zip.Error } {
+    if c.damage is .PlainText { return std.bytes.of_str("This is a plain text file, not a Word file.\n") }
+    let parts = [part.clone() for part in base() if !c.parts.any({ p => p.path == part.path })]
+    for part in c.parts { parts.push(part.clone()) }
+    let archive = zip.Archive.new()
+    let types = content_types(parts)
+    archive.put(types.path, std.bytes.of_str(types.text), .Deflated)?
+    for part in parts {
+        archive.put(part.path, std.bytes.of_str(part.text), .Deflated)?
+    }
+    if c.damage is .Without { path } { let _ = archive.remove(path) }
+    let bytes = archive.to_bytes()
+    if c.damage is .CutZip { bytes.truncate(bytes.len() / 2) }
+    bytes
+}
+
+fn expected(c: Case) -> str fails { std.json.Bad } {
+    let exit: u64 = if c.problems.is_empty() { 0 } else if c.check == "opens" { 2 } else { 1 }
+    let pretty = std.json.format_pretty(std.json.encode(Expected {
+        schema: 1, why: c.why.clone(), exit, problems: c.problems.clone(),
+    }))?
+    "$pretty\n"
+}
+
+/// Every file the set holds, in table order.
+pub fn files() -> Vec<File> fails { zip.Error, std.json.Bad } {
+    let out: Vec<File> = []
+    for c in cases() {
+        let stem = "$ROOT/${c.check}/${c.name}"
+        out.push(File { path: "$stem.docx", data: docx(c)? })
+        out.push(File { path: "$stem.expected.json", data: std.bytes.of_str(expected(c)?) })
+    }
+    out
+}
+
+pub fn main() fails { zip.Error, std.json.Bad, std.sys.IoError, std.NotFound } {
+    provide { std.sys.Host } {
+        for file in files()? {
+            std.sys.Fs.make_dir_all(std.path.parent(file.path)?)?
+            std.sys.Fs.write(file.path, file.data)?
+        }
+    }
+}
