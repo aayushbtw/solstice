@@ -688,31 +688,14 @@ priv fn starts_comment(text: str, at: u64) -> bool {
     text.byte(at) == '#' || text[at..].starts_with("//") || text[at..].starts_with("/*")
 }
 
-/// What `text` starts with that may be one value without its quotes.
-priv fn bare_text(text: str, ends: [u8]) -> str {
+/// The words at the start of `text`, up to a comma, a bracket, a quote, a comment or the end of the line.
+priv fn bare_words(text: str) -> str {
     let end: u64 = 0
-    while end < text.len() && std.bytes.find_byte_opt(ends, text.byte(end)) is .None {
+    while end < text.len() && std.bytes.find_byte_opt(b",]}\"\r\n", text.byte(end)) is .None {
         if end > 0 && text.byte(end - 1) == ' ' && text.is_char_boundary(end) && starts_comment(text, end) { break }
         end += 1
     }
     text[..end].trim()
-}
-
-/// Whether `rest` shows that the value before it is complete. After a comma or a quote, more of the same text can follow.
-priv fn ends_value(rest: str) -> bool {
-    let at: u64 = 0
-    while at < rest.len() && rest.byte(at) == ' ' { at += 1 }
-    if at < rest.len() && rest.byte(at) == ',' {
-        let next = std.json.skip_ws(rest, at + 1)
-        return next < rest.len() && std.bytes.find_byte_opt(b"\"{[", rest.byte(next)) is .Some(_)
-    }
-    at == rest.len() || std.bytes.find_byte_opt(b"]}:\r\n", rest.byte(at)) is .Some(_)
-}
-
-/// `advice` for text without its quotes, and the text to write when its end is certain.
-priv fn advise_bare(advice: str, text: str, ends: [u8]) -> str {
-    let bare = bare_text(text, ends)
-    if ends_value(text[bare.len()..]) { advise(advice, std.json.encode(bare)) } else { "$advice." }
 }
 
 priv fn syntax_mistake(source: str, stopped: u64, expected: str, ended: bool) -> Mistake {
@@ -756,6 +739,8 @@ priv fn syntax_mistake(source: str, stopped: u64, expected: str, ended: bool) ->
     let follows_digit = at > 1 && source.byte(at - 1) == ',' && std.text.is_ascii_digit(source.byte(at - 2))
     let splits_number = wants_token && follows_digit && std.text.is_ascii_digit(rest.byte(0)) && (first == '0' || want != "a value")
     let escape = "If it belongs to the text before it, write each \" inside that text as \\\"."
+    // Where text without quotes ends is a guess, so the advice never shows it.
+    let quote_all = "If this is text, put all of it in double quotes, from its first character to its last."
     let fix = match rest.byte(0) {
         '`' if rest.starts_with("```") => "Take out the Markdown fence lines that start with ```, and keep the JSON between them.",
         _ if !touches_text && starts_comment(rest, 0) => "JSON has no comments. Take the comment out, or make its words part of the document.",
@@ -775,7 +760,7 @@ priv fn syntax_mistake(source: str, stopped: u64, expected: str, ended: bool) ->
         },
         _ if touches_text && starts_comment(rest, 0) => "If this is a comment, take it out. JSON has none. $escape",
         _ if touches_text && !is_close && first != ':' => escape,
-        _ if splits_text => advise_bare("Put the whole text in double quotes", source[from..], b",]}\"\r\n"),
+        _ if splits_text => quote_all,
         '\'' => "Use double quotes instead of single quotes.",
         _ if is_curly_quote(first) => "Use straight double quotes instead of curly ones.",
         _ if is_close && before.ends_with(",") => "Take out the comma before this bracket, or write what should follow it.",
@@ -787,17 +772,17 @@ priv fn syntax_mistake(source: str, stopped: u64, expected: str, ended: bool) ->
         _ if wants_comma && (opens_value || word != "") => "Write a comma before it.",
         _ if splits_number => "If the comma is part of a number, write the number without it, such as 1000, or in quotes, such as \"1,000\".",
         _ if word != "" && want == "a value" => {
-            let text = bare_text(rest, b",]}\"\r\n")
+            let text = bare_words(rest)
             match text.lower() {
                 "true" | "false" | "null" => "Write ${text.lower()} in small letters.",
-                "none" | "nil" | "undefined" => "JSON has no $text. Leave the field out when it has no value, or write \"\" for an empty item of a list.",
+                "none" | "nil" | "undefined" => "JSON has no $text. Leave the field out when it has no value, write \"\" for an empty item of a list, or put the word in quotes if it is text.",
                 "nan" | "infinity" | "-infinity" | "+infinity" => "JSON has no such number. Write a number in plain digits, or put the word in quotes as text.",
                 _ if !std.text.is_alphabetic(first) => "Write the number in plain digits, such as 5 or 0.5, or put it in quotes as text.",
-                _ => advise_bare("Put the text in double quotes", rest, b",]}\"\r\n"),
+                _ => quote_all,
             }
         },
-        _ if word != "" => advise_bare("Put the name in double quotes", rest, b":,]}\"\r\n"),
-        _ if want == "a value" && !is_close => advise_bare("If this is text, put it in double quotes", rest, b",]}\"\r\n"),
+        _ if word != "" => "Put the whole name in double quotes.",
+        _ if want == "a value" && !is_close => quote_all,
         _ => "Write $want here.",
     }
     not_json(source[..at], want, found, fix)
@@ -996,11 +981,11 @@ test "a file that is not JSON gives one mistake with its line, column and advice
         Row { json: "```json\n[]\n```", want: r#"not_json :1 Line 1, column 1: expected a value, but found "`". | Take out the Markdown fence lines that start with ```, and keep the JSON between them."# },
         Row { json: "[]\n```", want: r#"not_json :2 Line 2, column 1: expected the end of the file, but found "`". | Take out the Markdown fence lines that start with ```, and keep the JSON between them."# },
         Row { json: "[True]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "True". | Write true in small letters."# },
-        Row { json: "[None]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "None". | JSON has no None. Leave the field out when it has no value, or write "" for an empty item of a list."# },
+        Row { json: "[None]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "None". | JSON has no None. Leave the field out when it has no value, write "" for an empty item of a list, or put the word in quotes if it is text."# },
         Row { json: "[NaN]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "NaN". | JSON has no such number. Write a number in plain digits, or put the word in quotes as text."# },
         Row { json: "[-Infinity]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "-Infinity". | JSON has no such number. Write a number in plain digits, or put the word in quotes as text."# },
-        Row { json: "[wet]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "wet". | Put the text in double quotes: "wet"."# },
-        Row { json: "{wet: 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "wet". | Put the name in double quotes: "wet"."# },
+        Row { json: "[wet]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "wet". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: "{wet: 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "wet". | Put the whole name in double quotes."# },
         Row { json: "[“wet”]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "“". | Use straight double quotes instead of curly ones."# },
         Row { json: "{“wet”: 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "“". | Use straight double quotes instead of curly ones."# },
         Row { json: "[1 2]", want: r#"not_json :1 Line 1, column 4: expected a comma or ], but found "2". | Write a comma before it."# },
@@ -1030,12 +1015,12 @@ test "a file that is not JSON gives one mistake with its line, column and advice
         Row { json: r#"["See "[1]" here"]"#, want: r#"not_json :1 Line 1, column 8: expected a comma or ], but found "[". | Write a comma before it. If it belongs to the text before it, write each " inside that text as \"."# },
         Row { json: r##"{"The "#1" wall": 1}"##, want: r##"not_json :1 Line 1, column 8: expected a colon, but found "#". | Write a colon between the name and its value. The name may lack its closing quote before the colon. If the name holds a ", write it as \"."## },
         Row { json: r#"{"type: "heading"}"#, want: r#"not_json :1 Line 1, column 10: expected a colon, but found "heading". | Write a colon between the name and its value. The name may lack its closing quote before the colon. If the name holds a ", write it as \"."# },
-        Row { json: r#"[1/2]"#, want: r#"not_json :1 Line 1, column 3: expected a comma or a closing bracket, but found "/". | Put the whole text in double quotes: "1/2"."# },
-        Row { json: r#"[10:30]"#, want: r#"not_json :1 Line 1, column 4: expected a comma or a closing bracket, but found ":". | Put the whole text in double quotes: "10:30"."# },
-        Row { json: r#"[12 m]"#, want: r#"not_json :1 Line 1, column 5: expected a comma or ], but found "m". | Put the whole text in double quotes: "12 m"."# },
+        Row { json: r#"[1/2]"#, want: r#"not_json :1 Line 1, column 3: expected a comma or a closing bracket, but found "/". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"[10:30]"#, want: r#"not_json :1 Line 1, column 4: expected a comma or a closing bracket, but found ":". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"[12 m]"#, want: r#"not_json :1 Line 1, column 5: expected a comma or ], but found "m". | If this is text, put all of it in double quotes, from its first character to its last."# },
         Row { json: r#"{"a": 12 b: 1}"#, want: r#"not_json :1 Line 1, column 10: expected a comma or }, but found "b". | Write a comma before it."# },
-        Row { json: r#"[N/A]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "N". | Put the text in double quotes: "N/A"."# },
-        Row { json: r#"[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…". | Put the text in double quotes."# },
+        Row { json: r#"[N/A]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "N". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…". | If this is text, put all of it in double quotes, from its first character to its last."# },
         Row { json: r#"[True // wet"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "True". | Write true in small letters."# },
         Row { json: r#"[1,000]"#, want: r#"not_json :1 Line 1, column 4: expected a value, but found "000". | If the comma is part of a number, write the number without it, such as 1000, or in quotes, such as "1,000"."# },
         Row { json: r#"{"a": 1,250}"#, want: r#"not_json :1 Line 1, column 9: expected a field name in double quotes, but found "250". | If the comma is part of a number, write the number without it, such as 1000, or in quotes, such as "1,000"."# },
@@ -1043,12 +1028,13 @@ test "a file that is not JSON gives one mistake with its line, column and advice
         Row { json: r#"[1, ...]"#, want: r#"not_json :1 Line 1, column 5: expected a value, but found "...". | Write out what the dots stand for."# },
         Row { json: r#"["me\.ssh"]"#, want: r#"not_json :1 Line 1, column 5: expected the rest of the text and a closing quote, but found a \ that starts no valid escape. | Write \\ for a backslash inside text. If no backslash should show, write only . instead."# },
         Row { json: r#"["C:\users"]"#, want: r#"not_json :1 Line 1, column 5: expected the rest of the text and a closing quote, but found a \ that starts no valid escape. | Write \\ for a backslash inside text. For a character by its number, write four hex digits after \u, such as \u00e9."# },
-        Row { json: r#"[Gate #3, "wet"]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "Gate". | Put the text in double quotes."# },
+        Row { json: r#"[Gate #3, "wet"]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "Gate". | If this is text, put all of it in double quotes, from its first character to its last."# },
         Row { json: r#"{"a": 1;}"#, want: r#"not_json :1 Line 1, column 8: expected a comma or a closing bracket, but found ";". | JSON has no semicolons. Write a comma here, or nothing before a closing bracket."# },
         Row { json: r#"["wet"// dry"#, want: r#"not_json :1 Line 1, column 7: expected a comma or ], but found "/". | If this is a comment, take it out. JSON has none. If it belongs to the text before it, write each " inside that text as \"."# },
-        Row { json: r#"[$95, "wet"]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "$". | If this is text, put it in double quotes: "$95"."# },
-        Row { json: r#"["North", $1,250]"#, want: r#"not_json :1 Line 1, column 11: expected a value, but found "$". | If this is text, put it in double quotes."# },
-        Row { json: r#"[Wet, cold]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "Wet". | Put the text in double quotes."# },
+        Row { json: r#"[$95, "wet"]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "$". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"["North", $1,250]"#, want: r#"not_json :1 Line 1, column 11: expected a value, but found "$". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"["North", 1,250 m]"#, want: r#"not_json :1 Line 1, column 17: expected a comma or ], but found "m". | If this is text, put all of it in double quotes, from its first character to its last."# },
+        Row { json: r#"[Wet, cold]"#, want: r#"not_json :1 Line 1, column 2: expected a value, but found "Wet". | If this is text, put all of it in double quotes, from its first character to its last."# },
         Row { json: r#"["The pipe is 6"; the wall is dry"]"#, want: r#"not_json :1 Line 1, column 17: expected a comma or ], but found ";". | JSON has no semicolons. Write a comma here, or nothing before a closing bracket. If it belongs to the text before it, write each " inside that text as \"."# },
         Row { json: r#"["it\'s"]"#, want: r#"not_json :1 Line 1, column 5: expected the rest of the text and a closing quote, but found a \ that starts no valid escape. | Write only ' here. If the backslash should show, write \\ for it."# },
         Row { json: r#"{"a": 1}}"#, want: r#"not_json :1 Line 1, column 9: expected the end of the file, but found "}". | There is one closing bracket too many. Take this one out, or an earlier one that closes too soon."# },
