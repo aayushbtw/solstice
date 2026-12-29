@@ -1,0 +1,65 @@
+namespace solstice.word
+
+/// What an element does to the text around it.
+@derive(Copy, Eq)
+enum Role {
+    Paragraph
+    Run
+    Text
+    /// A match may cross its edges.
+    Through
+    Control
+    Content
+    /// Skipped with all it holds. A match may span it.
+    Hidden
+    Properties
+    Deleted
+    /// Skipped with all it holds. No match spans it.
+    Equation
+    Bound
+    /// No match crosses its edges.
+    Barrier
+    Field
+    Code
+    SimpleField
+    Scope
+    Drawn
+    Art
+    Subdocument
+    /// A w:t that is not directly in a run in a paragraph, or that holds other elements.
+    Stray
+}
+
+fn word_role(local: str) -> Role {
+    match local {
+        "p" => .Paragraph,
+        "r" => .Run,
+        "t" => .Text,
+        "sdt" => .Control,
+        "sdtContent" => .Content,
+        "hyperlink" | "smartTag" | "customXml" | "ins" | "moveTo" | "dir" | "bdo" => .Through,
+        "sdtPr" => .Properties,
+        "del" | "moveFrom" => .Deleted,
+        "fldChar" => .Field,
+        "instrText" => .Code,
+        "fldSimple" => .SimpleField,
+        "subDoc" => .Subdocument,
+        "txbxContent" | "footnote" | "endnote" => .Scope,
+        "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" | "proofErr" | "lastRenderedPageBreak" | "commentReference" => .Hidden,
+        "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "permStart" | "permEnd" => .Hidden,
+        "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => .Hidden,
+        "customXmlInsRangeStart" | "customXmlInsRangeEnd" | "customXmlDelRangeStart" | "customXmlDelRangeEnd" => .Hidden,
+        "customXmlMoveFromRangeStart" | "customXmlMoveFromRangeEnd" | "customXmlMoveToRangeStart" | "customXmlMoveToRangeEnd" => .Hidden,
+        _ => .Barrier,
+    }
+}
+
+fn role_of(tag: solstice.Tag) -> Role {
+    match tag.space {
+        .Word => word_role(tag.local),
+        .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
+        .Drawing if tag.local == "t" => .Drawn,
+        .Vml if tag.local == "textpath" && tag.attr(.None, "string") != "" => .Art,
+        _ => .Barrier,
+    }
+}
