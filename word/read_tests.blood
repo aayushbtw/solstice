@@ -259,7 +259,6 @@ test "text that stands in an element without text is named with it" {
     ])?
 }
 
-/// A file with nearly everything that a paragraph can hold.
 priv fn full_body() -> str {
     let link = "<w:hyperlink r:id=\"web\">${r("the harbour")}</w:hyperlink>"
     "${paragraph_in("One", "Low tide")}${p("${r("See ")}$link${r(", page ")}${field_with("PAGE", r("3"))}<w:r><w:br/><w:t>a</w:t><w:noBreakHyphen/><w:t>b</w:t></w:r><w:del><w:r><w:delText>old</w:delText></w:r></w:del>${r("c")}")}${p(field_with("TOC", r("all of it")))}${p("$BEGIN${code("REF")}${r("open")}")}${p("${r("later")}${box(p(r("inside")))}")}"

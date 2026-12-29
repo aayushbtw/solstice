@@ -8,7 +8,6 @@ fn ReadStory.read_numbering(mut s: ReadStory) fails { solstice.Fault } {
     s.leave_out(LABEL_REASON)?
 }
 
-/// Runs at the end of every paragraph, in order.
 fn ReadStory.label_paragraph(mut s: ReadStory) {
     if !s.draft.is_numbered && s.styles.numbers(s.draft.style) { s.name_here(LABEL_REASON) }
 }

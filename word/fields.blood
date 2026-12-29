@@ -1,6 +1,6 @@
 namespace solstice.word
 
-/// How many fields and links around one text are printed.
+/// The most fields and links around one text that count, from the inside out.
 const MAX_WRAPS: u64 = 8
 
 const CODE_REASON: str = "Solstice prints the name and the stored result of a field, not its whole code."
@@ -13,7 +13,6 @@ struct Field {
     end: u64 = std.u64.MAX
     is_closed: bool = false
     code: str = ""
-    /// The field around this one.
     parent: Option<u64> = .None
     /// The nearest field whose code holds this one.
     code_of: Option<u64> = .None
@@ -159,7 +158,7 @@ fn FieldMap.drop_ended(mut m: FieldMap, at: u64) {
 }
 
 /// The innermost field around the offset `at` in the text box or note that starts at `scope`.
-fn FieldMap.around(mut m: FieldMap, at: u64, scope: u64) -> Option<u64> {
+fn FieldMap.advance_to(mut m: FieldMap, at: u64, scope: u64) -> Option<u64> {
     while m.next < m.fields.len() && m.fields[m.next].begin < at {
         m.drop_ended(m.fields[m.next].begin)
         m.open.push(m.next)
@@ -171,7 +170,6 @@ fn FieldMap.around(mut m: FieldMap, at: u64, scope: u64) -> Option<u64> {
     if m.fields[top].scope == scope { .Some(top) } else { .None }
 }
 
-/// Whether the text at `at` belongs to the code of a field.
 fn FieldMap.is_code(m: FieldMap, field: Option<u64>, at: u64) -> bool {
     if field is .Some(f) { m.fields[f].in_code || m.fields[f].is_closed && m.fields[f].is_code(at) } else { false }
 }
@@ -211,7 +209,6 @@ fn field_argument(code: str, from: u64) -> (str, u64) {
     (std.bytes.Bytes.into_str_lossy(move out), at)
 }
 
-/// Reads the arguments of a HYPERLINK field.
 fn field_address(code: str) -> Address {
     let out = Address {}
     let text = code.trim()
@@ -301,7 +298,7 @@ fn ReadStory.wraps_at(s: ReadStory, at: u64, field: Option<u64>) -> Vec<u64> {
 fn ReadStory.read_code(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
     let element = s.element()
-    let field = s.map.around(at, s.scope)
+    let field = s.map.advance_to(at, s.scope)
     let characters = s.skip()?
     if field is .Some(f) && s.map.fields[f].is_closed && s.map.fields[f].is_code(at) {
         s.wrapped.push(Wrapped { wrap: f, element, characters })

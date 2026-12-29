@@ -39,7 +39,6 @@ fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
     while s.next_open(depth)? { s.read_property()? }
 }
 
-/// Runs at the end of every run.
 fn ReadStory.close_run(mut s: ReadStory) {
     if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(HIDDEN_REASON) }
 }

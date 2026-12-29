@@ -35,25 +35,44 @@ JSON fields:
 ./solstice read FILE [--json]
 ```
 
-`read` prints the cells of Excel files. It prints no text or tables of Word and PowerPoint files yet. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text of Word files and the cells of Excel files. It prints no text or tables of PowerPoint files yet. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
-Solstice writes its own lines as HTML comments:
+Solstice writes its own lines as HTML comments, followed by the text of the file as Markdown:
 
 ```markdown
-<!-- solstice read plan.docx: Word document, none of p1 to p6 -->
-<!-- the file holds: 2 tables -->
-<!-- not checked: word/document.xml: w:document, 1 time, 140 characters: Solstice does not read the text of Word files yet. -->
+<!-- solstice read plan.docx: Word document, all of p1 to p3 -->
+<!-- the file holds: 1 table -->
+<!-- not checked: word/document.xml: w:tbl, 1 time, 10 characters: Solstice does not read tables in Word files yet. -->
+<!-- not checked: word/document.xml: w:instrText, 1 time, 4 characters: Solstice prints the name and the stored result of a field, not its whole code. -->
+# Harbour plan <!-- p1 -->
+See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 ```
 
-The first line says what is shown, such as `none of p1 to p6`. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
+The first line says what is shown, such as `all of p1 to p3` for a Word file with text, or `none of 4 sheets` when nothing is read yet. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
 Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
-Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either. Addresses of links are among what `read` does not print yet.
+For Word files, `read` prints:
 
-`characters` counts all text in a part, and also any second copy stored for older programs. It leaves out white space that only lays out the XML.
+- Paragraphs and headings. The heading level comes from the outline level of the paragraph or its styles, and the Title style is level 1.
+- Links with their address, or a place in the document such as `#p33`.
+- The stored result of fields, with the field named in the paragraph's comment.
+- Tabs, `<br>` for any break, no-break and soft characters, and readings over East Asian text. No-break characters, soft hyphens, and readings are also named in the comment.
+
+Every paragraph outside tables ends with its place, such as `<!-- p1 -->`, including empty paragraphs. Text in tables is not printed yet.
+
+For Word files, `read` does not read these items yet and names them under `not_checked`:
+
+- Tables, list labels, headers, footers, footnotes, endnotes, and comments.
+- Tracked changes. Inserted text is printed, and deleted text is not.
+- Hidden or struck-through text, which is still printed and named.
+- Pictures, text boxes, symbols, equations, form fields, field codes, second copies stored for older programs, and any element that Solstice does not know.
+
+Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either.
+
+`characters` counts all text in a part or skipped element, and also any second copy stored for older programs. It leaves out white space that only lays out the XML.
 
 Exit codes:
 
@@ -65,7 +84,9 @@ JSON fields:
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
-- `shown`, `next`, `blocks`: the places that were shown, where to continue, and the blocks. `next` is always `""` today. For Word and PowerPoint files, `shown` and `blocks` are `[]`.
+- `shown`: the places that were shown. It is `[]` when the file has no blocks, as for every PowerPoint file today.
+- `next`: where to continue when output is cut short. It is `""` for now.
+- `blocks`: the blocks printed for the file. For Word, each block has `at` and `type` (`paragraph` or `heading`), plus `level` for headings and `text` when non-empty. A block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.

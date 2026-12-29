@@ -83,7 +83,6 @@ fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -
 
 fn ReadStory.place(s: ReadStory, number: u64) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Paragraph(number) } }
 
-/// The name of the current element as the file writes it.
 fn ReadStory.element(s: ReadStory) -> str { solstice.qualified(s.reader.tag().prefix, s.reader.tag().local) }
 
 /// Every paragraph counts, as in `check`. Tables in copies for older programs do not.
@@ -130,7 +129,6 @@ fn ReadStory.skip(mut s: ReadStory) -> u64 fails { solstice.Fault } {
     count.characters
 }
 
-/// Consumes the current element and names it. Nothing else skips content.
 fn ReadStory.leave_out(mut s: ReadStory, reason: str) fails { solstice.Fault } {
     let element = s.element()
     let characters = s.skip()?
@@ -277,7 +275,7 @@ fn is_in_run(r: solstice.Reader) -> bool {
 
 fn ReadStory.read_text(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
-    let field = s.map.around(at, s.scope)
+    let field = s.map.advance_to(at, s.scope)
     if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
     let keeps = keeps_space(s.reader)
     let is_plain = is_in_run(s.reader)
@@ -301,7 +299,7 @@ fn ReadStory.read_text(mut s: ReadStory) fails { solstice.Fault } {
 
 fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
-    let field = s.map.around(at, s.scope)
+    let field = s.map.advance_to(at, s.scope)
     if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
     s.write(character_of(s.reader.tag().local), true)
     let depth = s.reader.depth()
@@ -312,7 +310,7 @@ fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
 fn ReadStory.write(mut s: ReadStory, text: str, is_searched: bool) {
     if text == "" { return }
     let at = s.reader.span().start
-    let field = s.map.around(at, s.scope)
+    let field = s.map.advance_to(at, s.scope)
     let wraps = s.wraps_at(at, field)
     if wraps != s.draft.wraps {
         s.draft.end_text()
@@ -345,7 +343,6 @@ fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
     if reading != "" { s.draft.looks.push(solstice.NamedLook { kind: .Reading, text: s.draft.words(from), with: reading }) }
 }
 
-/// Reads a property or a mark, with all that it holds.
 fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
     if tag.local == "dataBinding" && s.reader.inside(1, .Word, "sdtPr") { s.binding = s.reader.depth() - 2 }
@@ -364,7 +361,6 @@ fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
     while s.next_open(depth)? { s.read_property()? }
 }
 
-/// Keeps the settings of the paragraph and the run that decide what is printed.
 fn ReadStory.keep_setting(mut s: ReadStory) {
     let tag = s.reader.tag()
     let value = tag.attr(.Word, "val").to_owned()

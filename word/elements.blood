@@ -195,7 +195,6 @@ fn role_of(tag: solstice.Tag) -> Role {
 /// Whether a match can span the element, or cross its edges.
 fn Role.can_cross(r: Role) -> bool { r is .Run | .Text | .Through | .Control | .Content | .Hidden | .Properties | .Deleted }
 
-/// The text that an element of the meaning `Character` stands for.
 fn character_of(local: str) -> str {
     match local {
         "br" | "cr" => "\n",
