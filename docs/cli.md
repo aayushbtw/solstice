@@ -79,8 +79,8 @@ Searches the slides that the presentation lists, in shapes, groups, tables, plac
 - A match can cross formatting changes. It cannot cross a paragraph end, line break, field, or equation. A tab is ordinary text.
 - An edit that removes all text of a run leaves the empty run in place.
 - When content is stored twice, Solstice edits both copies and counts it once. A slide where only the fallback copy matched is listed in `parts` with a `count` of 0. The edit is refused when no slide has a match outside a fallback copy.
-- `bad_value` means `OLD` or `NEW` contains a line break, or `NEW` contains a character XML does not allow. `unknown_slide` means no slide has the number `N`.
-- Fields (such as slide numbers and dates), equations, notes, comments, charts, diagrams, embedded files, controls, VML drawings, and slides the presentation does not list are not searched and are listed under `not_checked` when present. So are layouts and masters that hold text outside their placeholders.
+- `bad_value` means `OLD` or `NEW` contains a line break, or `NEW` contains a character XML does not allow. `unknown_slide` means the presentation has no slide `N`, or lists one that the file does not hold.
+- Fields (such as slide numbers and dates), equations, notes, comments, charts, diagrams, embedded files, controls, and VML drawings are not searched and are listed under `not_checked` when present. Without `--slide`, so are slides the presentation does not list. Layouts and masters are listed when they hold text outside their placeholders.
 - Document properties, alt text, link URLs, bullet characters, and placeholder prompts in layouts are not searched and are not listed under `not_checked`.
 
 ### Excel (`--set`)
