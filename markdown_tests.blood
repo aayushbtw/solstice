@@ -226,7 +226,7 @@ test "text of the file cannot leave its quotes" {
         check_line(line_of(Paragraph { looks: [NamedLook { kind: .Struck, text: text.clone() }] }), "<!-- p1, struck through \"$want\" -->")
         check_line(line_of(Paragraph { looks: [NamedLook { kind: .Raised, text: text.clone(), with: text.clone() }] }), "<!-- p1, raised \"$want\" after \"$want\" -->")
         check_line(line_of(Paragraph { label: text.clone() }), "<!-- p1, label \"$want\" -->")
-        check_line(line_with([field_of("IF", [.Link { to: "b", inside: [.Text(text.clone())] }])]).split("field")[1].clone(), " IF \"$want\" -->")
+        check_line(line_with([.Text("z"), field_of("IF", [.Link { to: "b", inside: [.Text(text.clone())] }])]).split("field")[1].clone(), " IF \"$want\" -->")
         for (body, line) in [
             (Body.Comment { about: text.clone(), text: "b" }, "comment, on \"$want\": b"), (.Change { kind: .Deletion, text: text.clone(), before: text.clone() }, "change: deleted \"$want\" before \"$want\""),
             (.Slide { number: 1, section: text.clone() }, "slide1, section \"$want\""), (.Chart { title: text.clone(), part: "", columns: 0 }, "chart, \"$want\""),
@@ -455,7 +455,8 @@ test "the result of a field is text with edges" {
     let link: Inline = .Link { to: "b", inside: [.Text("a"), field_of("PAGE", [.Text("3")])] }
     check_line(line_with([.Text("<!"), field_of("PAGE", [.Text("--")]), .Text(" x")]), "\\<!-- x <!-- p1, field PAGE \"--\" -->")
     check_line(line_with([field_of("QUOTE", [.Text("1")]), .Text(". a")]), "1\\. a <!-- p1, field QUOTE \"1\" -->")
-    check_line(line_with([field_of("IF", [.Text("see "), link.clone(), field_of("DATE", [.Text("May")])]), field_of("TOC", [])]), "see [a3](b)May <!-- p1, field IF \"see a3May\", field PAGE \"3\", field DATE \"May\", field TOC -->")
+    check_line(line_with([field_of("IF", [.Text("see "), link.clone(), field_of("DATE", [.Text("May")])]), field_of("TOC", [])]), "see [a3](b)May <!-- p1, field IF, field PAGE \"3\", field DATE \"May\", field TOC -->")
+    check_line(line_with([field_of("TOC", [.Text("a "), field_of("PAGE", [.Text("3")])])]), "a 3 <!-- p1, field TOC, field PAGE \"3\" -->")
     check_line(line_with([field_of("IF", [.Symbol { font: "Symbol", code: "F0B7" }])]), "� <!-- p1, symbol Symbol F0B7, field IF -->")
 }
 
@@ -492,5 +493,5 @@ test "a very long paragraph of open brackets prints" {
     assert line_with([.Text(brackets.clone()), .Text("](a)")]).len() == 1_000_005 + " <!-- p1 -->".len()
     assert line_with([.Text(brackets), .Text("]")]).len() == 1_000_001 + " <!-- p1 -->".len()
     let pieces: Vec<Inline> = [.Text("ab") for _ in 0..200_000]
-    assert line_with([.Field { code: "IF", inside: pieces }]).len() == 800_000 + " <!-- p1, field IF \"\" -->".len()
+    assert line_with([.Field { code: "IF", inside: pieces }]).len() == 400_000 + " <!-- p1, field IF -->".len()
 }

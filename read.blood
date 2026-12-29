@@ -68,29 +68,36 @@ pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
     .Named(if name.contains("/media/") { "Solstice does not read pictures, sound or video yet." } else { UNREAD_PART })
 }
 
+/// Counts the characters between the tags of events. Copies for older programs count too.
+/// White space counts only when it is all that its element holds, because elsewhere it only lays out the XML. `is_leaf` is whether the last tag opened an element.
+@derive(Copy)
+pub struct TextCount { pub characters: u64 = 0, priv is_leaf: bool, priv run: u64 = 0, priv has_words: bool = false }
+
+pub fn TextCount.new(is_leaf: bool) -> TextCount { TextCount { is_leaf } }
+
+pub fn TextCount.add(mut c: TextCount, event: Event) {
+    if event is .Text { text } {
+        c.run += std.text.char_count(text)
+        if !std.bytes.trim_ascii(text).is_empty() { c.has_words = true }
+        return
+    }
+    if c.has_words || event is .Close && c.is_leaf { c.characters += c.run }
+    c.run = 0
+    c.has_words = false
+    c.is_leaf = event is .Open
+}
+
 /// Skips to the end of the element that just opened and returns how many characters it holds.
-/// Copies for older programs count too. White space counts only when it is all that its element holds, because elsewhere it only lays out the XML.
 pub fn Reader.skip_element(mut r: Reader) -> u64 fails { Fault } {
     let depth = r.depth()
-    let characters: u64 = 0
-    let run: u64 = 0
-    let has_words = false
-    let is_leaf = true
+    let count = TextCount.new(true)
     while true {
         let event = r.next()?
-        if event is .Text { text } {
-            run += std.text.char_count(text)
-            if !std.bytes.trim_ascii(text).is_empty() { has_words = true }
-            continue
-        }
         if event is .End { break }
-        if has_words || event is .Close && is_leaf { characters += run }
+        count.add(event)
         if event is .Close && r.depth() == depth { break }
-        run = 0
-        has_words = false
-        is_leaf = event is .Open
     }
-    characters
+    count.characters
 }
 
 /// The root element of an XML part and the characters in it.

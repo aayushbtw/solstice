@@ -4,10 +4,14 @@ struct Style {
     paragraph: bool
     based_on: str = ""
     vanish: Option<bool> = .None
-    visited: bool = false
+    outline: Option<u64> = .None
+    is_numbered: Option<bool> = .None
 }
 
-/// What the styles part says about hidden text.
+/// An outline level that makes body text.
+const BODY_LEVEL: u64 = 9
+
+/// What the styles part says about hidden text, headings and numbering.
 pub struct Styles {
     hidden_by_default: bool = false
     styles: Vec<Style> = []
@@ -20,9 +24,16 @@ pub struct Styles {
 /// An on/off property is on when its value is absent.
 fn is_on(value: str) -> bool { !(value == "0" || value == "false" || value == "off") }
 
+/// The level that a w:outlineLvl gives, from 0, or None when it is not valid.
+fn outline_of(value: str) -> Option<u64> {
+    let level = std.num.parse_u64(value) ?? return .None
+    if level <= BODY_LEVEL { .Some(level) } else { .None }
+}
+
 pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fault } {
     let out = Styles {}
     let in_table_style = false
+    let is_title = false
     let reader = solstice.Reader.new(part, move data)?
     while true {
         match reader.next()? {
@@ -37,6 +48,7 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                         let given = tag.attr(.Word, "type")
                         let kind = if given == "" { "paragraph" } else { given.to_owned() }
                         in_table_style = kind == "table"
+                        is_title = false
                         let default = tag.attr(.Word, "default")
                         if default != "" && is_on(default) {
                             if kind == "paragraph" { out.default_paragraph = id.to_owned() }
@@ -46,6 +58,11 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                         out.styles.push(Style { paragraph: kind == "paragraph" })
                     },
                     "basedOn" => if reader.inside(1, .Word, "style") { out.styles[out.styles.len() - 1].based_on = value.to_owned() },
+                    "name" => if reader.inside(1, .Word, "style") { is_title = std.text.ascii_lower_str(value.to_owned()) == "title" },
+                    "outlineLvl" => if reader.inside(1, .Word, "pPr") && reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].outline = outline_of(value) },
+                    "numPr" => if reader.inside(1, .Word, "pPr") && reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].is_numbered = .Some(true) },
+                    // The number 0 takes the numbering of the base style away.
+                    "numId" => if value == "0" && reader.inside(1, .Word, "numPr") && reader.inside(3, .Word, "style") { out.styles[out.styles.len() - 1].is_numbered = .Some(false) },
                     "vanish" => if reader.inside(1, .Word, "rPr") {
                         if in_table_style && is_on(value) { out.table_hides = true }
                         if reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].vanish = .Some(is_on(value)) }
@@ -54,7 +71,8 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                     _ => {},
                 }
             },
-            .Close | .Text { .. } => {},
+            .Close => if is_title && reader.tag().named(.Word, "style") && out.styles[out.styles.len() - 1].outline is .None { out.styles[out.styles.len() - 1].outline = .Some(0) },
+            .Text { .. } => {},
         }
     }
     out.inherit()
@@ -66,31 +84,53 @@ fn Styles.find(s: Styles, id: str, paragraph: bool) -> Option<u64> {
     if s.styles[i].paragraph == paragraph { .Some(i) } else { .None }
 }
 
-/// Gives every style the value it inherits through basedOn. A loop of styles hides nothing.
-fn Styles.inherit(mut s: Styles) {
+/// The value that each style has itself or inherits through basedOn. A loop of styles without a value gives none.
+priv fn Styles.inherited<T: std.Clone>(s: Styles, own: Style -> Option<T>) -> Vec<Option<T>> {
+    let values: Vec<Option<T>> = [own(style) for style in s.styles]
+    let visited = Vec.filled(s.styles.len(), false)
     for i in 0..s.styles.len() {
         let chain: Vec<u64> = []
         let at = i
-        let value = false
-        while true {
-            if s.styles[at].vanish is .Some(own) {
-                value = own
-                break
-            }
-            if s.styles[at].visited { break }
-            s.styles[at].visited = true
+        while values[at] is .None && !visited[at] {
+            visited[at] = true
             chain.push(at)
             let .Some(up) = s.find(s.styles[at].based_on, s.styles[at].paragraph) else { break }
             at = up
         }
-        for c in chain { s.styles[c].vanish = .Some(value) }
+        let value = values[at].clone()
+        for c in chain { values[c] = value.clone() }
+    }
+    values
+}
+
+fn Styles.inherit(mut s: Styles) {
+    let vanish = s.inherited({ style => style.vanish })
+    let outline = s.inherited({ style => style.outline })
+    let is_numbered = s.inherited({ style => style.is_numbered })
+    for i in 0..s.styles.len() {
+        s.styles[i].vanish = vanish[i]
+        s.styles[i].outline = outline[i]
+        s.styles[i].is_numbered = is_numbered[i]
     }
 }
 
+/// The style with this id. One that is missing or not known is the default style.
+fn Styles.used(s: Styles, id: str, paragraph: bool) -> Option<u64> {
+    if s.find(id, paragraph) is .Some(i) { return .Some(i) }
+    s.find(if paragraph { s.default_paragraph } else { s.default_character }, paragraph)
+}
+
 fn Styles.style_hides(s: Styles, id: str, paragraph: bool) -> bool {
-    if s.find(id, paragraph) is .Some(i) { return s.styles[i].vanish ?? false }
-    let default = if paragraph { s.default_paragraph.clone() } else { s.default_character.clone() }
-    if s.find(default, paragraph) is .Some(i) { s.styles[i].vanish ?? false } else { false }
+    if s.used(id, paragraph) is .Some(i) { s.styles[i].vanish ?? false } else { false }
+}
+
+/// The outline level of a paragraph style, from 0.
+fn Styles.level(s: Styles, id: str) -> u64 {
+    if s.used(id, true) is .Some(i) { s.styles[i].outline ?? BODY_LEVEL } else { BODY_LEVEL }
+}
+
+fn Styles.numbers(s: Styles, id: str) -> bool {
+    if s.used(id, true) is .Some(i) { s.styles[i].is_numbered ?? false } else { false }
 }
 
 /// Whether a run with these styles is hidden when it has no w:vanish of its own.

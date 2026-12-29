@@ -2,21 +2,49 @@ namespace solstice
 
 const MAIN_TYPE: str = "application/vnd.openxmlformats-officedocument"
 
-const WORD_REASON: str = "Solstice does not read the text of Word files yet."
-
 const WORD_TEXT: str = """
-    <!-- solstice read plan.docx: Word document, none of p1 to p5 -->
+    <!-- solstice read plan.docx: Word document, all of p1 to p5 -->
     <!-- the file holds: 3 tables -->
-    <!-- not checked: word/document.xml: w:document, 1 time, 20 characters: Solstice does not read the text of Word files yet. -->
-    <!-- not checked: word/header1.xml: w:hdr, 1 time, 4 characters: Solstice does not read the text of Word files yet. -->
+    <!-- not checked: word/document.xml: w:tbl, 2 times, 8 characters: Solstice does not read tables in Word files yet. -->
+    <!-- not checked: word/document.xml: mc:Fallback, 1 time, 4 characters: Solstice reads only the first copy of content that the file stores again for older programs. -->
+    <!-- not checked: word/header1.xml: w:hdr, 1 time, 4 characters: Solstice does not read headers and footers in Word files yet. -->
+    Low tide <!-- p1 -->
+    <!-- p3 -->
 
     """
 
 const WORD_JSON: str = """
     {"schema": 1, "file": "plan.docx", "exit": 0, "format": "word",
-    "places": ["p1:p5"], "shown": [], "next": "", "holds": {"tables": 3},
-    "blocks": [],
-    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:document", "count": 1, "characters": 20, "reason": "Solstice does not read the text of Word files yet."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read the text of Word files yet."}]}
+    "places": ["p1:p5"], "shown": ["p1:p5"], "next": "", "holds": {"tables": 3},
+    "blocks": [
+    {"at": "p1", "type": "paragraph", "text": "Low tide"},
+    {"at": "p3", "type": "paragraph"}
+    ],
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:tbl", "count": 2, "characters": 8, "reason": "Solstice does not read tables in Word files yet."}, {"part": "word/document.xml", "element": "mc:Fallback", "count": 1, "characters": 4, "reason": "Solstice reads only the first copy of content that the file stores again for older programs."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read headers and footers in Word files yet."}]}
+
+    """
+
+const TIDE_TEXT: str = """
+    <!-- solstice read tide.docx: Word document, all of p1 to p4 -->
+    <!-- not checked: word/document.xml: w:del, 1 time, 3 characters: Solstice does not read tracked changes in Word files yet. -->
+    <!-- not checked: word/document.xml: w:instrText, 2 times, 10 characters: Solstice prints the name and the stored result of a field, not its whole code. -->
+    # Low tide <!-- p1 -->
+    See [the plan](#p1) on page 3.<br>1 < 2 <!-- p2, field PAGE "3" -->
+    Kite 4 <!-- p3, field TOC -->
+    now <!-- p4 -->
+
+    """
+
+const TIDE_JSON: str = """
+    {"schema": 1, "file": "tide.docx", "exit": 0, "format": "word",
+    "places": ["p1:p4"], "shown": ["p1:p4"], "next": "", "holds": {},
+    "blocks": [
+    {"at": "p1", "type": "heading", "level": 1, "text": "Low tide"},
+    {"at": "p2", "type": "paragraph", "text": "See the plan on page 3.\\n1 < 2", "links": [{"text": "the plan", "to": "#p1"}], "fields": [{"code": "PAGE", "text": "3"}]},
+    {"at": "p3", "type": "paragraph", "text": "Kite 4", "fields": [{"code": "TOC", "text": "Kite 4"}]},
+    {"at": "p4", "type": "paragraph", "text": "now", "edit": false}
+    ],
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:del", "count": 1, "characters": 3, "reason": "Solstice does not read tracked changes in Word files yet."}, {"part": "word/document.xml", "element": "w:instrText", "count": 2, "characters": 10, "reason": "Solstice prints the name and the stored result of a field, not its whole code."}]}
 
     """
 
@@ -152,9 +180,28 @@ test "each format prints its extent, what it holds and what was not read" {
     }
 }
 
+priv fn complex_field(code: str, result: str) -> str {
+    let mark: fn(str) -> str = { kind => "<w:r><w:fldChar w:fldCharType=\"$kind\"/></w:r>" }
+    "${mark("begin")}<w:r><w:instrText>$code</w:instrText></w:r>${mark("separate")}<w:r><w:t>$result</w:t></w:r>${mark("end")}"
+}
+
+test "headings, links, fields and line breaks print as Markdown and as JSON" {
+    let t: fn(str) -> str = { text => "<w:r><w:t xml:space=\"preserve\">$text</w:t></w:r>" }
+    let body = std.text.join([
+        "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:bookmarkStart w:name=\"top\"/>${t("Low tide")}</w:p>",
+        "<w:p>${t("See ")}<w:hyperlink w:anchor=\"top\">${t("the plan")}</w:hyperlink>${t(" on page ")}${complex_field("PAGE", "3")}${t(".")}<w:del><w:r><w:delText>old</w:delText></w:r></w:del><w:r><w:br/></w:r>${t("1 &lt; 2")}</w:p>",
+        "<w:p>${complex_field("TOC \\o", "Kite 4")}</w:p>", "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>${t("now")}</w:p>",
+    ], "")
+    let data = zipped(word_with(body, []))?
+    std.r#test.assert_eq_str("Markdown", read_data("tide.docx", data, false, 0)?, TIDE_TEXT)
+    let json = read_data("tide.docx", data, true, 0)?
+    std.r#test.assert_eq_str("JSON", json, TIDE_JSON)
+    let _ = std.json.Value.parse(json)?
+}
+
 test "the content tells the format, whatever the name, the content type or the dialect" {
     for (parts, usual, others, title) in [
-        (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, none of p1 to p5"),
+        (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, all of p1 to p5"),
         (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, all of 4 sheets"),
         (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, none of 3 slides"),
     ] {
@@ -185,7 +232,7 @@ test "every part is named, unless it can hold no content" {
         part("word/printerSettings/notes.txt", "x"), part("word/lost.rels", "<odd>gone</odd>"), part("word/_rels/lost.txt", "x"), part("%5BContent_Types%5D.xml", "<odd>two</odd>"),
     ]
     std.r#test.assert_eq_str("parts", std.text.join(unread_lines(read_parts(word_with(w_paragraph("a"), more))?.not_checked), "\n"), std.text.join([
-        "word/document.xml|w:document|1|1|yet.", "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.", "word/numbering.xml|w:numbering|1|0|yet.",
+        "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.", "word/numbering.xml|w:numbering|1|0|yet.",
         "word/webSettings.xml|w:webSettings|1|3|yet.", "word/theme/theme1.xml|a:theme|1|3|yet.",
         "word/Embeddings/plan.xlsx||0|0|files.", "word/vbaProject.bin||0|0|macros.", "word/media/image1.png||0|0|yet.", "docProps/thumbnail.jpeg||0|0|yet.", "word/kept/||0|0|yet.",
         "word/printerSettings/notes.txt||0|0|yet.", "word/lost.rels|odd|1|4|yet.", "word/_rels/lost.txt||0|0|yet.", "%5BContent_Types%5D.xml|odd|1|3|yet.",
@@ -199,7 +246,7 @@ test "the content that a format cannot read yet has its own reason" {
     for (r, cases) in [
         (excel, [("xl/sharedStrings.xml", "This is not the list of shared texts that the workbook uses, so Solstice does not read it."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
         (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read the text of PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", UNREAD_PART)]),
-        (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", WORD_REASON), ("word/endnotes.xml", WORD_REASON), ("word/footer1.xml", WORD_REASON)]),
+        (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", "Solstice does not read comments in Word files yet."), ("word/endnotes.xml", "Solstice does not read footnotes and endnotes in Word files yet."), ("word/footer1.xml", "Solstice does not read headers and footers in Word files yet.")]),
     ] {
         for (name, reason) in cases { std.r#test.assert_eq_str(name, std.text.join([u.reason.clone() for u in r.not_checked if u.part == name], "|"), reason) }
     }
@@ -211,7 +258,7 @@ test "a file with nothing to place says so" {
         assert r.exit == 0 && r.places.is_empty() && r.shown.is_empty()
         std.r#test.assert_eq_str("extent", r.extent, extent)
     }
-    for (parts, extent) in [(word_with(w_paragraph("a"), []), "none of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "all of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
+    for (parts, extent) in [(word_with(w_paragraph("a"), []), "all of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "all of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
         std.r#test.assert_eq_str("extent", read_parts(parts)?.extent, extent)
     }
 }

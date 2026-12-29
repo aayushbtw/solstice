@@ -1,6 +1,6 @@
 namespace solstice.word
 
-/// What an element does to the text around it.
+/// What an element does to the text around it when `edit` searches.
 @derive(Copy, Eq)
 enum Role {
     Paragraph
@@ -30,36 +30,187 @@ enum Role {
     Stray
 }
 
-fn word_role(local: str) -> Role {
+/// What an element is. `read` uses it as it is, and `edit` needs only its `Role`.
+@derive(Copy, Eq)
+enum Meaning {
+    Body
+    Paragraph
+    Run
+    Text
+    /// Stands for the character that `character_of` gives.
+    Character
+    /// Only groups what it holds.
+    Through
+    Insertion
+    Deletion
+    Control
+    Content
+    ControlProperties
+    Properties
+    /// A property, or something in one, that holds no content.
+    Setting
+    Numbering
+    /// A property that changes the meaning of the text.
+    Look
+    Change
+    /// Holds no content.
+    Marker
+    CommentMark
+    NoteMark
+    Field
+    Code
+    SimpleField
+    Link
+    Ruby
+    RubyPart
+    Table
+    Drawn
+    Subdocument
+    /// Content that is only named. `unread_reason` says why.
+    Named
+    /// The content of a text box or note, with paragraphs and fields of its own.
+    Scope
+    Branch
+    Unknown
+}
+
+fn word_meaning(local: str) -> Meaning {
     match local {
+        "document" | "body" => .Body,
         "p" => .Paragraph,
         "r" => .Run,
         "t" => .Text,
+        "tab" | "ptab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" => .Character,
+        "smartTag" | "customXml" | "dir" | "bdo" => .Through,
+        "ins" | "moveTo" => .Insertion,
+        "del" | "moveFrom" => .Deletion,
         "sdt" => .Control,
         "sdtContent" => .Content,
-        "hyperlink" | "smartTag" | "customXml" | "ins" | "moveTo" | "dir" | "bdo" => .Through,
-        "sdtPr" => .Properties,
-        "del" | "moveFrom" => .Deleted,
+        "sdtPr" => .ControlProperties,
+        "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" => .Properties,
+        "numPr" => .Numbering,
+        "vanish" | "specVanish" | "strike" | "dstrike" | "vertAlign" | "position" | "rFonts" => .Look,
+        "rPrChange" | "pPrChange" | "sectPrChange" | "tblPrChange" | "tblPrExChange" | "tblGridChange" | "trPrChange" | "tcPrChange" | "numberingChange" | "cellIns" | "cellDel" | "cellMerge" => .Change,
+        "proofErr" | "lastRenderedPageBreak" | "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => .Marker,
+        "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => .Marker,
+        "customXmlInsRangeStart" | "customXmlInsRangeEnd" | "customXmlDelRangeStart" | "customXmlDelRangeEnd" => .Marker,
+        "customXmlMoveFromRangeStart" | "customXmlMoveFromRangeEnd" | "customXmlMoveToRangeStart" | "customXmlMoveToRangeEnd" => .Marker,
+        "commentReference" | "commentRangeStart" | "commentRangeEnd" => .CommentMark,
+        "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "annotationRef" | "separator" | "continuationSeparator" => .NoteMark,
         "fldChar" => .Field,
         "instrText" => .Code,
         "fldSimple" => .SimpleField,
+        "hyperlink" => .Link,
+        "ruby" => .Ruby,
+        "rt" | "rubyBase" => .RubyPart,
+        "tbl" | "tr" | "tc" => .Table,
+        "drawing" | "pict" | "object" | "objectEmbed" | "objectLink" | "movie" | "contentPart" | "background" | "sym" => .Drawn,
+        "control" | "ffData" | "checkBox" | "textInput" | "ddList" | "listEntry" | "dropDownList" | "comboBox" | "listItem" => .Drawn,
         "subDoc" => .Subdocument,
+        "altChunk" | "fldData" | "delText" | "delInstrText" | "pgNum" | "dayLong" | "dayShort" | "monthLong" | "monthShort" | "yearLong" | "yearShort" => .Named,
         "txbxContent" | "footnote" | "endnote" => .Scope,
-        "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" | "proofErr" | "lastRenderedPageBreak" | "commentReference" => .Hidden,
-        "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "permStart" | "permEnd" => .Hidden,
-        "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => .Hidden,
-        "customXmlInsRangeStart" | "customXmlInsRangeEnd" | "customXmlDelRangeStart" | "customXmlDelRangeEnd" => .Hidden,
-        "customXmlMoveFromRangeStart" | "customXmlMoveFromRangeEnd" | "customXmlMoveToRangeStart" | "customXmlMoveToRangeEnd" => .Hidden,
+        _ => if is_setting(local) { .Setting } else { .Unknown },
+    }
+}
+
+priv fn is_setting(local: str) -> bool {
+    match local {
+        "rStyle" | "b" | "bCs" | "i" | "iCs" | "caps" | "smallCaps" | "outline" | "shadow" | "emboss" | "imprint" | "noProof" | "snapToGrid" | "webHidden" => true,
+        "color" | "spacing" | "w" | "kern" | "sz" | "szCs" | "highlight" | "u" | "effect" | "bdr" | "shd" | "fitText" | "rtl" | "cs" | "em" | "lang" | "eastAsianLayout" | "oMath" => true,
+        "pStyle" | "keepNext" | "keepLines" | "pageBreakBefore" | "framePr" | "widowControl" | "suppressLineNumbers" | "pBdr" | "between" | "bar" | "tabs" | "suppressAutoHyphens" => true,
+        "kinsoku" | "wordWrap" | "overflowPunct" | "topLinePunct" | "autoSpaceDE" | "autoSpaceDN" | "bidi" | "adjustRightInd" | "ind" | "contextualSpacing" | "mirrorIndents" => true,
+        "suppressOverlap" | "jc" | "textDirection" | "textAlignment" | "textboxTightWrap" | "outlineLvl" | "divId" | "cnfStyle" | "ilvl" | "numId" => true,
+        "sectPr" | "headerReference" | "footerReference" | "footnotePr" | "endnotePr" | "pos" | "numFmt" | "numStart" | "numRestart" | "type" | "pgSz" | "pgMar" | "paperSrc" | "pgBorders" => true,
+        "lnNumType" | "pgNumType" | "cols" | "col" | "formProt" | "vAlign" | "noEndnote" | "titlePg" | "rtlGutter" | "docGrid" | "printerSettings" => true,
+        "tblPr" | "tblPrEx" | "tblGrid" | "gridCol" | "tblStyle" | "tblpPr" | "tblOverlap" | "bidiVisual" | "tblStyleRowBandSize" | "tblStyleColBandSize" | "tblW" | "tblCellSpacing" | "tblInd" => true,
+        "tblBorders" | "tblLayout" | "tblCellMar" | "tblLook" | "tblCaption" | "tblDescription" | "top" | "bottom" | "left" | "right" | "start" | "end" | "insideH" | "insideV" => true,
+        "trPr" | "gridBefore" | "gridAfter" | "wBefore" | "wAfter" | "cantSplit" | "trHeight" | "tblHeader" | "hidden" => true,
+        "tcPr" | "tcW" | "gridSpan" | "hMerge" | "vMerge" | "tcBorders" | "tl2br" | "tr2bl" | "noWrap" | "tcMar" | "tcFitText" | "hideMark" | "headers" | "header" => true,
+        "alias" | "tag" | "id" | "lock" | "placeholder" | "docPart" | "temporary" | "showingPlcHdr" | "dataBinding" | "label" | "tabIndex" | "equation" | "date" | "dateFormat" | "lid" => true,
+        "storeMappedDataAs" | "calendar" | "docPartObj" | "docPartList" | "docPartGallery" | "docPartCategory" | "docPartUnique" | "picture" | "richText" | "text" | "citation" => true,
+        "group" | "bibliography" | "attr" => true,
+        "name" | "enabled" | "calcOnExit" | "entryMacro" | "exitMacro" | "helpText" | "statusText" | "size" | "sizeAuto" | "default" | "checked" | "maxLength" | "format" | "result" => true,
+        "rubyPr" | "rubyAlign" | "hps" | "hpsRaise" | "hpsBaseText" | "dirty" | "altChunkPr" | "matchSrc" => true,
+        _ => false,
+    }
+}
+
+/// Elements that Word added in 2010 and 2012.
+priv fn extension_meaning(local: str) -> Meaning {
+    match local {
+        "contentPart" => .Drawn,
+        "conflictIns" => .Insertion,
+        "conflictDel" => .Deletion,
+        "customXmlConflictInsRangeStart" | "customXmlConflictInsRangeEnd" | "customXmlConflictDelRangeStart" | "customXmlConflictDelRangeEnd" => .Marker,
+        "glow" | "shadow" | "reflection" | "textOutline" | "textFill" | "scene3d" | "props3d" | "ligatures" | "numForm" | "numSpacing" | "stylisticSets" | "styleSet" | "cntxtAlts" => .Setting,
+        "noFill" | "solidFill" | "gradFill" | "gsLst" | "gs" | "lin" | "path" | "fillToRect" | "prstDash" | "round" | "bevel" | "miter" | "bevelT" | "bevelB" | "extrusionClr" | "contourClr" => .Setting,
+        "camera" | "lightRig" | "rot" | "srgbClr" | "schemeClr" | "tint" | "shade" | "alpha" | "hueMod" | "sat" | "satOff" | "satMod" | "lum" | "lumOff" | "lumMod" => .Setting,
+        "checkbox" | "checked" | "checkedState" | "uncheckedState" | "entityPicker" => .Setting,
+        "appearance" | "color" | "dataBinding" | "collapsed" | "footnoteColumns" | "repeatingSection" | "repeatingSectionItem" | "sectionTitle" | "doNotAllowInsertDeleteSection" => .Setting,
+        "webExtensionLinked" | "webExtensionCreated" => .Setting,
+        _ => .Unknown,
+    }
+}
+
+fn meaning_of(tag: solstice.Tag) -> Meaning {
+    match tag.space {
+        .Word => word_meaning(tag.local),
+        .Office14 | .Word15 => extension_meaning(tag.local),
+        .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Drawn,
+        .Compatibility if tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback" => .Branch,
+        _ => .Unknown,
+    }
+}
+
+priv fn Meaning.role(m: Meaning) -> Role {
+    match m {
+        .Paragraph => .Paragraph,
+        .Run => .Run,
+        .Text => .Text,
+        .Through | .Insertion | .Link => .Through,
+        .Deletion => .Deleted,
+        .Control => .Control,
+        .Content => .Content,
+        .ControlProperties => .Properties,
+        .Properties | .Marker | .CommentMark => .Hidden,
+        .Field => .Field,
+        .Code => .Code,
+        .SimpleField => .SimpleField,
+        .Subdocument => .Subdocument,
+        .Scope => .Scope,
         _ => .Barrier,
     }
 }
 
 fn role_of(tag: solstice.Tag) -> Role {
     match tag.space {
-        .Word => word_role(tag.local),
+        .Word => word_meaning(tag.local).role(),
         .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
         .Drawing if tag.local == "t" => .Drawn,
         .Vml if tag.local == "textpath" && tag.attr(.None, "string") != "" => .Art,
         _ => .Barrier,
+    }
+}
+
+/// Whether a match can span the element, or cross its edges.
+fn Role.can_cross(r: Role) -> bool { r is .Run | .Text | .Through | .Control | .Content | .Hidden | .Properties | .Deleted }
+
+/// The text that an element of the meaning `Character` stands for.
+fn character_of(local: str) -> str {
+    match local {
+        "br" | "cr" => "\n",
+        "noBreakHyphen" => "\u{2011}",
+        "softHyphen" => "\u{AD}",
+        _ => "\t",
+    }
+}
+
+fn unread_reason(local: str) -> str {
+    match local {
+        "altChunk" => "Solstice does not read files that Word imports into the document.",
+        "subDoc" => "Solstice does not read subdocuments.",
+        "fldData" => "Solstice does not read the data that a field stores.",
+        "delText" | "delInstrText" => "Solstice does not print deleted text that stands outside a deletion.",
+        _ => "Solstice does not print the page numbers and dates that Word fills in.",
     }
 }

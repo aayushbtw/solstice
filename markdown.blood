@@ -384,15 +384,16 @@ priv fn look_name(l: NamedLook) -> str {
     }
 }
 
-priv fn add_names(content: Vec<Inline>, mut symbols: Vec<str>, mut fields: Vec<str>) {
+/// `whole` is all the text of the paragraph. A field that has all of it does not repeat it.
+priv fn add_names(content: Vec<Inline>, whole: str, mut symbols: Vec<str>, mut fields: Vec<str>) {
     for item in content {
         match item {
             .Symbol { font, code } => symbols.push("symbol ${as_name("$font $code")}"),
-            .Link { inside, .. } => add_names(inside, mut symbols, mut fields),
+            .Link { inside, .. } => add_names(inside, whole, mut symbols, mut fields),
             .Field { code, inside } => {
                 let text = plain_text(inside)
-                fields.push(if text == "" { "field ${as_name(code)}" } else { "field ${as_name(code)} ${in_quotes(text)}" })
-                add_names(inside, mut symbols, mut fields)
+                fields.push(if text == "" || text == whole { "field ${as_name(code)}" } else { "field ${as_name(code)} ${in_quotes(text)}" })
+                add_names(inside, whole, mut symbols, mut fields)
             },
             .Text(_) | .NoteMark { .. } | .Picture { .. } => {},
         }
@@ -413,7 +414,7 @@ priv fn remarks(p: Paragraph, tokens: Vec<Token>) -> Vec<str> {
     parts.append_move(odd_characters(plain))
     for l in p.looks { parts.push(look_name(l)) }
     let fields: Vec<str> = []
-    add_names(p.content, mut parts, mut fields)
+    add_names(p.content, plain_text(p.content), mut parts, mut fields)
     parts.append_move(fields)
     parts
 }

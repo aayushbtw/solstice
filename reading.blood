@@ -199,7 +199,7 @@ pub struct Mark { pub is_endnote: bool = false, pub number: u64 }
 pub fn Mark.name(m: Mark) -> str { if m.is_endnote { "e${m.number}" } else { "${m.number}" } }
 
 /// `Text` holds a line break as "\n". `Symbol` is a character that only its font defines, with its code.
-/// `Field` has the stored result of a field. `edit --replace` finds no text across its edges.
+/// `Field` has the stored result of a field. `edit --replace` finds no text across its edges, and none across the point between two `Text` in a row.
 pub enum Inline {
     Text { text: str }
     Link { to: str, inside: Vec<Inline> }

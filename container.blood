@@ -167,27 +167,40 @@ fn linked(tag: Tag, folder: str) -> Option<str> {
 /// What a .rels part holds. `outside` has the ids that link to no part, because they are external or stay in the same part.
 struct PartLinks { inside: Vec<Relationship> = [], outside: std.BTreeSet<str> }
 
-/// Reads the .rels part at `index`, which belongs to `source`.
-fn Package.links_at(p: Package, index: u64, source: str) -> PartLinks fails { Fault } {
-    let out = PartLinks { outside: std.BTreeSet.new() }
-    let folder = folder_of(source)
+/// The Relationship elements of the .rels part at `index`.
+fn Package.link_tags(p: Package, index: u64) -> Vec<Tag> fails { Fault } {
+    let tags: Vec<Tag> = []
     let reader = Reader.new(p.name(index), p.read_xml(index)?)?
     while true {
         match reader.next()? {
             .End => break,
-            .Open => {
-                let tag = reader.tag()
-                if !tag.named(.Relationships, "Relationship") { continue }
-                let id = tag.attr(.None, "Id").to_owned()
-                if linked(tag, folder) is .Some(target) {
-                    out.inside.push(Relationship { id, kind: tag.attr(.None, "Type").to_owned(), target })
-                } else {
-                    out.outside.insert(id)
-                }
-            },
+            .Open => if reader.tag().named(.Relationships, "Relationship") { tags.push(reader.tag().to_owned()) },
             .Close | .Text { .. } => {},
         }
     }
+    tags
+}
+
+/// Reads the .rels part at `index`, which belongs to `source`.
+fn Package.links_at(p: Package, index: u64, source: str) -> PartLinks fails { Fault } {
+    let out = PartLinks { outside: std.BTreeSet.new() }
+    let folder = folder_of(source)
+    for tag in p.link_tags(index)? {
+        let id = tag.attr(.None, "Id").to_owned()
+        if linked(tag, folder) is .Some(target) {
+            out.inside.push(Relationship { id, kind: tag.attr(.None, "Type").to_owned(), target })
+        } else {
+            out.outside.insert(id)
+        }
+    }
+    out
+}
+
+/// The Target of each relationship of `source` by its id, as written and external ones included.
+pub fn Package.targets(p: Package, source: str) -> std.BTreeMap<str, str> fails { Fault } {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let .Some(index) = p.find(rels_of(source)) else { return out }
+    for tag in p.link_tags(index)? { out.insert(tag.attr(.None, "Id").to_owned(), tag.attr(.None, "Target").to_owned()) }
     out
 }
 
@@ -209,21 +222,7 @@ pub fn Package.related(p: Package, source: str, kind: str) -> Option<str> fails 
 
 /// The Target of each relationship of this kind in the .rels part at `index`, as written and external ones included.
 pub fn Package.raw_targets(p: Package, index: u64, kind: str) -> Vec<str> fails { Fault } {
-    let targets: Vec<str> = []
-    let reader = Reader.new(p.name(index), p.read_xml(index)?)?
-    while true {
-        match reader.next()? {
-            .End => break,
-            .Open => {
-                let tag = reader.tag()
-                if tag.named(.Relationships, "Relationship") && tag.attr(.None, "Type").ends_with("/relationships/$kind") {
-                    targets.push(tag.attr(.None, "Target").to_owned())
-                }
-            },
-            .Close | .Text { .. } => {},
-        }
-    }
-    targets
+    [tag.attr(.None, "Target").to_owned() for tag in p.link_tags(index)? if tag.attr(.None, "Type").ends_with("/relationships/$kind")]
 }
 
 /// Gives a part new content. Its name, position, compression method and attributes stay.

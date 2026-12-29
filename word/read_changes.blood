@@ -1,0 +1,45 @@
+namespace solstice.word
+
+const CHANGE_REASON: str = "Solstice does not read tracked changes in Word files yet."
+const HIDDEN_REASON: str = "Solstice does not say yet which text is hidden."
+
+/// Reads deleted text, or the old place of moved text.
+fn ReadStory.read_deletion(mut s: ReadStory) fails { solstice.Fault } { s.leave_out(CHANGE_REASON)? }
+
+/// Notes an insertion or the new place of moved text. The caller reads its text.
+fn ReadStory.name_insertion(mut s: ReadStory) { s.name_here(CHANGE_REASON) }
+
+/// Why this property changes the meaning of the text, or "" when it is off.
+priv fn look_reason(tag: solstice.Tag) -> str {
+    let value = tag.attr(.Word, "val")
+    match tag.local {
+        "vanish" | "specVanish" => if is_on(value) { HIDDEN_REASON } else { "" },
+        "strike" | "dstrike" => if is_on(value) { "Solstice does not say yet which text is struck through." } else { "" },
+        "vertAlign" => if value == "" || value == "baseline" { "" } else { "Solstice does not say yet which text is raised or lowered." },
+        "position" => if value == "" || value == "0" { "" } else { "Solstice does not say yet which text is raised or lowered." },
+        "rFonts" => if has_symbol_font(tag) { "Solstice does not say yet which text is in a symbol font." } else { "" },
+        _ => CHANGE_REASON,
+    }
+}
+
+priv fn has_symbol_font(tag: solstice.Tag) -> bool {
+    ["ascii", "hAnsi", "eastAsia", "cs"].any({ slot =>
+        let font = std.text.ascii_lower_str(tag.attr(.Word, slot).to_owned())
+        font == "symbol" || font == "webdings" || font.starts_with("wingdings")
+    })
+}
+
+/// Reads a property that changes the meaning of the text, or a tracked change in properties.
+fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    if tag.local == "vanish" && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") { s.draft.run.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
+    let reason = look_reason(tag)
+    if reason != "" { return s.leave_out(reason)? }
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
+}
+
+/// Runs at the end of every run.
+fn ReadStory.close_run(mut s: ReadStory) {
+    if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(HIDDEN_REASON) }
+}

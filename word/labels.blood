@@ -1,0 +1,14 @@
+namespace solstice.word
+
+const LABEL_REASON: str = "Solstice does not compute the labels of lists and numbered headings in Word files yet."
+
+/// Reads the w:numPr of a paragraph.
+fn ReadStory.read_numbering(mut s: ReadStory) fails { solstice.Fault } {
+    s.draft.is_numbered = true
+    s.leave_out(LABEL_REASON)?
+}
+
+/// Runs at the end of every paragraph, in order.
+fn ReadStory.label_paragraph(mut s: ReadStory) {
+    if !s.draft.is_numbered && s.styles.numbers(s.draft.style) { s.name_here(LABEL_REASON) }
+}
