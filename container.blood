@@ -119,15 +119,16 @@ fn rels_of(source: str) -> str {
     if folder == "" { "_rels/$source.rels" } else { "$folder/_rels/${source[folder.len() + 1..]}.rels" }
 }
 
-/// The part that a Relationship element in a part of `folder` links to, or None for any other element or an external link.
+/// The part that a Relationship element in a part of `folder` links to, or None for any other element, an external link or a link to a place in the same part.
 fn linked(tag: Tag, folder: str) -> Option<str> {
     if !tag.named(.Relationships, "Relationship") || tag.attr(.None, "TargetMode") == "External" { return .None }
     let target = tag.attr(.None, "Target")
+    if target.starts_with("#") { return .None }
     let full = if target.starts_with("/") { target[1..].clone() } else { "$folder/$target" }
     .Some(std.path.normalize_in(.Posix, if full.starts_with("/") { full[1..].clone() } else { full }))
 }
 
-/// The internal relationships of `source`, in file order. The package itself is source "".
+/// The relationships of `source` to other parts, in file order. The package itself is source "".
 pub fn Package.relationships(p: Package, source: str) -> Vec<Relationship> fails { Fault } {
     let out: Vec<Relationship> = []
     let .Some(index) = p.find(rels_of(source)) else { return out }
@@ -226,7 +227,7 @@ priv fn remove_part(mut p: Package, index: u64) fails { Fault } {
 }
 
 /// Writes the package to `path` only if the exact bytes to be written pass `open`.
-/// The `zip` package dates every entry 1980-01-01 and drops zip extra fields and comments.
+/// The `zip` package dates every entry 1980-01-01 and drops zip extra fields, internal attributes and comments.
 priv fn save_package(p: Package, path: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
     let data = p.archive.to_bytes()
     let _ = open(data)?

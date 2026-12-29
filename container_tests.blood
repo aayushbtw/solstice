@@ -53,7 +53,7 @@ fn pptx() -> Vec<testdata.Part> {
         types("${override_for("ppt/presentation.xml", "presentationml.presentation.main")}${override_for("ppt/slides/slide1.xml", "presentationml.slide")}${override_for("ppt/slides/slide2.xml", "presentationml.slide")}"),
         links("_rels/.rels", link("rId1", "officeDocument", "ppt/presentation.xml")),
         part("ppt/presentation.xml", "<p:presentation xmlns:p=\"$SLIDE_NS\" xmlns:r=\"$REL\"><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId7\"/><p:sldId id=\"257\" r:id=\"rId3\"/></p:sldIdLst></p:presentation>"),
-        links("ppt/_rels/presentation.xml.rels", "${link("rId7", "slide", "slides/slide2.xml")}<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId5", "image", "media/Größe.PNG")}"),
+        links("ppt/_rels/presentation.xml.rels", "${link("rId7", "slide", "slides/slide2.xml")}<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId6", "hyperlink", "#Tin whistles")}${link("rId5", "image", "media/Größe.PNG")}"),
         part("ppt/slides/slide1.xml", slide("Paper boats")),
         links("ppt/slides/_rels/slide1.xml.rels", "${link("rId1", "slide", "slide2.xml")}${link("rId2", "image", "../media/Größe.PNG")}"),
         part("ppt/slides/slide2.xml", slide("Tin whistles")),
@@ -179,7 +179,7 @@ test "removing a slide also removes its .rels part and links from other slides" 
     remove_part(mut p, at(p, "ppt/slides/slide2.xml")?)?
     same_but("slide", saved(p)?, was, ["ppt/slides/slide2.xml", "ppt/slides/_rels/slide2.xml.rels"], [
         types("${override_for("ppt/presentation.xml", "presentationml.presentation.main")}${override_for("ppt/slides/slide1.xml", "presentationml.slide")}"),
-        links("ppt/_rels/presentation.xml.rels", "<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId5", "image", "media/Größe.PNG")}"),
+        links("ppt/_rels/presentation.xml.rels", "<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId6", "hyperlink", "#Tin whistles")}${link("rId5", "image", "media/Größe.PNG")}"),
         links("ppt/slides/_rels/slide1.xml.rels", link("rId2", "image", "../media/Größe.PNG")),
     ])?
 }
@@ -192,7 +192,7 @@ test "removing a part that nothing names rewrites no other part" {
     same_but("notes", saved(p)?, was, ["ppt/notes.xml"], [])?
 }
 
-test "relationships are listed in file order without external ones" {
+test "relationships are listed in file order without external ones and links inside a part" {
     let p = Package.open(pack(pptx())?.to_bytes())?
     let all = ["${r.id} ${r.kind} ${r.target}" for r in p.relationships("ppt/presentation.xml")?]
     assert all == ["rId7 $REL/slide ppt/slides/slide2.xml", "rId3 $REL/slide ppt/slides/slide1.xml", "rId5 $REL/image ppt/media/Größe.PNG"]
