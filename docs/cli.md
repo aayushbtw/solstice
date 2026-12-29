@@ -47,8 +47,8 @@ JSON fields:
 - `schema`, `file`, `out`, `exit`: format version (`1`), input path, output path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `written`: whether `OUT` was written.
-- `edits`: one item per edit in input order with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. For Excel, `wrote` describes how Solstice parsed the value (such as `number 5` or `date 2026-01-05, stored as 46027`), and is absent when refused.
-- `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `broken_edit`, `not_writable`, and the Excel kinds below.
+- `edits`: one item per edit in input order with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. Each item of `parts` has a `part` and its `count`, and for PowerPoint the `slide` number. For Excel, `wrote` describes how Solstice parsed the value (such as `number 5` or `date 2026-01-05, stored as 46027`), and is absent when refused.
+- `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `unknown_slide`, `broken_edit`, `not_writable`, and the Excel kinds below.
 - `not_checked`: content Solstice did not search, or stored results that may be out of date (`recalculation`).
 
 ### Word (`--replace`)
@@ -66,6 +66,22 @@ Searches the body, headers, footers, footnotes, endnotes, tables, links, content
 - `bad_value` means `OLD` or `NEW` contains a tab or line break, or `NEW` contains a character XML does not allow.
 - Comments, charts, diagrams, equations, WordArt, non-textbox drawings, field codes, tracked deletions, embedded or imported files, subdocuments, building blocks, and data-bound content controls are not searched and are listed under `not_checked` when present.
 - Document properties, alt text, link URLs, and list labels are not searched and are not listed under `not_checked`.
+
+### PowerPoint (`--replace`)
+
+```sh
+./solstice edit deck.pptx -o out.pptx --slide 2 --replace "Q1" "Q2"
+```
+
+Searches the slides that the presentation lists, in shapes, groups, tables, placeholders, and links. Matching is exact and case-sensitive, and formatting follows the same rule as in Word.
+
+- `--slide N` counts slides from 1 in presentation order, including hidden slides. File names in the archive and a custom first slide number do not matter. Without `--slide`, all listed slides are searched.
+- A match can cross formatting changes. It cannot cross a paragraph end, line break, field, or equation. A tab is ordinary text.
+- An edit that removes all text of a run leaves the empty run in place.
+- When content is stored twice, Solstice edits both copies and counts it once. A slide where only the fallback copy matched is listed in `parts` with a `count` of 0. The edit is refused when no slide has a match outside a fallback copy.
+- `bad_value` means `OLD` or `NEW` contains a line break, or `NEW` contains a character XML does not allow. `unknown_slide` means the presentation has no slide `N`, or lists one that the file does not hold.
+- Fields (such as slide numbers and dates), equations, notes, comments, charts, diagrams, embedded files, controls, and VML drawings are not searched and are listed under `not_checked` when present. Without `--slide`, so are slides the presentation does not list. Layouts and masters are listed when they hold text outside their placeholders.
+- Document properties, alt text, link URLs, bullet characters, and placeholder prompts in layouts are not searched and are not listed under `not_checked`.
 
 ### Excel (`--set`)
 

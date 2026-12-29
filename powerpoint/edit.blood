@@ -1,8 +1,303 @@
 namespace solstice.powerpoint
 
-pub fn edit(_opened: solstice.Opened, requests: Vec<solstice.Request>, _slide: Option<u64>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
-    for i in 0..requests.len() {
-        report.problems.push(solstice.edit_problem("not_supported", .Some(i + 1), "Solstice cannot edit PowerPoint presentations yet.", "Make this change in PowerPoint."))
+/// What an element does to the text around it.
+@derive(Copy, Eq)
+enum Role {
+    /// A match may cross its edges.
+    Run
+    Text
+    /// Skipped with all it holds. A match may span it.
+    Hidden
+    /// No match crosses its edges.
+    Barrier
+}
+
+fn is_run(r: solstice.Reader, up: u64) -> bool {
+    if !r.inside(up, .Drawing, "r") { return false }
+    let branch = r.inside(up + 1, .Compatibility, "Choice") || r.inside(up + 1, .Compatibility, "Fallback")
+    r.inside(up + 1, .Drawing, "p") || branch && r.inside(up + 2, .Compatibility, "AlternateContent") && r.inside(up + 3, .Drawing, "p")
+}
+
+fn role_of(r: solstice.Reader) -> Role {
+    if !(r.tag().space is .Drawing) { return .Barrier }
+    match r.tag().local {
+        "pPr" | "rPr" | "endParaRPr" => .Hidden,
+        "r" if is_run(r, 0) => .Run,
+        "t" if is_run(r, 1) => .Text,
+        _ => .Barrier,
     }
-    []
+}
+
+const STRAY: str = "Solstice does not search text that is not directly in a run in a paragraph, or that holds other elements."
+
+/// Why text directly in the current element is not searched, or "" when the element holds none.
+fn unsearched_text(r: solstice.Reader) -> str {
+    if r.inside(0, .Math, "t") { return "Solstice does not search equations." }
+    if !r.inside(0, .Drawing, "t") { return "" }
+    if r.inside(1, .Drawing, "fld") { "Solstice does not search fields, such as slide numbers and dates." } else { STRAY }
+}
+
+fn unsearched_link(kind: str) -> str {
+    match kind {
+        "notesSlide" => "Solstice does not search notes.",
+        "comments" => "Solstice does not search comments.",
+        "chart" | "chartEx" => "Solstice does not search charts.",
+        "diagramData" => "Solstice does not search diagrams.",
+        "package" | "oleObject" => "Solstice does not look inside embedded files.",
+        "control" => "Solstice does not search controls.",
+        "vmlDrawing" => "Solstice does not search VML drawings.",
+        "slideLayout" => "Solstice does not search slide layouts.",
+        "slideMaster" => "Solstice does not search slide masters.",
+        _ => "",
+    }
+}
+
+/// An a:t element.
+struct Piece { el: solstice.Element, was: str }
+
+/// Text that a match may span. `texts` holds the current text of each piece.
+struct Stretch { pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
+
+/// `skip` is the depth of the open hidden element. `text` is that of the open a:t.
+struct Walk { stretches: Vec<Stretch> = [], unsearched: Vec<str> = [], stretch: Stretch = Stretch {}, skip: Option<u64> = .None, text: str = "" }
+
+fn Walk.break_here(mut w: Walk) {
+    if !w.stretch.pieces.is_empty() { w.stretches.push(std.mem.replace(mut w.stretch, Stretch {})) }
+}
+
+fn Walk.note(mut w: Walk, reason: str, text: str) {
+    if text.trim() != "" && reason != "" && !w.unsearched.contains(reason) { w.unsearched.push(reason.clone()) }
+}
+
+fn Walk.open(mut w: Walk, r: solstice.Reader) {
+    if w.skip.is_some() { return }
+    match role_of(r) {
+        .Run => {},
+        .Text => w.text = "",
+        .Hidden => w.skip = .Some(r.depth()),
+        .Barrier => w.break_here(),
+    }
+}
+
+fn Walk.read(mut w: Walk, r: solstice.Reader, text: str) {
+    if w.skip is .None && role_of(r) is .Text { w.text.push(text) } else { w.note(unsearched_text(r), text) }
+}
+
+fn Walk.add(mut w: Walk, r: solstice.Reader) {
+    let .Some(el) = r.element() else { return }
+    if !el.leaf {
+        w.break_here()
+        w.note(STRAY, w.text.clone())
+        return
+    }
+    if w.text == "" { return }
+    w.stretch.repeats = r.repeats()
+    w.stretch.texts.push(w.text.clone())
+    w.stretch.pieces.push(Piece { el, was: w.text.clone() })
+}
+
+fn Walk.close(mut w: Walk, r: solstice.Reader) {
+    if w.skip is .Some(depth) {
+        if r.depth() == depth { w.skip = .None }
+        return
+    }
+    match role_of(r) {
+        .Run | .Hidden => {},
+        .Text => w.add(r),
+        .Barrier => w.break_here(),
+    }
+}
+
+/// `number` is the place of the slide in the presentation, from 1.
+struct Slide { part: str, number: u64, reader: solstice.Reader, stretches: Vec<Stretch>, unsearched: Vec<str> }
+
+fn Slide.read(part: str, number: u64, move data: Vec<u8>) -> Slide fails { solstice.Fault } {
+    let walk = Walk {}
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => walk.open(reader),
+            .Close => walk.close(reader),
+            .Text { text } => walk.read(reader, text),
+        }
+    }
+    let Walk { stretches, unsearched, .. } = walk
+    Slide { part: part.clone(), number, reader, stretches, unsearched }
+}
+
+/// Replaces in the current texts. Returns the number of matches, and apart from it the number in copies that `mc:AlternateContent` repeats.
+fn Slide.replace(mut s: Slide, old: str, new: str) -> (u64, u64) {
+    let count: u64 = 0
+    let repeated: u64 = 0
+    for stretch in mut s.stretches {
+        let found = solstice.replace_in(mut stretch.texts, old, new)
+        if stretch.repeats { repeated += found } else { count += found }
+    }
+    (count, repeated)
+}
+
+fn Slide.patched(s: Slide) -> Option<Vec<u8>> fails { solstice.Refused } {
+    let patch = solstice.Patch.new()
+    for stretch in s.stretches {
+        for i in 0..stretch.pieces.len() {
+            if stretch.texts[i] != stretch.pieces[i].was { patch.set_text(stretch.pieces[i].el, stretch.texts[i])? }
+        }
+    }
+    patch.apply(s.reader)?
+}
+
+fn is_slide(root: solstice.Root) -> bool { root.space is .PowerPoint && root.local == "sld" }
+
+/// The index of the part behind each entry in the list of slides, or None for an entry that leads to no slide.
+fn listed_slides(opened: solstice.Opened) -> Vec<Option<u64>> fails { solstice.Fault } {
+    let package = opened.package
+    let links = package.relationships(opened.main)?
+    let out: Vec<Option<u64>> = []
+    let reader = solstice.Reader.new(opened.main, package.read_xml(opened.roots[0].index)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if reader.depth() == 3 && reader.inside(0, .PowerPoint, "sldId") && reader.inside(1, .PowerPoint, "sldIdLst") {
+                let id = reader.tag().attr(.DocumentRelationships, "id")
+                let slide: Option<u64> = .None
+                for link in links {
+                    if link.id != id { continue }
+                    if package.find(link.target) is .Some(i) && opened.roots.any({ root => root.index == i && is_slide(root) }) { slide = .Some(i) }
+                }
+                out.push(slide)
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    out
+}
+
+/// Whether a layout or master has text of its own. PowerPoint does not show the text of its placeholders on slides.
+fn has_own_text(package: solstice.Package, index: u64) -> bool fails { solstice.Fault } {
+    let placeholder = false
+    let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if reader.tag().space is .PowerPoint {
+                match reader.tag().local {
+                    "sp" | "graphicFrame" | "pic" | "grpSp" => placeholder = false,
+                    "ph" => placeholder = true,
+                    _ => {},
+                }
+            },
+            .Text { text } => if !placeholder && text.trim() != "" && unsearched_text(reader) != "" { return true },
+            .Close => {},
+        }
+    }
+    false
+}
+
+fn kind_of(link: solstice.Relationship) -> str { std.path.file_name_in(.Posix, link.kind) ?? "" }
+
+fn not_checked(part: str, reason: str) -> solstice.NotChecked { solstice.NotChecked { check: "edit", part: part.clone(), reason: reason.clone() } }
+
+fn add_unsearched(package: solstice.Package, slides: Vec<Slide>, mut report: solstice.EditReport) fails { solstice.Fault } {
+    let linked: Vec<u64> = []
+    for s in slides {
+        for reason in s.unsearched { report.not_checked.push(not_checked(s.part, reason)) }
+        let sources: Vec<str> = [s.part.clone()]
+        let at: u64 = 0
+        while at < sources.len() {
+            for link in package.relationships(sources[at])? {
+                let kind = kind_of(link)
+                let reason = unsearched_link(kind)
+                // A master links to every layout, also those that no slide uses.
+                if reason == "" || kind == "slideLayout" && at > 0 { continue }
+                let .Some(i) = package.find(link.target) else { continue }
+                if linked.contains(i) { continue }
+                linked.push(i)
+                if kind == "slideLayout" || kind == "slideMaster" {
+                    sources.push(package.name(i).clone())
+                    if !has_own_text(package, i)? { continue }
+                }
+                report.not_checked.push(not_checked(package.name(i), reason))
+            }
+            at += 1
+        }
+    }
+}
+
+/// Names the entries that lead to no slide, and the slides that no entry leads to.
+fn add_unlisted(opened: solstice.Opened, listed: Vec<Option<u64>>, mut report: solstice.EditReport) {
+    for i in 0..listed.len() {
+        if listed[i] is .None { report.not_checked.push(not_checked(opened.main, "Solstice did not find slide ${i + 1}, which the presentation lists.")) }
+    }
+    for root in opened.roots {
+        if is_slide(root) && !listed.contains(.Some(root.index)) {
+            report.not_checked.push(not_checked(opened.package.name(root.index), "Solstice does not search slides that the presentation does not list."))
+        }
+    }
+}
+
+fn refusal(request: solstice.Request, number: u64) -> Option<solstice.Problem> {
+    for text in [request.target.clone(), request.value.clone()] {
+        if text.contains("\n") || text.contains("\r") {
+            return .Some(solstice.edit_problem("bad_value", .Some(number), "OLD or NEW holds a line break. PowerPoint stores those as elements, and Solstice does not find or add them.", "Edit the text on each side of it on its own."))
+        }
+    }
+    try {
+        solstice.refuse_banned(request.value)?
+        .None
+    } catch { solstice.Refused { why } => .Some(solstice.edit_problem("bad_value", .Some(number), why, "Leave that character out of NEW.")) }
+}
+
+/// Replaces text in every listed slide, or only in the one with the number `slide`.
+pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, slide: Option<u64>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+    let package = opened.package
+    let listed = listed_slides(opened)?
+    if slide is .Some(n) {
+        let why = if n > listed.len() {
+            "There is no slide $n. The number of slides is ${listed.len()}."
+        } else if listed[n - 1] is .None {
+            "Solstice did not find slide $n, which the presentation lists."
+        } else { "" }
+        if why != "" {
+            for i in 0..requests.len() { report.problems.push(solstice.edit_problem("unknown_slide", .Some(i + 1), why, "Give --slide the number of another slide.")) }
+            return []
+        }
+    }
+    let slides: Vec<Slide> = []
+    for i in 0..listed.len() {
+        let .Some(index) = listed[i] else { continue }
+        if (slide ?? i + 1) != i + 1 || slide is .None && listed.slice(0, i).contains(.Some(index)) { continue }
+        slides.push(Slide.read(package.name(index), i + 1, package.read_xml(index)?)?)
+    }
+    for i in 0..requests.len() {
+        if refusal(requests[i], i + 1) is .Some(problem) {
+            report.problems.push(problem)
+            continue
+        }
+        let parts: Vec<solstice.PartCount> = []
+        for s in mut slides {
+            let (count, copies) = s.replace(requests[i].target, requests[i].value)
+            if count + copies > 0 { parts.push(solstice.PartCount { part: s.part.clone(), slide: .Some(s.number), count }) }
+        }
+        if parts.any({ c => c.count > 0 }) {
+            report.edits[i].parts = parts
+        } else if !parts.is_empty() {
+            report.problems.push(solstice.edit_problem("not_found", .Some(i + 1), "\"${requests[i].target}\" is only in a fallback copy (mc:Fallback), which PowerPoint shows when it cannot read the first copy.", "Change it in PowerPoint."))
+        }
+    }
+    add_unsearched(package, slides, mut report)?
+    if slide is .None { add_unlisted(opened, listed, mut report) }
+    let changes: Vec<solstice.Change> = []
+    for s in slides {
+        try {
+            if s.patched()? is .Some(data) { changes.push(solstice.Change { part: s.part.clone(), data: .Some(data) }) }
+        } catch {
+            solstice.Refused { why } => {
+                let problem = solstice.edit_problem("not_supported", .None, why, "Make this change in PowerPoint.")
+                problem.part = s.part.clone()
+                report.problems.push(problem)
+            },
+        }
+    }
+    changes
 }
