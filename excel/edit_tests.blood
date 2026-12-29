@@ -239,6 +239,22 @@ test "the last edit of a cell wins, and each edit is counted" {
     assert done.report.json().contains("\"wrote\": \"number 5\"")
 }
 
+test "only the last value of a cell is checked" {
+    let body = rows("<row r=\"1\"><c r=\"A1\" s=\"2\"/></row>")
+    let five = rows("<row r=\"1\"><c r=\"A1\" s=\"2\"><v>5</v></c></row>")
+    for (first, second, value) in [("A1", "A1", "=A1"), ("A1", "$$A$$1", "=A1"), ("Kites!A1", "a1", "007"), ("'kites'!A1", "A1", "2026-01-05"), ("A1", "KITES!$$A1", "=NOPE()")] {
+        std.r#test.assert_eq_str("$first $second $value", after(body, [(first.clone(), value.clone()), (second.clone(), "5")])?, five)
+    }
+    std.r#test.assert_eq_str("another sheet", after(body, [("Boats!A1", "1"), ("A1", "5")])?, "unknown_sheet")
+    for (value, kind) in [("=A1", "circular_reference"), ("007", "bad_value"), ("2026-01-05", "number_format")] {
+        for name in ["A1", "$$A$$1", "kites!a1"] {
+            let done = set(workbook([page(body)], "", "", [("styles", "styles.xml", root("styleSheet", STYLES))]), [("A1", "5"), (name.clone(), value.clone())])?
+            assert ["${p.edit ?? 0} ${p.kind}" for p in done.report.problems] == ["2 $kind"]
+            assert !done.report.edits.any({ e => e.wrote != "" })
+        }
+    }
+}
+
 fn formulas(names: Vec<str>) -> str { rows("<row r=\"1\">${std.text.join(["<c r=\"$n\"><f>1</f></c>" for n in names], "")}</row>") }
 
 test "the calculation chain loses the entries of formulas that are gone" {
