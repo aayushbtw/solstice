@@ -1,0 +1,406 @@
+namespace solstice
+
+const OPEN: str = "http://schemas.openxmlformats.org"
+const MS: str = "http://schemas.microsoft.com/office"
+
+const PREFIXES: str = "xmlns:w=\"$OPEN/wordprocessingml/2006/main\" xmlns:p=\"$OPEN/presentationml/2006/main\" xmlns:a=\"$OPEN/drawingml/2006/main\" xmlns:r=\"$REL\" xmlns:c=\"$OPEN/drawingml/2006/chart\" xmlns:cx=\"$MS/drawing/2014/chartex\" xmlns:pic=\"$OPEN/drawingml/2006/picture\" xmlns:wp=\"$OPEN/drawingml/2006/wordprocessingDrawing\" xmlns:xdr=\"$OPEN/drawingml/2006/spreadsheetDrawing\" xmlns:cdr=\"$OPEN/drawingml/2006/chartDrawing\" xmlns:dgm=\"$OPEN/drawingml/2006/diagram\" xmlns:mc=\"$OPEN/markup-compatibility/2006\" xmlns:wps=\"$MS/word/2010/wordprocessingShape\" xmlns:wpg=\"$MS/word/2010/wordprocessingGroup\" xmlns:wpc=\"$MS/word/2010/wordprocessingCanvas\" xmlns:p14=\"$MS/powerpoint/2010/main\" xmlns:p188=\"$MS/powerpoint/2018/8/main\" xmlns:a14=\"$MS/drawing/2010/main\" xmlns:sle=\"$MS/drawing/2010/slicer\" xmlns:tsle=\"$MS/drawing/2012/timeslicer\" xmlns:x14=\"$MS/spreadsheetml/2009/9/main\" xmlns:x15=\"$MS/spreadsheetml/2010/11/main\" xmlns:xm=\"$MS/excel/2006/main\" xmlns:v=\"urn:schemas-microsoft-com:vml\""
+
+fn xml_part(path: str, root: str, inner: str) -> testdata.Part { part(path, "<$root $PREFIXES>$inner</$root>") }
+
+fn sheet_part(path: str, root: str, inner: str) -> testdata.Part { part(path, "<$root xmlns=\"$SHEET_NS\" $PREFIXES>$inner</$root>") }
+
+fn zipped(parts: Vec<testdata.Part>) -> Vec<u8> fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for p in parts { archive.put(p.path, std.bytes.of_str(p.text), .Deflated)? }
+    archive.to_bytes()
+}
+
+fn swap(parts: Vec<testdata.Part>, path: str, old: str, new: str) -> Vec<testdata.Part> needs { std.test.Asserts } {
+    std.r#test.assert_msg(parts.any({ p => p.path == path && p.text.contains(old) }), "$path does not hold $old")
+    [part(p.path, if p.path == path { p.text.replace(old, new) } else { p.text }) for p in parts]
+}
+
+fn without_parts(parts: Vec<testdata.Part>, paths: Vec<str>) -> Vec<testdata.Part> { [p.clone() for p in parts if !paths.contains(p.path)] }
+
+fn diff_parts(old: Vec<testdata.Part>, new: Vec<testdata.Part>) -> DiffReport fails { zip.Error } { diff("old", zipped(old)?, "new", zipped(new)?) }
+
+fn losses(old: Vec<testdata.Part>, new: Vec<testdata.Part>) -> str fails { zip.Error } {
+    let r = diff_parts(old, new)?
+    if r.exit == 2 { return "exit 2: ${r.not_checked[0].reason}" }
+    if (r.exit == 1) == r.lost.is_empty() { return "exit ${r.exit} is wrong" }
+    std.text.join(["${l.kind}|${l.part}|${l.id}|${l.name}" for l in r.lost], "\n")
+}
+
+fn check_cuts(parts: Vec<testdata.Part>, cuts: Vec<(str, str, str)>) needs { std.test.Asserts } fails { zip.Error } {
+    std.r#test.assert_eq_str("same file", losses(parts, parts)?, "")
+    for (path, cut, want) in cuts { std.r#test.assert_eq_str(cut, losses(parts, swap(parts, path, cut, ""))?, want) }
+}
+
+fn label(prefix: str, id: str, name: str) -> str { "<$prefix:nvPr><$prefix:cNvPr id=\"$id\" name=\"$name\"/></$prefix:nvPr>" }
+
+fn inline(id: str, name: str, inner: str) -> str {
+    "<w:drawing><wp:inline><wp:docPr id=\"$id\" name=\"$name\"/><a:graphic><a:graphicData>$inner</a:graphicData></a:graphic></wp:inline></w:drawing>"
+}
+
+fn blip(id: str) -> str { "<a:blip r:embed=\"$id\"/>" }
+
+const W_MAIN: str = "word/document.xml"
+const W_RELS: str = "word/_rels/document.xml.rels"
+const X_SHEET: str = "xl/worksheets/sheet1.xml"
+const X_RELS: str = "xl/worksheets/_rels/sheet1.xml.rels"
+const X_DRAWING: str = "xl/drawings/drawing1.xml"
+const P_SLIDE: str = "ppt/slides/slide1.xml"
+const P_MODERN: str = "ppt/comments/modern1.xml"
+
+const W_SHAPE: str = "<wps:wsp><wps:cNvPr id=\"0\" name=\"inner\"/></wps:wsp>"
+const W_NESTED: str = "<wps:wsp><wps:cNvPr id=\"21\" name=\"Oar\"/></wps:wsp>"
+const W_IN_BOX: str = "<w:pict><v:oval id=\"dot\"/></w:pict>"
+const W_VML: str = "<w:pict><v:shapetype id=\"t75\"/><v:rect id=\"mast\"/></w:pict>"
+const W_VML_BOX: str = "<w:pict><v:shape id=\"flag\"><v:textbox/></v:shape></w:pict>"
+const W_VML_PICTURE: str = "<w:pict><v:shape id=\"gull\"><v:imagedata r:id=\"image\"/></v:shape></w:pict>"
+const W_OLE: str = "<w:object><v:shape id=\"crate\"><v:imagedata r:id=\"image\"/></v:shape></w:object>"
+const W_ACTIVEX: str = "<w:object><v:shape id=\"x1\"><v:imagedata r:id=\"image\"/></v:shape><w:control r:id=\"control\" w:name=\"Bell\" w:shapeid=\"x1\"/></w:object>"
+const W_FIELD: str = "<w:fldChar><w:ffData><w:name w:val=\"Crew\"/></w:ffData></w:fldChar>"
+const W_COMMENT: str = "<w:comment w:id=\"0\" w:author=\"Ada\" w:date=\"2020-01-01\"/>"
+
+fn word_parts() -> Vec<testdata.Part> {
+    let picture = inline("3", "Lamp", "<pic:pic>${label("pic", "0", "lamp.png")}${blip("image")}</pic:pic>")
+    let body = "${inline("1", "Arrow", W_SHAPE)}${inline("2", "Box", "<wps:wsp><wps:txbx>$W_IN_BOX</wps:txbx></wps:wsp>")}$picture${inline("4", "Tides", "<c:chart r:id=\"chart\"/>")}${inline("5", "Boat", "<wpg:wgp>$W_NESTED</wpg:wgp>")}${inline("6", "Steps", "<dgm:relIds r:dm=\"data\"/>")}"
+    [
+        types(""), links("_rels/.rels", link("rId1", "officeDocument", "word/document.xml")),
+        xml_part("word/document.xml", "w:document", "$body$W_VML$W_VML_BOX$W_VML_PICTURE$W_OLE$W_ACTIVEX$W_FIELD<w:commentReference w:id=\"0\"/><w:commentReference w:id=\"1\"/><w:headerReference r:id=\"header\"/>"),
+        links("word/_rels/document.xml.rels", "${link("image", "image", "media/image1.png")}${link("chart", "chart", "charts/chart1.xml")}${link("control", "control", "activeX/activeX1.xml")}${link("data", "diagramData", "diagrams/data1.xml")}${link("steps", "diagramDrawing", "diagrams/drawing1.xml")}${link("notes", "comments", "comments.xml")}${link("header", "header", "header1.xml")}${link("macros", "vbaProject", "vbaProject.bin")}"),
+        xml_part("word/comments.xml", "w:comments", "$W_COMMENT<w:comment w:id=\"1\" w:author=\"Ada\" w:date=\"2020-01-02\"/>"),
+        xml_part("word/charts/chart1.xml", "c:chartSpace", ""), xml_part("word/activeX/activeX1.xml", "a:ocx", ""),
+        xml_part("word/diagrams/data1.xml", "dgm:dataModel", ""), xml_part("word/diagrams/drawing1.xml", "dgm:drawing", ""),
+        xml_part("word/header1.xml", "w:hdr", ""), part("word/media/image1.png", "lamp"), part("word/vbaProject.bin", "macros"),
+    ]
+}
+
+test "each thing cut from a Word file is the one thing lost" {
+    check_cuts(word_parts(), [
+        (W_MAIN, inline("1", "Arrow", W_SHAPE), "shape|$W_MAIN|1|Arrow"),
+        (W_MAIN, W_IN_BOX, "shape|$W_MAIN|dot|"),
+        (W_MAIN, inline("2", "Box", "<wps:wsp><wps:txbx>$W_IN_BOX</wps:txbx></wps:wsp>"), "text_box|$W_MAIN|2|Box\nshape|$W_MAIN|dot|"),
+        (W_MAIN, "<pic:pic>${label("pic", "0", "lamp.png")}${blip("image")}</pic:pic>", "picture|$W_MAIN|3|Lamp"),
+        (W_MAIN, inline("4", "Tides", "<c:chart r:id=\"chart\"/>"), "chart|$W_MAIN|4|Tides"),
+        (W_MAIN, W_NESTED, "shape|$W_MAIN|21|Oar"),
+        (W_MAIN, inline("6", "Steps", "<dgm:relIds r:dm=\"data\"/>"), "shape|$W_MAIN|6|Steps"),
+        (W_MAIN, W_VML, "shape|$W_MAIN|mast|"), (W_MAIN, W_VML_BOX, "text_box|$W_MAIN|flag|"), (W_MAIN, W_VML_PICTURE, "picture|$W_MAIN|gull|"), (W_MAIN, W_OLE, "picture|$W_MAIN|crate|"),
+        (W_MAIN, W_ACTIVEX, "form_control|$W_MAIN|x1|Bell"), (W_MAIN, W_FIELD, "form_control|$W_MAIN||Crew"),
+        ("word/comments.xml", W_COMMENT, "comment|word/comments.xml|0|Ada 2020-01-01"),
+        (W_MAIN, "<w:commentReference w:id=\"0\"/>", "comment|word/comments.xml|0|Ada 2020-01-01"),
+        (W_MAIN, "<w:headerReference r:id=\"header\"/>", "part|word/header1.xml||header"),
+        (W_RELS, link("macros", "vbaProject", "vbaProject.bin"), "macros|word/vbaProject.bin||"),
+        (W_RELS, link("chart", "chart", "charts/chart1.xml"), "chart|$W_MAIN|4|Tides"),
+    ])?
+}
+
+const X_SHAPE: str = "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id=\"2\" name=\"Arrow\"/></xdr:nvSpPr></xdr:sp>"
+const X_BOX: str = "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id=\"3\" name=\"Note\"/><xdr:cNvSpPr txBox=\"1\"/></xdr:nvSpPr></xdr:sp>"
+const X_PICTURE: str = "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"4\" name=\"Lamp\"/></xdr:nvPicPr><a:blip r:embed=\"image\"/></xdr:pic>"
+const X_CHART: str = "<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id=\"5\" name=\"Tides\"/></xdr:nvGraphicFramePr><c:chart r:id=\"chart\"/></xdr:graphicFrame>"
+const X_LINE: str = "<xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id=\"6\" name=\"Rope\"/></xdr:nvCxnSpPr></xdr:cxnSp>"
+const X_COMPANION: str = "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id=\"7\" name=\"Drop Down 1\"><a14:compatExt spid=\"_x0000_s1025\"/></xdr:cNvPr></xdr:nvSpPr></xdr:sp>"
+const X_SLICER: str = "<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id=\"8\" name=\"Harbour\"/></xdr:nvGraphicFramePr><sle:slicer name=\"Harbour\"/></xdr:graphicFrame>"
+const X_TIMELINE: str = "<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id=\"9\" name=\"Season\"/></xdr:nvGraphicFramePr><tsle:timeslicer name=\"Season\"/></xdr:graphicFrame>"
+const X_RULE: str = "<cfRule type=\"cellIs\"/>"
+const X_RULE14: str = "<x14:cfRule type=\"iconSet\"/>"
+const X_VALID: str = "<dataValidation type=\"list\" sqref=\"D1\"/>"
+const X_VALID14: str = "<x14:dataValidation><x14:formula1><xm:f>A1</xm:f></x14:formula1><xm:sqref>E1</xm:sqref></x14:dataValidation>"
+const X_SPARK: str = "<x14:sparkline><xm:f>A1:C1</xm:f><xm:sqref>F1</xm:sqref></x14:sparkline>"
+const X_SELECTED: str = "<sheetViews><sheetView><pivotSelection r:id=\"pivot\"/></sheetView></sheetViews>"
+const X_CONTROL: str = "<control shapeId=\"1025\" r:id=\"prop\" name=\"Drop Down 1\"><controlPr r:id=\"image\"/></control>"
+
+fn excel_parts() -> Vec<testdata.Part> {
+    let rules = "<conditionalFormatting sqref=\"A1:A9\">$X_RULE<cfRule type=\"top10\"/></conditionalFormatting><dataValidations>$X_VALID<dataValidation sqref=\"D2\"/></dataValidations>"
+    let later = "<x14:conditionalFormatting>$X_RULE14<x14:cfRule type=\"dataBar\"/><xm:sqref>B1:B9</xm:sqref></x14:conditionalFormatting>$X_VALID14<x14:sparklineGroup type=\"column\"><x14:sparklines>$X_SPARK</x14:sparklines></x14:sparklineGroup>"
+    let lists = "<x14:slicerList><x14:slicer r:id=\"slicer\"/></x14:slicerList><x15:timelineRefs><x15:timelineRef r:id=\"timeline\"/></x15:timelineRefs>"
+    [
+        types(""), links("_rels/.rels", link("rId1", "officeDocument", "xl/workbook.xml")),
+        sheet_part("xl/workbook.xml", "workbook", "<sheets><sheet name=\"Kites\" r:id=\"sheet\"/></sheets>"),
+        links("xl/_rels/workbook.xml.rels", "${link("sheet", "worksheet", "worksheets/sheet1.xml")}${link("calc", "calcChain", "calcChain.xml")}${link("macros", "vbaProject", "vbaProject.bin")}"),
+        sheet_part("xl/worksheets/sheet1.xml", "worksheet", "$X_SELECTED$rules<pageSetup r:id=\"printer\"/><drawing r:id=\"drawing\"/><controls><mc:AlternateContent><mc:Choice Requires=\"x14\">$X_CONTROL</mc:Choice><mc:Fallback><control shapeId=\"1025\" r:id=\"prop\"/></mc:Fallback></mc:AlternateContent></controls>$later$lists"),
+        links("xl/worksheets/_rels/sheet1.xml.rels", "${link("printer", "printerSettings", "../printerSettings/printerSettings1.bin")}${link("drawing", "drawing", "../drawings/drawing1.xml")}${link("prop", "ctrlProp", "../ctrlProps/ctrlProp1.xml")}${link("image", "image", "../media/image1.png")}${link("slicer", "slicer", "../slicers/slicer1.xml")}${link("timeline", "timeline", "../timelines/timeline1.xml")}${link("notes", "comments", "../comments1.xml")}${link("threads", "threadedComment", "../threadedComments/threadedComment1.xml")}${link("pivot", "pivotTable", "../pivotTables/pivotTable1.xml")}${link("pivot2", "pivotTable", "../pivotTables/pivotTable2.xml")}${link("vml", "vmlDrawing", "../drawings/vmlDrawing1.vml")}"),
+        xml_part("xl/drawings/drawing1.xml", "xdr:wsDr", "$X_SHAPE$X_BOX$X_PICTURE$X_CHART$X_LINE$X_COMPANION$X_SLICER$X_TIMELINE"),
+        links("xl/drawings/_rels/drawing1.xml.rels", "${link("image", "image", "../media/image1.png")}${link("chart", "chart", "../charts/chart1.xml")}"),
+        xml_part("xl/charts/chart1.xml", "c:chartSpace", ""), links("xl/charts/_rels/chart1.xml.rels", link("style", "chartStyle", "style1.xml")),
+        part("xl/charts/style1.xml", "<style/>"), part("xl/ctrlProps/ctrlProp1.xml", "<prop/>"), part("xl/calcChain.xml", "<calcChain/>"),
+        part("xl/slicers/slicer1.xml", "<slicers xmlns=\"$MS/spreadsheetml/2009/9/main\"><slicer name=\"Harbour\"/></slicers>"),
+        part("xl/timelines/timeline1.xml", "<timelines xmlns=\"$MS/spreadsheetml/2010/11/main\"><timeline name=\"Season\"/></timelines>"),
+        sheet_part("xl/comments1.xml", "comments", "<authors><author>Ada</author><author>Bo</author></authors><commentList><comment ref=\"A1\" authorId=\"0\"/><comment ref=\"B2\" authorId=\"1\"/></commentList>"),
+        part("xl/threadedComments/threadedComment1.xml", "<ThreadedComments xmlns=\"$MS/spreadsheetml/2018/threadedcomments\"><threadedComment ref=\"A1\" id=\"{1}\"/><threadedComment ref=\"A1\" id=\"{2}\"/></ThreadedComments>"),
+        part("xl/pivotTables/pivotTable1.xml", "<pivotTableDefinition xmlns=\"$SHEET_NS\" xmlns:x14=\"$MS/spreadsheetml/2009/9/main\" name=\"Catch\"><extLst><ext><x14:pivotTableDefinition/></ext></extLst></pivotTableDefinition>"),
+        part("xl/pivotTables/pivotTable2.xml", "<pivotTableDefinition xmlns=\"$SHEET_NS\" name=\"Haul\"/>"),
+        part("xl/drawings/vmlDrawing1.vml", "<xml/>"), part("xl/media/image1.png", "lamp"), part("xl/vbaProject.bin", "macros"), part("xl/printerSettings/printerSettings1.bin", "printer"),
+    ]
+}
+
+test "each thing cut from an Excel file is the one thing lost" {
+    check_cuts(excel_parts(), [
+        (X_DRAWING, X_SHAPE, "shape|$X_DRAWING|2|Arrow"), (X_DRAWING, X_BOX, "text_box|$X_DRAWING|3|Note"), (X_DRAWING, X_PICTURE, "picture|$X_DRAWING|4|Lamp"), (X_DRAWING, X_CHART, "chart|$X_DRAWING|5|Tides\nchart_style|xl/charts/style1.xml||"),
+        (X_DRAWING, X_LINE, "shape|$X_DRAWING|6|Rope"), (X_DRAWING, X_COMPANION, ""), (X_DRAWING, X_SLICER, "slicer|xl/slicers/slicer1.xml||Harbour"), (X_DRAWING, X_TIMELINE, "timeline|xl/timelines/timeline1.xml||Season"),
+        (X_SHEET, X_RULE, "conditional_format|$X_SHEET|A1:A9|cellIs"), (X_SHEET, X_RULE14, "conditional_format|$X_SHEET|B1:B9|iconSet"),
+        (X_SHEET, X_VALID, "data_validation|$X_SHEET|D1|list"), (X_SHEET, X_VALID14, "data_validation|$X_SHEET|E1|none"), (X_SHEET, X_SPARK, "sparkline|$X_SHEET|F1|column"),
+        (X_SHEET, X_CONTROL, "form_control|$X_SHEET|1025|Drop Down 1"), (X_SHEET, "<pageSetup r:id=\"printer\"/>", "printer_settings|xl/printerSettings/printerSettings1.bin||"),
+        (X_SHEET, "<x14:slicer r:id=\"slicer\"/>", "slicer|xl/slicers/slicer1.xml||Harbour"),
+        ("xl/comments1.xml", "<comment ref=\"A1\" authorId=\"0\"/>", "comment|xl/comments1.xml|A1|Ada"),
+        ("xl/threadedComments/threadedComment1.xml", "<threadedComment ref=\"A1\" id=\"{1}\"/>", "threaded_comment|xl/threadedComments/threadedComment1.xml|{1}|A1"),
+        (X_RELS, link("pivot", "pivotTable", "../pivotTables/pivotTable1.xml"), "pivot_table|xl/pivotTables/pivotTable1.xml||Catch"),
+        (X_RELS, link("pivot2", "pivotTable", "../pivotTables/pivotTable2.xml"), "pivot_table|xl/pivotTables/pivotTable2.xml||Haul"), (X_SHEET, X_SELECTED, ""),
+        ("xl/_rels/workbook.xml.rels", link("macros", "vbaProject", "vbaProject.bin"), "macros|xl/vbaProject.bin||"),
+        ("xl/charts/_rels/chart1.xml.rels", link("style", "chartStyle", "style1.xml"), "chart_style|xl/charts/style1.xml||"),
+    ])?
+}
+
+fn p_item(element: str, id: str, name: str, inner: str) -> str { "<p:$element>${label("p", id, name)}$inner</p:$element>" }
+
+const P_BOX: str = "<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Note\"/><p:cNvSpPr txBox=\"1\"/></p:nvSpPr></p:sp>"
+const P_INK: str = "<p14:contentPart><p14:nvContentPartPr><p14:cNvPr id=\"9\" name=\"Ink\"/></p14:nvContentPartPr></p14:contentPart>"
+const P_REPLY: str = "<p188:reply id=\"{2}\"/>"
+
+fn p_control() -> str { "<p:control spid=\"_x0000_s1026\" name=\"Bell\">${p_item("pic", "12", "Bell", blip("image"))}</p:control>" }
+
+fn slide_parts(number: u64, inner: str, more: str) -> Vec<testdata.Part> {
+    [
+        xml_part("ppt/slides/slide$number.xml", "p:sld", "<p:cSld><p:spTree>${label("p", "1", "")}$inner</p:spTree></p:cSld>"),
+        links("ppt/slides/_rels/slide$number.xml.rels", more),
+    ]
+}
+
+/// A deck of the given slides, each with its content and relationships.
+fn deck_parts(slides: Vec<(str, str)>, move extra: Vec<testdata.Part>) -> Vec<testdata.Part> {
+    let list = ""
+    let rels = link("macros", "vbaProject", "vbaProject.bin")
+    let parts = [types(""), links("_rels/.rels", link("rId1", "officeDocument", "ppt/presentation.xml")), part("ppt/vbaProject.bin", "macros"), part("ppt/media/image1.png", "lamp")].to_vec()
+    for i in 0..slides.len() {
+        list.push("<p:sldId r:id=\"slide$i\"/>")
+        rels.push(link("slide$i", "slide", "slides/slide${i + 1}.xml"))
+        let (inner, more) = slides[i].clone()
+        parts.append_move(slide_parts(i + 1, inner, more))
+    }
+    parts.push(xml_part("ppt/presentation.xml", "p:presentation", "<p:sldIdLst>$list</p:sldIdLst>"))
+    parts.push(links("ppt/_rels/presentation.xml.rels", rels))
+    parts.append_move(extra)
+    parts
+}
+
+fn powerpoint_parts() -> Vec<testdata.Part> {
+    let table = "<a:tbl/>"
+    let group = p_item("grpSp", "6", "Boat", p_item("sp", "7", "Oar", ""))
+    let inner = "${p_item("sp", "2", "Arrow", "")}$P_BOX${p_item("pic", "4", "Lamp", blip("image"))}${p_item("graphicFrame", "5", "Tides", "<c:chart r:id=\"chart\"/>")}$group${p_item("graphicFrame", "8", "Crew", table)}$P_INK${p_item("cxnSp", "10", "Rope", "")}<p:controls>${p_control()}</p:controls>"
+    deck_parts([(inner, "${link("image", "image", "../media/image1.png")}${link("chart", "chart", "../charts/chart1.xml")}${link("old", "comments", "../comments/comment1.xml")}${link("new", "comments", "../comments/modern1.xml")}")], [
+        xml_part("ppt/charts/chart1.xml", "c:chartSpace", ""),
+        xml_part("ppt/comments/comment1.xml", "p:cmLst", "<p:cm authorId=\"0\" idx=\"1\" dt=\"2020-01-01\"/><p:cm authorId=\"0\" idx=\"2\" dt=\"2020-01-02\"/>"),
+        xml_part("ppt/comments/modern1.xml", "p188:cmLst", "<p188:cm id=\"{1}\"><p188:replyLst>$P_REPLY</p188:replyLst></p188:cm>"),
+    ])
+}
+
+test "each thing cut from a PowerPoint file is the one thing lost" {
+    check_cuts(powerpoint_parts(), [
+        (P_SLIDE, p_item("sp", "2", "Arrow", ""), "shape|$P_SLIDE|2|Arrow"), (P_SLIDE, P_BOX, "text_box|$P_SLIDE|3|Note"), (P_SLIDE, p_item("pic", "4", "Lamp", blip("image")), "picture|$P_SLIDE|4|Lamp"),
+        (P_SLIDE, p_item("graphicFrame", "5", "Tides", "<c:chart r:id=\"chart\"/>"), "chart|$P_SLIDE|5|Tides"), (P_SLIDE, p_item("sp", "7", "Oar", ""), "shape|$P_SLIDE|7|Oar"),
+        (P_SLIDE, p_item("grpSp", "6", "Boat", p_item("sp", "7", "Oar", "")), "shape|$P_SLIDE|6|Boat\nshape|$P_SLIDE|7|Oar"), (P_SLIDE, p_item("graphicFrame", "8", "Crew", "<a:tbl/>"), "shape|$P_SLIDE|8|Crew"),
+        (P_SLIDE, P_INK, "shape|$P_SLIDE|9|Ink"), (P_SLIDE, p_item("cxnSp", "10", "Rope", ""), "shape|$P_SLIDE|10|Rope"), (P_SLIDE, p_control(), "form_control|$P_SLIDE|_x0000_s1026|Bell"),
+        ("ppt/comments/comment1.xml", "<p:cm authorId=\"0\" idx=\"1\" dt=\"2020-01-01\"/>", "comment|ppt/comments/comment1.xml|1|2020-01-01"),
+        (P_MODERN, P_REPLY, "threaded_comment|$P_MODERN|{2}|"), (P_MODERN, "<p188:cm id=\"{1}\"><p188:replyLst>$P_REPLY</p188:replyLst></p188:cm>", "threaded_comment|$P_MODERN|{1}|\nthreaded_comment|$P_MODERN|{2}|"),
+        ("ppt/_rels/presentation.xml.rels", link("macros", "vbaProject", "vbaProject.bin"), "macros|ppt/vbaProject.bin||"),
+    ])?
+}
+
+test "losing only the fallback copy, or the pictures that only it uses, loses nothing" {
+    let copy = "<mc:Fallback>${p_item("pic", "2", "Lamp", blip("image"))}</mc:Fallback>"
+    let old = deck_parts([("<mc:AlternateContent><mc:Choice Requires=\"p14\">$P_INK</mc:Choice>$copy</mc:AlternateContent>", link("image", "image", "../media/image1.png"))], [])
+    let new = swap(old, "ppt/slides/slide1.xml", copy, "")
+    std.r#test.assert_eq_str("copy", losses(old, new)?, "")
+    std.r#test.assert_eq_str("picture", losses(old, without_parts(swap(new, "ppt/slides/_rels/slide1.xml.rels", link("image", "image", "../media/image1.png"), ""), ["ppt/media/image1.png"]))?, "")
+}
+
+test "a drawing that its sheet no longer names is lost although its relationship and part are left" {
+    let want = "shape|D|2|Arrow\ntext_box|D|3|Note\npicture|D|4|Lamp\nchart|D|5|Tides\nshape|D|6|Rope\nchart_style|xl/charts/style1.xml||\nslicer|xl/slicers/slicer1.xml||Harbour\ntimeline|xl/timelines/timeline1.xml||Season"
+    let old = excel_parts()
+    let new = swap(old, "xl/worksheets/sheet1.xml", "<drawing r:id=\"drawing\"/>", "")
+    std.r#test.assert_eq_str("named", losses(old, new)?, want.replace("D|", "xl/drawings/drawing1.xml|"))
+}
+
+test "a deleted slide is lost once, and the renumbered slides after it are not" {
+    let kite = (p_item("sp", "2", "Kite", ""), "")
+    let lamp = (p_item("pic", "2", "Lamp", blip("image")), link("image", "image", "../media/image1.png"))
+    let rope = (p_item("sp", "2", "Rope", ""), "")
+    let want = "part|ppt/slides/slide2.xml||slide\npicture|ppt/slides/slide2.xml|2|Lamp"
+    std.r#test.assert_eq_str("slide", losses(deck_parts([kite.clone(), lamp, rope.clone()], []), deck_parts([kite, rope], []))?, want)
+}
+
+test "a renamed or replaced image is not lost, and one that another took over from is" {
+    let old = deck_parts([(p_item("pic", "2", "Lamp", blip("image")), link("image", "image", "../media/image1.png"))], [])
+    let rels = "ppt/slides/_rels/slide1.xml.rels"
+    let moved = without_parts(swap(old, rels, "image1", "image2"), ["ppt/media/image1.png"])
+    for (label, bytes, want) in [("renamed", "lamp", ""), ("new bytes, new name", "kite", "part|ppt/media/image1.png||image")] {
+        let new = moved.clone()
+        new.push(part("ppt/media/image2.png", bytes))
+        std.r#test.assert_eq_str(label, losses(old, new)?, want)
+    }
+    std.r#test.assert_eq_str("new bytes, same name", losses(old, swap(old, "ppt/media/image1.png", "lamp", "kite"))?, "")
+    std.r#test.assert_eq_str("image gone", losses(old, without_parts(old, ["ppt/media/image1.png"]))?, "picture|ppt/slides/slide1.xml|2|Lamp")
+}
+
+test "a link to no part breaks nothing, and an id that is not declared does" {
+    let click = "<a:hlinkClick r:id=\"web\"/>"
+    let image = link("image", "image", "../media/image1.png")
+    let rels = "ppt/slides/_rels/slide1.xml.rels"
+    let plain = deck_parts([("${p_item("pic", "2", "Lamp", blip("image"))}${p_item("pic", "3", "Copy", blip("same"))}", "$image${link("same", "image", "../media/image1.png")}")], [])
+    let clicked = swap(plain, P_SLIDE, blip("image"), "${blip("image")}$click")
+    std.r#test.assert_eq_str("not declared", losses(plain, clicked)?, "picture|$P_SLIDE|2|Lamp")
+    for web in [link("web", "hyperlink", "https://example.com\" TargetMode=\"External"), link("web", "hyperlink", "#here")] {
+        let linked = swap(clicked, rels, image, "$image$web")
+        std.r#test.assert_eq_str("$web added", losses(plain, linked)?, "")
+        std.r#test.assert_eq_str("$web kept, image cut", losses(linked, swap(linked, rels, image, ""))?, "picture|$P_SLIDE|2|Lamp")
+    }
+}
+
+test "a picture that loses its image is the one thing lost in a group or a comment" {
+    let image = link("image", "image", "../media/image1.png")
+    check_cuts(deck_parts([(p_item("grpSp", "6", "Boat", p_item("pic", "7", "Lamp", blip("image"))), image.clone())], []), [("ppt/slides/_rels/slide1.xml.rels", image, "picture|$P_SLIDE|7|Lamp")])?
+    let picture = "<pic:pic>${label("pic", "8", "Lamp")}${blip("photo")}</pic:pic>"
+    let photo = link("photo", "image", "media/image1.png")
+    let grouped = swap(swap(word_parts(), W_MAIN, W_NESTED, "$W_NESTED$picture"), W_RELS, link("image", "image", "media/image1.png"), "${link("image", "image", "media/image1.png")}$photo")
+    check_cuts(grouped, [(W_RELS, photo.clone(), "picture|$W_MAIN|8|Lamp")])?
+    let noted = swap(word_parts(), "word/comments.xml", W_COMMENT, "${W_COMMENT.replace("/>", ">")}${inline("9", "Lamp", picture)}</w:comment>")
+    noted.push(links("word/_rels/comments.xml.rels", photo))
+    check_cuts(noted, [("word/_rels/comments.xml.rels", photo, "picture|word/comments.xml|9|Lamp")])?
+}
+
+test "a drawing that is renamed and changed loses nothing" {
+    let old = excel_parts()
+    let changed = swap(swap(old, X_DRAWING, X_SHAPE, "$X_SHAPE<xdr:sp/>"), X_RELS, "drawings/drawing1.xml", "drawings/drawing9.xml")
+    std.r#test.assert_eq_str("drawing", losses(old, [part(p.path.replace("drawings/drawing1.xml", "drawings/drawing9.xml").replace("_rels/drawing1.xml", "_rels/drawing9.xml"), p.text) for p in changed])?, "")
+}
+
+test "a dropped calculation chain and a changed VML part are named as not checked" {
+    let old = excel_parts()
+    let gone = without_parts(swap(old, "xl/_rels/workbook.xml.rels", link("calc", "calcChain", "calcChain.xml"), ""), ["xl/calcChain.xml"])
+    let r = diff_parts(old, swap(gone, "xl/drawings/vmlDrawing1.vml", "<xml/>", "<xml> </xml>"))?
+    assert r.exit == 0 && r.lost.is_empty()
+    assert [n.part.clone() for n in r.not_checked if n.part != ""] == ["xl/calcChain.xml", "xl/drawings/vmlDrawing1.vml"]
+}
+
+test "a link whose type holds no slash is read" {
+    for kind in ["", "é", "notes"] {
+        let old = word_parts()
+        old.push(part("word/odd.xml", "<odd/>"))
+        let odd = "<Relationship Id=\"odd\" Type=\"$kind\" Target=\"odd.xml\"/>"
+        let macros = link("macros", "vbaProject", "vbaProject.bin")
+        check_cuts(swap(old, W_RELS, macros, "$macros$odd"), [(W_RELS, odd, "part|word/odd.xml||$kind")])?
+    }
+}
+
+test "a threaded comment is known by its id when rows are inserted above it" {
+    let path = "xl/threadedComments/threadedComment1.xml"
+    let old = swap(excel_parts(), path, "ref=\"A1\" id=\"{2}\"", "ref=\"A2\" id=\"{2}\"")
+    let moved = swap(swap(old, path, "ref=\"A2\"", "ref=\"A3\""), path, "ref=\"A1\"", "ref=\"A2\"")
+    std.r#test.assert_eq_str("moved", losses(old, moved)?, "")
+    std.r#test.assert_eq_str("moved and cut", losses(old, swap(moved, path, "<threadedComment ref=\"A2\" id=\"{1}\"/>", ""))?, "threaded_comment|$path|{1}|A1")
+    std.r#test.assert_eq_str("replaced, no name", losses(powerpoint_parts(), swap(powerpoint_parts(), P_MODERN, P_REPLY, "<p188:reply id=\"{3}\"/>"))?, "threaded_comment|$P_MODERN|{2}|")
+}
+
+test "an item without a name that gets a new id is not lost, and one with a name is" {
+    let word = word_parts()
+    let renumbered = swap(swap(word, W_MAIN, "\"mast\"", "\"mast2\""), W_MAIN, "\"flag\"", "\"flag2\"")
+    std.r#test.assert_eq_str("VML", losses(word, renumbered)?, "")
+    std.r#test.assert_eq_str("VML cut", losses(word, swap(renumbered, W_MAIN, W_VML_BOX.replace("flag", "flag2"), ""))?, "text_box|$W_MAIN|flag|")
+    let book = swap(excel_parts(), "xl/comments1.xml", "<author>Bo</author>", "<author/>")
+    std.r#test.assert_eq_str("comment", losses(book, swap(book, "xl/comments1.xml", "\"B2\"", "\"B3\""))?, "")
+    std.r#test.assert_eq_str("named", losses(book, swap(book, X_DRAWING, "id=\"2\" name=\"Arrow\"", "id=\"22\" name=\"\""))?, "shape|$X_DRAWING|2|Arrow")
+}
+
+test "a file whose items would copy too many label bytes exits 2" {
+    let long = "A1:A9 ".repeat(175_000)
+    let rules = "<conditionalFormatting sqref=\"$long\">${X_RULE.repeat(40)}</conditionalFormatting>"
+    let later = "<x14:conditionalFormatting>${X_RULE14.repeat(100)}<xm:sqref>$long</xm:sqref></x14:conditionalFormatting>"
+    let comments = sheet_part("xl/comments1.xml", "comments", "<authors><author>$long</author></authors><commentList>${"<comment ref=\"A1\" authorId=\"0\"/>".repeat(40)}</commentList>")
+    let cases: Vec<(str, str, Vec<testdata.Part>)> = [("rules", rules.replace(X_RULE, X_RULE.repeat(3)), []), ("later rules", later, []), ("two parts", rules, [comments])]
+    for (label, sheet, more) in cases {
+        let parts = without_parts(excel_parts(), [X_SHEET, "xl/comments1.xml"])
+        parts.push(sheet_part(X_SHEET, "worksheet", sheet))
+        parts.append_move(more.clone())
+        std.r#test.assert_eq_str(label, losses(parts, parts)?, "exit 2: old cannot be read. The names and ranges of the items in the file take more than 67108864 bytes in total, which is the limit.")
+    }
+}
+
+test "a link kind that a slide names is still implied by the presentation" {
+    let rels = "ppt/_rels/presentation.xml.rels"
+    let macros = link("macros", "vbaProject", "vbaProject.bin")
+    let implied = link("tide", "customXml", "../customXml/item2.xml")
+    let old = deck_parts([("<p:custDataLst><p:custData r:id=\"data\"/></p:custDataLst>", link("data", "customXml", "../../customXml/item1.xml"))], [part("customXml/item1.xml", "<kite/>"), part("customXml/item2.xml", "<tide/>")])
+    check_cuts(swap(old, rels, macros, "$macros$implied"), [(rels, implied, "part|customXml/item2.xml||customXml")])?
+}
+
+test "the range of an ignored error is not that of the item before it" {
+    let last = "<dataValidation sqref=\"D2\"/>"
+    let sheet = swap(excel_parts(), X_SHEET, "</dataValidations>", "</dataValidations><x14:ignoredErrors><x14:ignoredError><xm:sqref>Z1</xm:sqref></x14:ignoredError></x14:ignoredErrors>")
+    check_cuts(sheet, [(X_SHEET, last, "data_validation|$X_SHEET|D2|none")])?
+}
+
+test "a lost slide is listed when a lost shape linked to it" {
+    let jump = p_item("sp", "2", "Jump", "<a:hlinkClick r:id=\"next\"/>")
+    let next = link("next", "slide", "slide2.xml")
+    let old = deck_parts([(jump.clone(), next), (p_item("sp", "2", "Kite", ""), "")], [])
+    std.r#test.assert_eq_str("slide", losses(old, deck_parts([("", "")], []))?, "shape|$P_SLIDE|2|Jump\npart|ppt/slides/slide2.xml||slide\nshape|ppt/slides/slide2.xml|2|Kite")
+}
+
+fn strict_parts(parts: Vec<testdata.Part>) -> Vec<testdata.Part> {
+    let to = "http://purl.oclc.org/ooxml"
+    [part(p.path, p.text.replace("$OPEN/officeDocument/2006", "$to/officeDocument").replace("$OPEN/drawingml/2006", "$to/drawingml").replace("$OPEN/wordprocessingml/2006", "$to/wordprocessingml").replace(SHEET_NS, "$to/spreadsheetml/main").replace(SLIDE_NS, "$to/presentationml/main")) for p in parts]
+}
+
+test "Strict and Transitional files hold the same things" {
+    for parts in [word_parts(), excel_parts(), powerpoint_parts()] {
+        std.r#test.assert_eq_str("to Strict", losses(parts, strict_parts(parts))?, "")
+        std.r#test.assert_eq_str("from Strict", losses(strict_parts(parts), parts)?, "")
+    }
+}
+
+test "files that cannot be compared exit 2 and each reason is named" {
+    let word = zipped(word_parts())?
+    let types = diff("a.docx", word, "b.xlsx", zipped(excel_parts())?)
+    assert types.exit == 2 && types.lost.is_empty()
+    assert [n.reason.clone() for n in types.not_checked] == ["a.docx is a Word document and b.xlsx is an Excel workbook, so they cannot be compared."]
+    let one = diff("a.docx", word, "b.docx", b"PK")
+    assert one.exit == 2 && one.not_checked.len() == 1 && one.not_checked[0].reason.starts_with("b.docx cannot be read. ")
+    let other = zipped(swap(word_parts(), "word/document.xml", "w:document ", "w:styles ").map({ p => part(p.path, p.text.replace("</w:document>", "</w:styles>")) }))?
+    let both = diff("a.docx", b"text", "b.docx", other)
+    assert both.exit == 2 && both.not_checked.len() == 2 && both.not_checked[1].part == "word/document.xml"
+}
+
+const DIFF_NOTE: str = "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to. An item replaced by another with the same id or name counts as still there."
+
+test "the command prints text or JSON, and exits 2 for a missing file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let old = powerpoint_parts()
+        std.sys.Fs.write("a.pptx", zipped(old)?)?
+        std.sys.Fs.write("b.pptx", zipped(swap(old, "ppt/slides/slide1.xml", P_BOX, ""))?)?
+        assert run(["diff", "a.pptx", "b.pptx"]) == 1
+        std.r#test.assert_eq_str("text", std.sys.Stdio.Capture.stdout_text()?, "lost text box \"Note\" (id 3) in ppt/slides/slide1.xml\nnot checked: diff: $DIFF_NOTE\na.pptx -> b.pptx: 1 item lost.\n")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["diff", "--json", "a.pptx", "a.pptx"]) == 0
+        std.r#test.assert_eq_str("json", std.sys.Stdio.Capture.stdout_text()?, "{\n  \"schema\": 1,\n  \"before\": \"a.pptx\",\n  \"after\": \"a.pptx\",\n  \"exit\": 0,\n  \"lost\": [],\n  \"not_checked\": [\n    {\n      \"check\": \"diff\",\n      \"reason\": \"$DIFF_NOTE\"\n    }\n  ]\n}\n")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["diff", "a.pptx", "c.pptx"]) == 2
+        std.r#test.assert_eq_str("missing", std.sys.Stdio.Capture.stdout_text()?, "not checked: diff: c.pptx cannot be read. The file does not exist.\na.pptx -> c.pptx: could not be compared.\n")
+    }
+}
+
+test "diff takes two files and no other option" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let bad: Vec<(Vec<str>, str)> = [
+            (["diff", "a.docx"], "diff needs two files, not 1."), (["diff", "a.docx", "b.docx", "c.docx"], "diff needs two files, not 3."),
+            (["diff", "a.docx", "--fix"], "There is no option --fix."),
+        ]
+        for (args, why) in bad {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(args) == 2
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\nusage: solstice diff BEFORE AFTER [--json]\n")
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

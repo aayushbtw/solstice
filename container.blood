@@ -147,23 +147,37 @@ fn linked(tag: Tag, folder: str) -> Option<str> {
     .Some(std.path.normalize_in(.Posix, if full.starts_with("/") { full[1..].clone() } else { full }))
 }
 
-/// The relationships of `source` to other parts, in file order. The package itself is source "".
-pub fn Package.relationships(p: Package, source: str) -> Vec<Relationship> fails { Fault } {
-    let out: Vec<Relationship> = []
-    let .Some(index) = p.find(rels_of(source)) else { return out }
+/// What a .rels part holds. `outside` has the ids that link to no part, because they are external or stay in the same part.
+struct PartLinks { inside: Vec<Relationship> = [], outside: std.BTreeSet<str> }
+
+/// Reads the .rels part at `index`, which belongs to `source`.
+fn Package.links_at(p: Package, index: u64, source: str) -> PartLinks fails { Fault } {
+    let out = PartLinks { outside: std.BTreeSet.new() }
     let folder = folder_of(source)
     let reader = Reader.new(p.name(index), p.read_xml(index)?)?
     while true {
         match reader.next()? {
             .End => break,
-            .Open => if linked(reader.tag(), folder) is .Some(target) {
+            .Open => {
                 let tag = reader.tag()
-                out.push(Relationship { id: tag.attr(.None, "Id").to_owned(), kind: tag.attr(.None, "Type").to_owned(), target })
+                if !tag.named(.Relationships, "Relationship") { continue }
+                let id = tag.attr(.None, "Id").to_owned()
+                if linked(tag, folder) is .Some(target) {
+                    out.inside.push(Relationship { id, kind: tag.attr(.None, "Type").to_owned(), target })
+                } else {
+                    out.outside.insert(id)
+                }
             },
             .Close | .Text { .. } => {},
         }
     }
     out
+}
+
+/// The relationships of `source` to other parts, in file order. The package itself is source "".
+pub fn Package.relationships(p: Package, source: str) -> Vec<Relationship> fails { Fault } {
+    let .Some(index) = p.find(rels_of(source)) else { return [] }
+    p.links_at(index, source)?.inside
 }
 
 /// The names of all parts that `source` links to with this kind of relationship, in file order.
