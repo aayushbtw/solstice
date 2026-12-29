@@ -1,0 +1,7 @@
+namespace solstice
+
+priv fn write_caption(mut w: WordWriter, text: Vec<solstice.word.Inline>, keep_next: bool) fails { Refused } {
+    open_paragraph_with(mut w, ParagraphSettings { style: .Some("Caption"), keep_next })?
+    write_runs(mut w, text)?
+    close_element(mut w.x)
+}

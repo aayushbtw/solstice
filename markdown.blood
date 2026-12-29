@@ -724,7 +724,7 @@ priv fn on_thing(what: str, on: Option<Place>) -> str { if on is .Some(_) { on_p
 
 priv fn from_part(part: str) -> str { if part == "" { "" } else { "from ${as_name(part)}" } }
 
-priv fn counted(count: u64, one: str, many: str) -> str { if count == 1 { "1 $one" } else { "$count $many" } }
+fn counted(count: u64, one: str, many: str) -> str { if count == 1 { "1 $one" } else { "$count $many" } }
 
 priv fn format_title(f: Format) -> str {
     match f {

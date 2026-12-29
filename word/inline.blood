@@ -40,12 +40,16 @@ pub struct TextRule {
     pub line_breaks: bool = false
     /// Whether a line that starts with a mark such as `- ` is refused as Markdown.
     pub line_marks: bool = false
+    /// Whether `""` is right here.
+    pub allows_empty: bool = false
     /// True for a paragraph block, so that a fix may write several blocks in its place.
     pub splits: bool = false
     /// True for a list item, where the list draws the marks and a typed number is refused too.
     pub item: bool = false
     /// The headings above this place, from the outermost one.
     pub after: Vec<Rank> = []
+    /// Advice for wrong fields of a span in this place. It comes before the advice for every span.
+    pub span_hints: Vec<solstice.Hint> = []
 }
 
 /// A heading written at `signs` that stands at `level`.
@@ -916,7 +920,7 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
     let count = d.count()
     for field in d.children(v) {
         let name = known_name(d, field, hints)
-        for hint in hints { if hint.name == name { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hint.fix) } }
+        if hints.find_index({ h => h.name == name }) is .Some(i) { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hints[i].fix) }
     }
     for style in m.wrong { d.true_at(style.at, style.name) }
     let shown: Option<str> = if d.count() == count && !m.found.contains(true) && passes(m.chunks, rule, Line { blank: false, start: false }, false) { fitting(items_json(m.chunks), MAX_FIXED) } else { .None }
@@ -954,12 +958,13 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
 
 priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Vec<Chunk>> {
     if is_break(d, v) { return .Some([Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }]) }
-    let hints = span_shape().hints
-    if misplaced(d, v, hints) is .Some(m) {
-        report_misplaced(mut d, v, m, rule, hints)
+    let shape = span_shape()
+    shape.hints = all_hints([rule.span_hints.clone(), std.mem.take(mut shape.hints)])
+    if misplaced(d, v, shape.hints) is .Some(m) {
+        report_misplaced(mut d, v, m, rule, shape.hints)
         return .Some(m.chunks.clone())
     }
-    let o = d.object(v, span_shape())?
+    let o = d.object(v, shape)?
     let span = Span { text: "", bold: d.only_true(o, "bold"), italic: d.only_true(o, "italic"), strike: d.only_true(o, "strike"), code: d.only_true(o, "code") }
     let is_raised = d.only_true(o, "superscript")
     if is_raised { span.script = .Superscript }
@@ -1006,6 +1011,7 @@ priv fn read_inline(mut d: solstice.Description, v: solstice.Value, rule: TextRu
 
 priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut levels: Vec<u64>, mut ranks: Vec<Rank>) -> Vec<Inline> {
     let kind = d.kind(v)
+    if rule.allows_empty && d.raw(v) == "\"\"" { return [] }
     if !rule.spans && kind is .Array | .Object {
         d.wrong_type(v, "text in quotes", "Write all its words as one text in quotes, such as ${rule.example}. A ${rule.noun} has no styles of its own.")
         return []

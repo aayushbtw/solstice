@@ -36,6 +36,7 @@ priv fn printed(doc: Document) -> str {
             .Heading(h) => out.push(printed_text(h.text)),
             .Paragraph(p) => out.push(printed_text(p.text)),
             .List(list) => out.push(printed_items(list)),
+            .Table(_) => {},
             .Quote(q) => out.push(printed_text(q.text)),
             .Code(c) => out.push(letters(c.text)),
         }

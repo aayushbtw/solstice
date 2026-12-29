@@ -123,10 +123,6 @@ priv fn write_color(mut x: XmlWriter, look: Look, ink: Ink) fails { Refused } {
 
 priv fn write_code_fonts(mut x: XmlWriter) fails { Refused } { leaf(mut x, "w:rFonts", [("w:ascii", CODE_FONT), ("w:hAnsi", CODE_FONT), ("w:cs", CODE_FONT)])? }
 
-priv fn write_code_fill(mut x: XmlWriter) fails { Refused } {
-    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
-}
-
 /// Word draws a border outside the indents, at `space` points from the text.
 priv fn write_borders(mut x: XmlWriter, look: Look, frame: StyleFrame) fails { Refused } {
     let (sides, size, space, color, slot): (Vec<str>, str, str, solstice.word.Color, str) = match frame {
@@ -137,6 +133,10 @@ priv fn write_borders(mut x: XmlWriter, look: Look, frame: StyleFrame) fails { R
     open_element(mut x, "w:pBdr", [])?
     for side in sides { leaf(mut x, side, [("w:val", "single"), ("w:sz", size.clone()), ("w:space", space.clone()), ("w:color", hex_of(color)), ("w:themeColor", slot.clone())])? }
     close_element(mut x)
+}
+
+priv fn write_light_fill(mut x: XmlWriter) fails { Refused } {
+    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
 }
 
 priv fn open_style(mut x: XmlWriter, kind: str, id: str, name: str) fails { Refused } {
@@ -156,7 +156,7 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
     if row.level.is_some() { leaf(mut x, "w:keepLines", [])? }
     if row.num is .Some(num) { write_num(mut x, .None, num)? }
     write_borders(mut x, look, row.frame)?
-    if row.frame is .Code { write_code_fill(mut x)? }
+    if row.frame is .Code { write_light_fill(mut x)? }
     let spacing: Vec<(str, str)> = [("w:before", "${own.points_before * 20}"), ("w:after", "${own.points_after * 20}")]
     if row.single_line {
         spacing.push(("w:line", "240"))
@@ -200,6 +200,7 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     close_element(mut x)
     default_styles(mut x)?
     for row in style_rows(look) { write_style(mut x, look, row)? }
+    write_table_style(mut x, look)?
     open_style(mut x, "character", "Hyperlink", "Hyperlink")?
     leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
     leaf(mut x, "w:uiPriority", [("w:val", "99")])?
@@ -216,7 +217,7 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     open_element(mut x, "w:rPr", [])?
     write_code_fonts(mut x)?
     leaf(mut x, "w:noProof", [])?
-    write_code_fill(mut x)?
+    write_light_fill(mut x)?
     finish_xml(move x)
 }
 

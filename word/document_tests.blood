@@ -130,7 +130,7 @@ unknown_field content[0].align This heading has no field "align". | Leave the lo
         Row { json: r#"{"type": "heading", "level": 5, "text": "Findings"}"#, want: r#"bad_value content[0].level "level" must be from 1 to 4, not 5. | Write a whole number from 1 to 4, such as "level": 1 here."# },
         Row { json: r#"{"type": "paragraph", "style": "Heading 1", "text": "Findings"}"#, want: r#"unknown_field content[0].style This paragraph has no field "style". | For a heading, write this block as {"type": "heading", "level": 1, "text": "Findings"} with its own text. For other looks, the theme decides."# },
         Row { json: r#"{"type": "heading", "level": 1, "heading": "Findings"}"#, want: r#"unknown_field content[0].heading This heading has no field "heading". | Rename it to "text"."# },
-        Row { json: r#"{"type": "chart", "items": ["Wet"]}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list"."# },
+        Row { json: r#"{"type": "chart", "items": ["Wet"]}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
         Row { json: r#"{"type": "page_break", "text": "Dry."}, {"type": "paragraph", "text": "Dry."}"#, want: r#"unknown_field content[0].text This page_break has no field "text". | Put the text in a paragraph block after the page break."# },
     ], BEFORE, "]}")?
 }
@@ -185,14 +185,14 @@ heading_order content[2].level A heading of level 4 cannot come right after one 
         Row { json: r###"{"type": "paragraph", "text": "## Scope"}, {"type": "heading", "level": 3, "text": "Gate"}"###, want: r###"markdown content[0].text "text" holds Markdown, which would print with its marks: "## Scope". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Scope"}. To print the marks as they are, write [{"text": "## Scope"}].
 heading_order content[1].level The Markdown headings before this one count as headings, so its level must be 2, not 3. | Write "level": 2 instead."### },
         Row { json: r##""# Overview", {"type": "heading", "level": 2, "text": "Gate"}"##, want: r#"wrong_type content[0] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Overview"}."# },
-        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of each heading from content[2] to content[4].
-bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list"."# },
-        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list".
+bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
 heading_order content[4].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"heading_order content[1].level A heading of level 4 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead. Also take 1 off the level of content[3].
-bad_value content[2].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list"."# },
-        Row { json: r####"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, "### Gate""####, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list".
+bad_value content[2].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
+        Row { json: r####"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, "### Gate""####, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
 wrong_type content[2] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 3, "text": "Gate"}."# },
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": "3", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of content[2].
 wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead."# },
@@ -201,7 +201,7 @@ bad_value content[2].level "level" must be a whole number in plain digits, not 2
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": "4", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead. Also take 2 off the level of content[2]."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"missing_field content[1] This paragraph needs the field "text". | Add "text": "The north wall is dry." with your own value.
 heading_order content[2].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
-        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break" or "list".
+        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
 heading_order content[2].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
     ], BEFORE, "]}")?
 }
@@ -413,6 +413,8 @@ test "each wrong name gets a fix that works, also next to the right field" {
         (block_shapes()[3].clone(), BEFORE, ", \"type\": \"code\", \"text\": \"open_gate()\"}]}"),
         (list_shape(), BEFORE, ", \"type\": \"list\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}"),
         (item_shape(), "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [", ", \"text\": \"Close\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}]}"),
+        (table_shape(), BEFORE, ", \"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": \"Walls\", \"columns\": [{}]}]}"),
+        (column_shape(), "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"columns\": [", ", \"align\": \"left\", \"width_percent\": 100}]}]}"),
         (span_shape(), "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true}]}]}"),
     ]
     for group in groups {

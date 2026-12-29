@@ -1,0 +1,99 @@
+namespace solstice
+
+const TABLES_JSON: str = """
+    {"format": "word/1", "title": "Harbour survey", "language": "en-GB", "content": [
+      {"type": "heading", "level": 1, "text": "Walls"},
+      {"type": "paragraph", "text": "All lengths were measured at low tide."},
+      {"type": "table", "caption": ["The walls in ", {"text": "May", "italic": true}], "header": ["Wall", "Length (m)", "Repair cost", "Change"],
+        "rows": [["North", "120", "1.200,50 €", "-5 %"], ["South", "95.50", "(1,200)", ""], ["East", "n/a", "CHF 1,200", "12%"]]},
+      {"type": "table", "header": ["Gate", "Phone"], "rows": [["Red gate", "555 0100"], ["Blue gate", "555 0101"]]},
+      {"type": "table", "header": ["Task", "Day", "Hours"], "columns": [{"width_percent": 60}, {"align": "center", "width_percent": 25}, {"align": "left", "width_percent": 15}],
+        "rows": [[["Run ", {"text": "drain", "code": true}, " and\\ncheck the ", {"text": "pump", "bold": true}], "Monday", "2"], ["", "", ""]]}
+    ]}
+    """
+
+const TABLE_PAGE_BREAKS_JSON: str = """
+    {"format": "word/1", "title": "Tide tables", "language": "en-GB", "theme": "classic", "accent": "#0A5C36", "page": {"orientation": "landscape"}, "content": [
+      {"type": "page_break"},
+      {"type": "table", "caption": "Spring tides", "header": ["Day", "Height"], "rows": [["Monday", "4.2"]]},
+      {"type": "page_break"},
+      {"type": "table", "header": ["Day", "Height"], "rows": [["Tuesday", "4.4"]]},
+      {"type": "page_break"},
+      {"type": "paragraph", "text": "The tables end here."}
+    ]}
+    """
+
+fn table_body(content: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } { body_of(describe("\"show_title\": false, ", content))? }
+
+fn around_tables(body: str) -> str { std.text.join([if part.contains("</w:tbl>") { "<table/>${part.split("</w:tbl>")[1]}" } else { part.clone() } for part in body.split("<w:tbl>")], "") }
+
+fn gap(first: str, after: u64) -> str { "<w:p><w:pPr>$first<w:spacing w:before=\"0\" w:after=\"$after\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr></w:p>" }
+
+test "documents with tables pass the file checks and the check command" {
+    for (json, tables) in [(TABLES_JSON, 3u64), (TABLE_PAGE_BREAKS_JSON, 2)] {
+        let word = build_text(json)?
+        assert_checks("tables", word.package, "")
+        assert check("built.docx", word.package.archive.to_bytes()).exit == 0
+        assert word.counts.tables == tables && word.counts.paragraphs == 1
+        assert word.counts.line().ends_with(", 1 paragraph, 0 lists, $tables tables, 0 quotes, 0 code blocks.")
+    }
+    assert build_text(describe("", r#"{"type": "table", "caption": "a", "header": ["a"], "rows": [["b"]]}"#))?.counts.line().ends_with(" 0 headings, 0 paragraphs, 0 lists, 1 table, 0 quotes, 0 code blocks.")
+}
+
+test "a table fills the text width, repeats its header row and keeps each row on one page" {
+    let got = table_body(r#"{"type": "table", "header": ["A", "B"], "rows": [["x", "1"], ["", "2"]]}"#)?
+    let cell = "<w:tc><w:tcPr><w:tcW w:w=\"4513\" w:type=\"dxa\"/></w:tcPr>"
+    let right = "<w:jc w:val=\"right\"/>"
+    let start = "<w:tbl><w:tblPr><w:tblStyle w:val=\"SolsticeTable\"/><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblLayout w:type=\"autofit\"/><w:tblLook w:val=\"0620\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4513\"/><w:gridCol w:w=\"4513\"/></w:tblGrid>"
+    let header = "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>$cell<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>A</w:t></w:r></w:p></w:tc>$cell<w:p><w:pPr><w:keepNext/>$right</w:pPr><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr>"
+    let row = "<w:tr><w:trPr><w:cantSplit/></w:trPr>$cell"
+    let first = "$row<w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>$cell<w:p><w:pPr>$right</w:pPr><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>"
+    let second = "$row<w:p/></w:tc>$cell<w:p><w:pPr>$right</w:pPr><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>"
+    std.r#test.assert_eq_str("table", got, "$start$header$first$second</w:tbl>${gap("", 160)}")
+}
+
+test "a caption stays with its table, tables stay apart and page breaks leave no empty page" {
+    let plain = r#"{"type": "table", "header": ["A"], "rows": [["x"]]}"#
+    let titled = r#"{"type": "table", "caption": "c", "header": ["A"], "rows": [["x"]]}"#
+    let page = r#"{"type": "page_break"}"#
+    let text = r#"{"type": "paragraph", "text": "a"}"#
+    let a = "<w:p><w:r><w:t>a</w:t></w:r></w:p>"
+    let cases: Vec<(str, str)> = [
+        ("$plain, $plain", "<table/>${gap("", 160)}<table/>${gap("", 160)}"),
+        ("$titled, $text", "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/><w:keepNext/></w:pPr><w:r><w:t>c</w:t></w:r></w:p><table/>${gap("", 160)}$a"),
+        ("$text, $page, $titled", "$a<w:p><w:pPr><w:pStyle w:val=\"Caption\"/><w:keepNext/><w:pageBreakBefore/></w:pPr><w:r><w:t>c</w:t></w:r></w:p><table/>${gap("", 160)}"),
+        ("$plain, $page, $plain", "<table/>${gap("<w:pageBreakBefore/>", 0)}<table/>${gap("", 160)}"),
+        ("$plain, $page, $text", "<table/><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"),
+    ]
+    for (content, want) in cases { std.r#test.assert_eq_str(content, around_tables(table_body(content)?), want) }
+}
+
+test "the table style holds the looks, and the accent colour changes its lines" {
+    let green = solstice.word.Color { r: 0x0A, g: 0x5C, b: 0x36 }
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .Some(green))?
+        let .Some(style) = style_with_id(b, "SolsticeTable", "table") else { fail std.NotFound {} }
+        assert b.value(style, "w:customStyle") == "1"
+        for (name, want) in [("w:before", "0"), ("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")] { std.r#test.assert_eq_str(name, value_under(b, style, ["w:pPr", "w:spacing"], name), want) }
+        let lines: Vec<(Vec<str>, str, str, str)> = [
+            (["w:tblPr", "w:tblBorders", "w:top"], "8", "0A5C36", "accent1"), (["w:tblPr", "w:tblBorders", "w:bottom"], "8", "0A5C36", "accent1"),
+            (["w:tblStylePr", "w:tcPr", "w:tcBorders", "w:bottom"], "8", "0A5C36", "accent1"), (["w:tblPr", "w:tblBorders", "w:insideH"], "4", "D9D9D9", "background1"),
+        ]
+        for (path, size, color, slot) in lines {
+            let label = std.text.join(path, "/")
+            for (name, want) in [("w:sz", size.clone()), ("w:color", color.clone()), ("w:themeColor", slot.clone())] { std.r#test.assert_eq_str("$label $name", value_under(b, style, path, name), want) }
+        }
+        assert b.under(style, ["w:tblPr", "w:tblBorders", "w:insideV"]) is .None
+        assert b.under(style, ["w:tblStylePr", "w:rPr", "w:b"]).is_some() && value_under(b, style, ["w:tblStylePr", "w:tcPr", "w:vAlign"], "w:val") == "bottom"
+        std.r#test.assert_eq_str("fill", value_under(b, style, ["w:tblStylePr", "w:tcPr", "w:shd"], "w:fill"), hex_of(solstice.word.DARKEST_FILL))
+        std.r#test.assert_eq_str("fill slot", value_under(b, style, ["w:tblStylePr", "w:tcPr", "w:shd"], "w:themeFill"), "background2")
+    }
+}
+
+test "Normal sets no paragraph spacing, because that would beat the table style" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let .Some(normal) = style_with_id(b, "Normal", "paragraph") else { fail std.NotFound {} }
+        assert b.under(normal, ["w:pPr", "w:spacing"]) is .None
+    }
+}

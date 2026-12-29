@@ -65,7 +65,7 @@ priv fn write_items(mut w: WordWriter, list: solstice.word.ListBlock, level: u64
         },
     }
     for item in list.items {
-        open_properties(mut w, .Some(style.clone()))?
+        open_properties(mut w, .Some(style.clone()), false)?
         write_num(mut w.x, .Some(level), num)?
         close_element(mut w.x)
         write_runs(mut w, item.text)?
