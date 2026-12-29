@@ -57,12 +57,9 @@ fn find_formulas(part: str, move data: Vec<u8>, set: std.BTreeSet<Cell>, mut fou
 
 /// Names each new formula that a calculation could show to be wrong.
 fn doubt_formulas(opened: solstice.Opened, book: Book, orders: Vec<Order>, mut report: solstice.EditReport) fails { solstice.Fault } {
-    let last: std.BTreeMap<(str, Cell), u64> = std.BTreeMap.new()
-    for i in 0..orders.len() { last.insert((book.sheets[orders[i].sheet].part.clone(), orders[i].cell), i) }
-    let winners = last.entries_cloned()
     let caught: Vec<bool> = [o.doubts.strays for o in orders]
     let reads: Vec<Vec<Read>> = [[] for _ in book.sheets]
-    for (_, i) in winners {
+    for i in 0..orders.len() {
         for (sheet, area) in orders[i].doubts.reads {
             if !caught[i] { reads[sheet].push(Read { order: i, area }) }
         }
@@ -73,16 +70,14 @@ fn doubt_formulas(opened: solstice.Opened, book: Book, orders: Vec<Order>, mut r
         if reads[s].is_empty() || opened.package.find(part) is .None { continue }
         let set: std.BTreeSet<Cell> = std.BTreeSet.new()
         let found = Filled {}
-        for (key, i) in winners {
-            if key.0 != part { continue }
-            set.insert(key.1)
-            if orders[i].value is .Formula { .. } { found.cells.push((key.1.col, key.1.row)) }
+        for o in orders {
+            if book.sheets[o.sheet].part != part { continue }
+            set.insert(o.cell)
+            if o.value is .Formula { .. } { found.cells.push((o.cell.col, o.cell.row)) }
         }
         find_formulas(part, opened.package.read_xml(opened.package.find(part) ?? 0)?, set, mut found, mut reads[s], mut caught)?
     }
-    let latest = [i for (_, i) in winners]
-    latest.sort()
-    for i in latest {
+    for i in 0..orders.len() {
         let sheet = book.sheets[orders[i].sheet].clone()
         let place = "${orders[i].cell.name()} on the sheet \"${sheet.name}\""
         if orders[i].doubts.zero {

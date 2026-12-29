@@ -1,7 +1,7 @@
 namespace solstice.excel
 
-/// One request that names a cell and holds a value. `number` counts from 1.
-struct Order { number: u64, sheet: u64, cell: Cell, value: Value, doubts: Doubts }
+/// The last request for a cell. `number` counts from 1, and `earlier` holds the numbers of the requests that it overrides.
+struct Order { number: u64, sheet: u64, cell: Cell, value: Value, doubts: Doubts, earlier: Vec<u64> }
 
 /// What the edits did to the workbook so far. `formulas` is about the formulas that the edits did not write.
 struct Work { changes: Vec<solstice.Change> = [], gone: Vec<(u64, Cell)> = [], added: Vec<(u64, Cell)> = [], formulas: bool = false, styles: Option<Styles> = .None }
@@ -15,17 +15,36 @@ fn refuse_part(mut report: solstice.EditReport, part: str, why: str) {
 }
 
 fn read_orders(opened: solstice.Opened, book: Book, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<Order> fails { solstice.Fault } {
-    let out: Vec<Order> = []
-    let world = if requests.any({ q => q.value.starts_with("=") }) { World.read(opened, book)? } else { World { book: book.clone() } }
+    let targets = [try book.resolve(q.target) for q in requests]
+    let same: std.BTreeMap<(str, Cell), Vec<u64>> = std.BTreeMap.new()
     for i in 0..requests.len() {
-        let target = try book.resolve(requests[i].target)
+        let .Ok(place) = targets[i] else { continue }
+        let key = (book.sheets[place.0].part.clone(), place.1)
+        let numbers = same.get_cloned(key) ?? []
+        numbers.push(i + 1)
+        same.insert(key, numbers)
+    }
+    let any_formula = same.entries_cloned().any({ e => requests[e.1[e.1.len() - 1] - 1].value.starts_with("=") })
+    let world = if any_formula { World.read(opened, book)? } else { World { book: book.clone() } }
+    let out: Vec<Order> = []
+    for i in 0..requests.len() {
+        let target = targets[i].clone()
+        let earlier: Vec<u64> = []
+        if target is .Ok(place) {
+            let part = book.sheets[place.0].part.clone()
+            earlier = same.get_cloned((part.clone(), place.1)) ?? []
+            if (earlier.pop() ?? 0) != i + 1 {
+                report.edits[i].parts.push(solstice.PartCount { part, count: 1 })
+                continue
+            }
+        }
         if target is .Err(r) { refuse(mut report, i + 1, r) }
         let value = if !requests[i].value.starts_with("=") { try { (parse_value(requests[i].value, book.date1904)?, Doubts {}) } } else {
             let .Ok(place) = target else { continue }
             try parse_formula(world, requests[i].value, place.0, place.1)
         }
         if value is .Err(r) { refuse(mut report, i + 1, r) }
-        if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v.0, doubts: v.1 }) }
+        if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v.0, doubts: v.1, earlier }) }
     }
     out
 }
@@ -180,8 +199,8 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
         return []
     }
     for o in orders {
-        let later = [x.number for x in orders if x.number > o.number && x.cell == o.cell && book.sheets[x.sheet].part == book.sheets[o.sheet].part]
-        report.edits[o.number - 1].wrote = if later.is_empty() { o.value.report() } else { "nothing, because edit ${later[later.len() - 1]} sets the same cell" }
+        report.edits[o.number - 1].wrote = o.value.report()
+        for n in o.earlier { report.edits[n - 1].wrote = "nothing, because edit ${o.number} sets the same cell" }
     }
     work.changes
 }
