@@ -1,0 +1,109 @@
+namespace solstice.excel
+
+/// `part` is "" when the sheet is not a worksheet, and `why` then says so.
+struct Sheet { name: str, id: Option<u64>, part: str = "", why: str = "" }
+
+struct Book { sheets: Vec<Sheet> = [], date1904: bool = false }
+
+fn is_true(value: str) -> bool { value == "1" || value == "true" }
+
+fn number_of(tag: solstice.Tag, name: str) -> Option<u64> { (try std.num.parse_u64(tag.attr(.None, name))).ok() }
+
+fn find_sheet(opened: solstice.Opened, links: Vec<solstice.Relationship>, tag: solstice.Tag) -> Sheet {
+    let sheet = Sheet { name: tag.attr(.None, "name").to_owned(), id: number_of(tag, "sheetId") }
+    let id = tag.attr(.DocumentRelationships, "id")
+    let link = links.find_index({ l => l.id == id })
+    let part: Option<u64> = if link is .Some(i) { opened.package.find(links[i].target) } else { .None }
+    let .Some(index) = part else {
+        sheet.why = "The file has no part for the sheet \"${sheet.name}\"."
+        return sheet
+    }
+    if opened.roots.any({ r => r.index == index && r.space == .Excel && r.local == "worksheet" }) && links.any({ l => l.id == id && l.kind.ends_with("/relationships/worksheet") }) {
+        sheet.part = opened.package.name(index)
+    } else {
+        sheet.why = "\"${sheet.name}\" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet."
+    }
+    sheet
+}
+
+fn Book.read(opened: solstice.Opened) -> Book fails { solstice.Fault } {
+    let book = Book {}
+    let links = opened.package.relationships(opened.main)?
+    let r = solstice.Reader.new(opened.main, opened.package.read_xml(opened.roots[0].index)?)?
+    while true {
+        match r.next()? {
+            .End => break,
+            .Open => {
+                if r.tag().named(.Excel, "workbookPr") && r.depth() == 2 { book.date1904 = is_true(r.tag().attr(.None, "date1904")) }
+                if r.tag().named(.Excel, "sheet") && r.inside(1, .Excel, "sheets") { book.sheets.push(find_sheet(opened, links, r.tag())) }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    book
+}
+
+fn bad_reference(message: str) -> Refusal {
+    Refusal { kind: "bad_reference", message: message.clone(), fix: "Give one cell, such as B2, Sheet1!B2 or 'My sheet'!B2." }
+}
+
+/// The sheet name before the `!`, without its quotes.
+fn unquoted(name: str) -> Option<str> {
+    if !name.starts_with("'") { return .Some(name.clone()) }
+    if name.len() < 2 || !name.ends_with("'") { return .None }
+    let inner = name[1..name.len() - 1].clone()
+    let plain = inner.replace("''", "")
+    if plain.contains("'") { .None } else { .Some(inner.replace("''", "'")) }
+}
+
+fn Book.names(b: Book) -> str { std.text.join([std.text.fmt_quoted(s.name) for s in b.sheets], ", ") }
+
+fn Book.sheet(b: Book, name: str) -> u64 fails { Refusal } {
+    let same = b.sheets.find_index({ s => s.name == name })
+    let found = if same is .Some(_) { same } else { b.sheets.find_index({ s => std.text.eq_fold(s.name, name) }) }
+    let .Some(i) = found else { fail Refusal { kind: "unknown_sheet", message: "The workbook has no sheet \"$name\".", fix: "Use one of its sheets: ${b.names()}." } }
+    if b.sheets[i].part == "" { fail Refusal { kind: "not_a_worksheet", message: b.sheets[i].why.clone(), fix: "Give a cell of a worksheet." } }
+    i
+}
+
+/// The sheet and the cell that the KEY of `--set` names.
+fn Book.resolve(b: Book, text: str) -> (u64, Cell) fails { Refusal } {
+    let mark: Option<u64> = (try std.text.rfind(text, "!")).ok()
+    let rest = if mark is .Some(at) { text[at + 1..].clone() } else { text.clone() }
+    let .Some(cell) = parse_cell(rest) else {
+        fail bad_reference(if parse_area(rest) is .Some(_) { "\"$text\" is a range, not one cell." } else { "\"$text\" is not a cell reference." })
+    }
+    if !cell.fits() { fail bad_reference("\"$text\" is beyond XFD1048576, the last cell of a sheet.") }
+    if mark is .Some(at) {
+        let .Some(name) = unquoted(text[0..at].clone()) else { fail bad_reference("The quotes around the sheet name in \"$text\" do not match.") }
+        return (b.sheet(name)?, cell)
+    }
+    if b.sheets.len() != 1 {
+        fail Refusal { kind: "sheet_needed", message: "\"$text\" does not say which sheet it is on, and the workbook has ${b.sheets.len()} sheets.", fix: "Put the sheet first, such as 'My sheet'!${cell.name()}. The sheets are ${b.names()}." }
+    }
+    (b.sheet(b.sheets[0].name)?, cell)
+}
+
+/// The workbook part with the order to recalculate every formula when a program opens it.
+fn recalculate(opened: solstice.Opened) -> Option<Vec<u8>> fails { solstice.Fault, solstice.Refused } {
+    let r = solstice.Reader.new(opened.main, opened.package.read_xml(opened.roots[0].index)?)?
+    let patch = solstice.Patch.new()
+    let after: u64 = 0
+    let prefix = ""
+    let set = false
+    while !(r.next()? is .End) {
+        if r.depth() == 1 { prefix = r.tag().prefix.clone() }
+        let .Some(el) = r.element() else { continue }
+        if r.depth() != 2 || !(el.tag.space is .Excel) { continue }
+        match el.tag.local {
+            "sheets" | "functionGroups" | "externalReferences" | "definedNames" => after = el.close.end,
+            "calcPr" => {
+                patch.set_attr(el, "fullCalcOnLoad", "1")?
+                set = true
+            },
+            _ => {},
+        }
+    }
+    if !set { patch.insert(after, "<${solstice.qualified(prefix, "calcPr")} fullCalcOnLoad=\"1\"/>") }
+    patch.apply(r)?
+}

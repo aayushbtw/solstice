@@ -2,9 +2,9 @@
 
 Solstice is a command-line tool for Office (Word, Excel, PowerPoint) and PDF files. It is built to leave untouched parts of a file byte-identical.
 
-Today, Solstice checks `.docx` files for tracked changes, comments, hidden text, and author names. It reports where each problem is and how to fix it. The `edit` command exists, but it cannot edit any format yet. It refuses every edit and writes nothing. Lossless editing of Word, Excel, and PowerPoint files is next.
+Today, Solstice checks `.docx` files for tracked changes, comments, hidden text, and author names. It reports where each problem is and how to fix it. The `edit` command sets cell values in `.xlsx` and `.xlsm` files. It refuses formulas and every edit of a Word or PowerPoint file. Those come next.
 
-> **Experimental.** Only the `opens` and `leftovers` checks for `.docx` files work today, and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
+> **Experimental.** Only the `opens` and `leftovers` checks for `.docx` files and the cell values of Excel files work today, and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
 
 ```sh
 ./solstice check testdata/word/leftovers/comment_no_relationship.docx
@@ -29,11 +29,11 @@ Solstice runs two checks on `.docx` files:
 The [Edit Office files](https://github.com/aayushbtw/solstice/milestone/2) milestone covers lossless editing for Word, Excel, and PowerPoint files (see the [roadmap and decisions](https://github.com/aayushbtw/solstice/issues/15) issue for later milestones):
 
 - Lossless package writing and XML byte-span patching ([#8](https://github.com/aayushbtw/solstice/issues/8), [#9](https://github.com/aayushbtw/solstice/issues/9)).
-- Word and PowerPoint text replacement and Excel cell and formula updates for the `edit` command ([#10](https://github.com/aayushbtw/solstice/issues/10), [#11](https://github.com/aayushbtw/solstice/issues/11), [#12](https://github.com/aayushbtw/solstice/issues/12), [#13](https://github.com/aayushbtw/solstice/issues/13)).
+- Word and PowerPoint text replacement and Excel formulas for the `edit` command ([#10](https://github.com/aayushbtw/solstice/issues/10), [#11](https://github.com/aayushbtw/solstice/issues/11), [#12](https://github.com/aayushbtw/solstice/issues/12), [#13](https://github.com/aayushbtw/solstice/issues/13)).
 - `diff` command to report structural content dropped between two Office files ([#14](https://github.com/aayushbtw/solstice/issues/14)).
 - Verification against real Microsoft Word, Excel, and PowerPoint ([#6](https://github.com/aayushbtw/solstice/issues/6)).
 
-Files that Solstice saves will keep unchanged parts byte for byte, but every zip entry will get the fixed date 1980-01-01, because Blood's `zip` package writes that date.
+Files that Solstice saves keep unchanged parts byte for byte, but every zip entry gets the fixed date 1980-01-01, because Blood's `zip` package writes that date.
 
 ## Build and test
 
@@ -70,7 +70,7 @@ Usage: `./solstice edit IN -o OUT (--replace OLD NEW | --set KEY VALUE)... [--sl
 OUT cannot be the same file as IN. Solstice replaces an existing OUT only when every edit worked. It refuses a file with a digital signature, because an edit makes the signature invalid.
 
 - `0`: every edit was made and OUT was written.
-- `1`: an edit was refused, found nothing, or would have broken the file. OUT was not written. Every edit of a supported file ends here today.
+- `1`: an edit was refused, found nothing, or would have broken the file. OUT was not written.
 - `2`: IN could not be read, OUT could not be written, or the arguments were wrong.
 
 With `--json`, the output has these fields:
@@ -78,9 +78,41 @@ With `--json`, the output has these fields:
 - `schema`, `file`, `out`, `exit`: format version (`1`), input path, output path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint`. It is absent when Solstice cannot tell.
 - `written`: whether OUT was written.
-- `edits`: one item for each edit, in the order given, with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. `count` is the number of matches, and `parts` lists the `count` for each `part`.
-- `problems`: the same fields as for `check`, with an optional `edit`, the number of the edit counting from 1. A file that cannot be read has the `opens` kinds, `unreadable`, or `unknown_format`. The other kinds are `wrong_option`, `not_supported`, `signed`, `not_found`, `broken_edit`, and `not_writable`.
-- `not_checked`: content that Solstice did not search.
+- `edits`: one item for each edit, in the order given, with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. `count` is the number of matches or cells, and `parts` lists the `count` for each `part`. For Excel, `wrote` says how Solstice read the value, such as `number 5` or `date 2026-01-05, stored as 46027`. It is absent when an edit was refused.
+- `problems`: the same fields as for `check`, with an optional `edit`, the number of the edit counting from 1. A file that cannot be read has the `opens` kinds, `unreadable`, or `unknown_format`. The other kinds are `wrong_option`, `not_supported`, `signed`, `not_found`, `broken_edit`, and `not_writable`, and the Excel kinds below.
+- `not_checked`: content that Solstice did not search, or stored results that may be out of date (`recalculation`).
+
+#### Excel cells
+
+```sh
+./solstice edit plan.xlsx -o new.xlsx --set "'My sheet'!B2" 12.5 --set "'My sheet'!B3" 2026-01-05
+```
+
+KEY is one cell, such as `Sheet1!B2` or `'It''s'!B2`. The sheet name can be left out when the workbook has only one sheet.
+
+VALUE decides what the cell holds:
+
+- An empty value clears the cell and keeps its format.
+- `TRUE` or `FALSE` is a boolean.
+- A plain number, such as `-12.5` or `1e6`, is a number. It can have up to 15 significant digits.
+- `YYYY-MM-DD` is a date. A cell with the General format gets a date format. Solstice refuses a cell with any other format that does not show a date, such as a time or a percentage.
+- `'` followed by text is stored as that text, without the `'`. Use it for text such as `'007`.
+- Any other value is text. Solstice refuses a value that looks like a number, date, time, or error in another form, such as `007`, `1,000`, `5%`, `10:30`, `5-Jan-2026`, `nan`, and `#N/A`.
+- A value that starts with `=` is refused, because Solstice cannot write formulas yet.
+
+When two edits name the same cell, the last one counts.
+
+| Kind | Why Solstice refuses |
+| --- | --- |
+| `bad_reference`, `sheet_needed`, `unknown_sheet`, `not_a_worksheet` | KEY does not name one cell of one worksheet. |
+| `bad_value` | VALUE is not clear, or Excel cannot store it. |
+| `number_format` | A date would not show as a date in that cell. |
+| `shared_formula`, `array_formula`, `data_table` | Other cells depend on the formula in the cell. |
+| `merged_cell` | The cell is hidden by a merged cell. |
+| `table_header`, `table_totals`, `pivot_table` | The cell belongs to a table header, a totals row, or a pivot table. |
+| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part has an encoding other than UTF-8 or UTF-16. |
+
+Solstice does not calculate formulas. When a workbook has formulas, it tells the next program that opens the file to recalculate all of them. Until then, stored formula results may be out of date. `not_checked` says so, and it also names charts and pivot tables, whose stored values may be out of date.
 
 ## License
 

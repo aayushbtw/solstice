@@ -1,0 +1,90 @@
+namespace solstice.excel
+
+/// What makes the cells of an area unsafe to change.
+@derive(Copy, Eq)
+enum Guard { Array, DataTable, Merged, Totals, Pivot }
+
+@derive(Copy)
+struct Block { kind: Guard, area: Area }
+
+struct Table { area: Area, header: u64, columns: Vec<str> = [] }
+
+struct Guards { blocks: Vec<Block> = [], tables: Vec<Table> = [] }
+
+/// Page fields end one empty row above the table. Each takes two columns, with an empty column between them.
+fn pages_of(area: Area, tag: solstice.Tag) -> Option<Area> {
+    let rows = number_of(tag, "rowPageCount") ?? 0
+    let cols = number_of(tag, "colPageCount") ?? 0
+    if rows == 0 || cols == 0 || cols > MAX_COLUMN || rows + 1 >= area.top { return .None }
+    .Some(Area { top: area.top - rows - 1, left: area.left, bottom: area.top - 2, right: area.left + 3 * cols - 2 })
+}
+
+fn Guards.add(mut g: Guards, r: solstice.Reader) {
+    let tag = r.tag()
+    if tag.named(.Excel, "tableColumn") && r.inside(1, .Excel, "tableColumns") && !g.tables.is_empty() {
+        g.tables[g.tables.len() - 1].columns.push(decode_escapes(tag.attr(.None, "name").to_owned()))
+        return
+    }
+    let is_table = tag.named(.Excel, "table") && r.depth() == 1
+    if !is_table && !tag.named(.Excel, "location") { return }
+    let .Some(area) = parse_area(tag.attr(.None, "ref")) else { return }
+    if is_table {
+        let totals = std.num.min(number_of(tag, "totalsRowCount") ?? 0, area.bottom - area.top + 1)
+        if totals > 0 { g.blocks.push(Block { kind: .Totals, area: Area { top: area.bottom + 1 - totals, ..area } }) }
+        g.tables.push(Table { area, header: number_of(tag, "headerRowCount") ?? 1 })
+    } else {
+        g.blocks.push(Block { kind: .Pivot, area })
+        if pages_of(area, tag) is .Some(pages) { g.blocks.push(Block { kind: .Pivot, area: pages }) }
+    }
+}
+
+/// The tables and pivot tables of the worksheet.
+fn Guards.read(p: solstice.Package, sheet: str) -> Guards fails { solstice.Fault } {
+    let out = Guards {}
+    for link in p.relationships(sheet)? {
+        if !link.kind.ends_with("/relationships/table") && !link.kind.ends_with("/relationships/pivotTable") { continue }
+        let .Some(index) = p.find(link.target) else { continue }
+        let r = solstice.Reader.new(link.target, p.read_xml(index)?)?
+        while true {
+            match r.next()? {
+                .End => break,
+                .Open => out.add(r),
+                .Close | .Text { .. } => {},
+            }
+        }
+    }
+    out
+}
+
+fn Block.refusal(b: Block, place: str) -> Refusal {
+    let area = b.area.name()
+    let (kind, what, fix) = match b.kind {
+        .Array => ("array_formula", "is part of the array formula in $area", "Change or remove the array formula in Excel."),
+        .DataTable => ("data_table", "is part of the data table in $area, which Excel calculates", "Change the inputs of the data table, or remove it in Excel."),
+        .Merged => ("merged_cell", "is inside the merged cell $area, so its value would not show", "Set ${Cell { row: b.area.top, col: b.area.left }.name()}, or unmerge the cells in Excel."),
+        .Totals => ("table_totals", "is in the totals row of a table", "Change the totals row in Excel."),
+        .Pivot => ("pivot_table", "is part of the pivot table in $area, which Excel fills", "Change the source data of the pivot table, then refresh it in Excel."),
+    }
+    Refusal { kind, message: "$place $what.", fix }
+}
+
+fn Block.check(b: Block, cell: Cell, place: str) fails { Refusal } {
+    if !b.area.holds(cell) || b.kind is .Merged && cell.row == b.area.top && cell.col == b.area.left { return }
+    fail b.refusal(place)
+}
+
+/// Fails when the value must not go into the cell of `site`. `place` names the cell.
+fn Guards.check(g: Guards, scan: Scan, site: Site, value: Value, place: str) fails { Refusal } {
+    let cell = site.cell
+    if site.shares is .Some(si) && (scan.shared.get_cloned(si) ?? 0) > 1 {
+        fail Refusal { kind: "shared_formula", message: "$place holds a formula that other cells share.", fix: "Change this cell in Excel, which gives the other cells their own copy." }
+    }
+    for b in scan.blocks { b.check(cell, place)? }
+    for b in g.blocks { b.check(cell, place)? }
+    for t in g.tables {
+        if !t.area.holds(cell) || cell.row >= t.area.top + t.header { continue }
+        let name = t.columns.get_cloned(cell.col - t.area.left) ?? ""
+        if value is .Text { text } && text == name && name != "" { continue }
+        fail Refusal { kind: "table_header", message: "$place is the header of the table column \"$name\", and the two must stay the same.", fix: "Rename the column in Excel." }
+    }
+}

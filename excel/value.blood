@@ -1,0 +1,218 @@
+namespace solstice.excel
+
+const MAX_DIGITS: u64 = 15
+const MAX_NUMBER: f64 = 9.99999999999999e307
+const MIN_NUMBER: f64 = 2.2250738585072014e-308
+const MAX_TEXT: u64 = 32_767
+const ERRORS: [str; 17] = [
+    "#N/A", "#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#NUM!", "#NULL!", "#GETTING_DATA", "#SPILL!", "#CALC!", "#FIELD!",
+    "#BLOCKED!", "#UNKNOWN!", "#CONNECT!", "#BUSY!", "#EXTERNAL!", "#PYTHON!",
+]
+const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+const AS_TEXT: str = "Put ' in front to write it as text"
+
+/// `Number` holds the text that the file gets.
+enum Value { Empty, Number { text: str }, Bool { on: bool }, Text { text: str }, Date { text: str, serial: u64 } }
+
+fn bad_value(message: str, fix: str) -> Refusal { Refusal { kind: "bad_value", message: message.clone(), fix: fix.clone() } }
+
+/// Whether `text` starts with the shape of `2026-01-05`.
+fn starts_as_date(text: str) -> bool {
+    text.len() >= 10 && digits_end(text, 0) == 4 && text.byte(4) == '-' && digits_end(text, 5) == 7 && text.byte(7) == '-' && std.num.min(digits_end(text, 8), 10) == 10
+}
+
+/// The number of significant digits of a plain number, or None for any other text. Zeros that end a fraction do not count.
+fn significant_digits(text: str) -> Option<u64> {
+    let start: u64 = if text.starts_with("-") { 1 } else { 0 }
+    let end = digits_end(text, start)
+    if end == start || text.byte(start) == '0' && end > start + 1 { return .None }
+    let digits = text[start..end]
+    if end < text.len() && text.byte(end) == '.' {
+        let from = end + 1
+        end = digits_end(text, from)
+        if end == from { return .None }
+        let last = end
+        while last > from && text.byte(last - 1) == '0' { last -= 1 }
+        digits.push(text[from..last])
+    }
+    if end < text.len() && std.text.ascii_lower(text.byte(end)) == 'e' {
+        let from = end + 1
+        if from < text.len() && (text.byte(from) == '+' || text.byte(from) == '-') { from += 1 }
+        end = digits_end(text, from)
+        if end == from { return .None }
+    }
+    if end != text.len() { return .None }
+    let zeros: u64 = 0
+    while zeros < digits.len() && digits.byte(zeros) == '0' { zeros += 1 }
+    .Some(digits.len() - zeros)
+}
+
+fn parse_number(text: str, digits: u64) -> Value fails { Refusal } {
+    if digits == 0 { return .Number(if text.starts_with("-") || std.text.ascii_lower_str(text).contains("e") { "0" } else { text.clone() }) }
+    if digits > MAX_DIGITS { fail bad_value("\"$text\" has $digits significant digits, and Excel keeps only $MAX_DIGITS.", "$AS_TEXT, or round it.") }
+    let number = std.num.parse_f64(text) ?? 0.0
+    let size = if number < 0.0 { -number } else { number }
+    if !(size >= MIN_NUMBER && size <= MAX_NUMBER) { fail bad_value("\"$text\" is outside the range of numbers that Excel can store.", "$AS_TEXT, or give a number within the range.") }
+    .Number(text.clone())
+}
+
+fn day_number(date: str) -> i64 fails { std.Malformed } { std.time.days_from_civil(std.time.parse_date(date)?) }
+
+fn parse_date(text: str, date1904: bool) -> Value fails { Refusal } {
+    let days = day_number(text) catch { std.Malformed { .. } => fail bad_value("\"$text\" is not a date in the calendar.", "Correct the date. $AS_TEXT.") }
+    let (first, zero, name) = if date1904 { ("1904-01-01", "1904-01-01", "1904") } else { ("1900-03-01", "1899-12-30", "1900") }
+    if days < (day_number(first) ?? 0) { fail bad_value("\"$text\" is before $first, the first date that Solstice writes in a workbook with the $name date system.", "$AS_TEXT.") }
+    .Date { text: text.clone(), serial: (days - (day_number(zero) ?? 0)).to_u64() }
+}
+
+fn is_currency(c: u32) -> bool {
+    match c {
+        0x24 | 0xA2 | 0xA3 | 0xA4 | 0xA5 | 0x58F | 0x60B | 0x9F2 | 0x9F3 | 0x9FB | 0xAF1 | 0xBF9 | 0xE3F | 0x17DB | 0xA838 | 0xFDFC | 0xFE69 | 0xFF04 | 0xFFE0 | 0xFFE1 | 0xFFE5 | 0xFFE6 => true,
+        _ => c >= 0x20A0 && c <= 0x20CF,
+    }
+}
+
+fn is_space(c: u32) -> bool { c == ' ' || c >= 0x9 && c <= 0xD || c == 0xA0 || c >= 0x2000 && c <= 0x200A || c == 0x202F || c == 0x205F || c == 0x3000 }
+
+/// `text` with a space for each English month name, AM and PM that stands alone.
+fn without_date_words(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let end = i
+        while end < text.len() && std.text.is_ascii_alpha(text.byte(end)) { end += 1 }
+        if end == i {
+            out.push_byte(text.byte(i))
+            i += 1
+            continue
+        }
+        let run = text[i..end].clone()
+        let word = std.text.ascii_lower_str(run)
+        let known = word == "am" || word == "pm" || word == "sept" || MONTHS.any({ m => word == m || word.len() == 3 && m.starts_with(word) })
+        out.push_str(if known { " " } else { run })
+        i = end
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Whether a person could read `text` as a number, a time or a date. A code such as `E5` is not one.
+fn looks_numeric(text: str) -> bool {
+    if text.starts_with("e") || text.starts_with("E") { return false }
+    let digit = false
+    for c in without_date_words(text).chars() {
+        if c >= '0' && c <= '9' { digit = true } else if !(is_space(c) || is_currency(c) || c < 0x80 && ".,+-/%:()eE".contains(std.text.from_utf8_lossy([c.to_u8()]))) { return false }
+    }
+    digit
+}
+
+fn parse_text(text: str) -> Value fails { Refusal } {
+    let units = std.utf16.utf8_to_utf16(text).len()
+    if units > MAX_TEXT { fail bad_value("The text has $units characters, and an Excel cell holds at most $MAX_TEXT.", "Shorten the text, or split it over several cells.") }
+    try { solstice.refuse_banned(text)? } catch { solstice.Refused { why } => fail bad_value(why, "Remove that character.") }
+    .Text(text.clone())
+}
+
+fn parse_value(text: str, date1904: bool) -> Value fails { Refusal } {
+    if text == "" { return .Empty }
+    if text.starts_with("'") { return parse_text(text[1..].clone())? }
+    if text.starts_with("=") {
+        fail Refusal { kind: "not_supported", message: "Solstice cannot write formulas yet.", fix: "Enter the formula in Excel, or put ' in front to write it as text." }
+    }
+    let upper = std.text.ascii_upper_str(text)
+    if upper == "TRUE" || upper == "FALSE" { return .Bool(upper == "TRUE") }
+    if significant_digits(text) is .Some(digits) { return parse_number(text, digits)? }
+    if starts_as_date(text) {
+        if text.len() == 10 { return parse_date(text, date1904)? }
+        if text.len() > 11 && (upper.byte(10) == 'T' || text.byte(10) == ' ') && std.text.is_ascii_digit(text.byte(11)) {
+            fail bad_value("\"$text\" is a date with a time, which Solstice does not write.", "Give only the date, such as ${text[0..10]}. $AS_TEXT.")
+        }
+    }
+    if text.trim() != text {
+        let bare = upper.trim()
+        if bare == "TRUE" || bare == "FALSE" || ERRORS.any({ e => e == bare }) { fail bad_value("\"$text\" has spaces around a value that Excel reads.", "Leave out the spaces. $AS_TEXT.") }
+    }
+    let unsigned = if upper.starts_with("+") || upper.starts_with("-") { upper[1..].clone() } else { upper.clone() }
+    if unsigned == "NAN" || unsigned == "INF" || unsigned == "INFINITY" { fail bad_value("\"$text\" is not a number that Excel can store.", "$AS_TEXT, or leave the value empty.") }
+    for error in ERRORS {
+        if upper == error { fail bad_value("\"$text\" is an Excel error, which Solstice does not write.", "$AS_TEXT, or leave the value empty.") }
+    }
+    if looks_numeric(text) {
+        let start: u64 = if text.starts_with("-") { 1 } else { 0 }
+        if digits_end(text, start) > start + 1 && text.byte(start) == '0' { fail bad_value("\"$text\" starts with a zero, which Excel does not keep in a number.", "$AS_TEXT, or leave out the zeros at the start.") }
+        fail bad_value("\"$text\" looks like a number, a date or a time, but not in a form that Solstice writes.", "Write a plain number such as 1234.5 or a date such as 2026-01-05. $AS_TEXT.")
+    }
+    parse_text(text)?
+}
+
+/// What the report says about the value.
+fn Value.report(v: Value) -> str {
+    match v {
+        .Empty => "empty",
+        .Number { text } => "number $text",
+        .Bool { on } => if on { "boolean TRUE" } else { "boolean FALSE" },
+        .Text { .. } => "text",
+        .Date { text, serial } => "date $text, stored as $serial",
+    }
+}
+
+/// The `t` attribute of the cell, or "" when it has none.
+fn Value.kind(v: Value) -> str {
+    match v {
+        .Bool { .. } => "b",
+        .Text { .. } => "inlineStr",
+        .Empty | .Number { .. } | .Date { .. } => "",
+    }
+}
+
+/// Reads `_xHHHH_` at `i`, which Excel decodes to one UTF-16 unit.
+fn escape_at(text: str, i: u64) -> Option<u16> {
+    if i + 7 > text.len() || text.byte(i) != '_' || text.byte(i + 1) != 'x' || text.byte(i + 6) != '_' { return .None }
+    let unit: u16 = 0
+    for at in i + 2..i + 6 {
+        let value = std.enc.HEX_VALUES[text.byte(at).to_u64()]
+        if value > 15 { return .None }
+        unit = unit << 4 | value.to_u16()
+    }
+    .Some(unit)
+}
+
+fn escape_escapes(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        if escape_at(text, i) is .Some(_) { out.push_str("_x005F") }
+        out.push_byte(text.byte(i))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+fn decode_escapes(text: str) -> str {
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < text.len() {
+        if escape_at(text, i) is .Some(unit) {
+            std.utf16.utf8_to_utf16_into(text[plain..i], mut units)
+            units.push(unit)
+            i += 7
+            plain = i
+        } else { i += 1 }
+    }
+    std.utf16.utf8_to_utf16_into(text[plain..], mut units)
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+/// What goes inside the cell, in tags with this prefix.
+fn Value.xml(v: Value, prefix: str) -> str fails { solstice.Refused } {
+    let p = if prefix == "" { "" } else { "$prefix:" }
+    let plain = match v {
+        .Empty => return "",
+        .Text { text } => {
+            let space = if text.trim() == text { "" } else { " xml:space=\"preserve\"" }
+            return "<${p}is><${p}t$space>${solstice.text_xml(escape_escapes(text))?}</${p}t></${p}is>"
+        },
+        .Number { text } => text.clone(),
+        .Bool { on } => if on { "1" } else { "0" },
+        .Date { serial, .. } => "$serial",
+    }
+    "<${p}v>$plain</${p}v>"
+}
