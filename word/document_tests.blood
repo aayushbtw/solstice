@@ -82,7 +82,17 @@ test "language must be a well-formed tag of a language that runs from left to ri
         Row { json: r#""ar""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "ar" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "ar-Latn"."# },
         Row { json: r#""ar-Latn""#, want: "" },
         Row { json: r#""pa-Arab""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "pa-Arab" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "pa-Latn"."# },
-        Row { json: r#""ar_EG""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "ar_EG" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "ar-Latn"."# },
+        Row { json: r#""ar_EG""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "ar_EG" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "ar-Latn-EG"."# },
+        Row { json: r#""pa-arab-pk""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "pa-arab-pk" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "pa-Latn-PK"."# },
+        Row { json: r#""pa-PK""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "pa-PK" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "pa-Latn-PK"."# },
+        Row { json: r#""prs""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "prs" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "prs-Latn"."# },
+        Row { json: r#""lah""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "lah" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "lah-Latn"."# },
+        Row { json: r#""sd-Arab-IN""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "sd-Arab-IN" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "sd-Latn-IN"."# },
+        Row { json: r#""pa-Guru-PK""#, want: "" },
+        Row { json: r#""pa""#, want: "" },
+        Row { json: r#""sd-IN""#, want: "" },
+        Row { json: r#""acy""#, want: "" },
+        Row { json: r#""pga""#, want: "" },
         Row { json: r#""""#, want: r#"bad_value language "language" must be a language tag, not "". | Write a language tag, such as "language": "en-GB" for British English or "language": "de" for German."# },
         Row { json: r#"7"#, want: r#"wrong_type language "language" must be text in quotes, not a number. | Write a language tag, such as "language": "en-GB" for British English or "language": "de" for German."# },
         Row { json: r#""en-""#, want: r#"bad_value language "language" must be a language tag, not "en-". | Write a language tag, such as "language": "en-GB" for British English or "language": "de" for German."# },
@@ -144,15 +154,31 @@ wrong_type content[2] This item must be an object in { }, not text. | Write it a
 wrong_type content[3] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 3, "text": "Gate"}.
 wrong_type content[4] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 2, "text": "East"}.
 wrong_type content[5] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Pier"}."# },
-        Row { json: r#"{"type": "heading", "level": "2", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[0].level "level" must be a whole number, not text. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "heading", "level": "2", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[0].level "level" must be a whole number, not text. | Write "level": 1 instead.
+heading_order content[1].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 2 instead."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, "Dry.", {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1] This item must be an object in { }, not text. | Write it as a block: {"type": "paragraph", "text": "Dry."}.
 heading_order content[2].level A heading of level 4 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
         Row { json: r###"{"type": "paragraph", "text": "## Scope"}, {"type": "heading", "level": 3, "text": "Gate"}"###, want: r###"markdown content[0].text "text" holds Markdown, which would print with its marks: "## Scope". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Scope"}. To print the marks as they are, write [{"text": "## Scope"}].
 heading_order content[1].level The Markdown headings before this one count as headings, so its level must be 2, not 3. | Write "level": 2 instead."### },
         Row { json: r##""# Overview", {"type": "heading", "level": 2, "text": "Gate"}"##, want: r#"wrong_type content[0] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Overview"}."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break"."# },
+        Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of each heading from content[2] to content[4].
+bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break".
+heading_order content[4].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"heading_order content[1].level A heading of level 4 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead. Also take 1 off the level of content[3].
+bad_value content[2].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break"."# },
+        Row { json: r####"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, "### Gate""####, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break".
+wrong_type content[2] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 3, "text": "Gate"}."# },
+        Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": "3", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of content[2].
+wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 2.0, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of content[1]. Also take 1 off the level of content[3].
+bad_value content[2].level "level" must be a whole number in plain digits, not 2.0. | Write "level": 1 instead."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": "4", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead. Also take 2 off the level of content[2]."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"missing_field content[1] This paragraph needs the field "text". | Add "text": "The north wall is dry." with your own value.
 heading_order content[2].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break".
+heading_order content[2].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
     ], BEFORE, "]}")?
 }
 
@@ -190,16 +216,25 @@ priv fn numbers(text: str) -> Vec<u64> {
 
 priv fn heading_json(level: u64) -> str { "{\"type\": \"heading\", \"level\": $level, \"text\": \"Findings\"}" }
 
-priv fn followed(levels: Vec<u64>) -> Vec<u64> fails { solstice.Mistake } {
-    let d = solstice.Description.parse("$BEFORE${std.text.join([heading_json(n) for n in levels], ", ")}]}")?
+priv fn misread_json(level: u64) -> str { heading_json(level).replace("$level", "\"$level\"") }
+
+priv fn followed(levels: Vec<u64>) -> Vec<u64> fails { solstice.Mistake } { followed_items([heading_json(n) for n in levels], levels)? }
+
+priv fn followed_items(items: Vec<str>, levels: Vec<u64>) -> Vec<u64> fails { solstice.Mistake } {
+    let d = solstice.Description.parse("$BEFORE${std.text.join(items, ", ")}]}")?
     read_document(mut d)
     let new = levels.clone()
     for m in d.mistakes() {
+        if m.at.ends_with(".type") { continue }
         let steps = m.fix.split(" Also take ")
         new[numbers(m.at)[0]] = numbers(steps[0])[0]
         for i in 1..steps.len() {
             let step = numbers(steps[i])
-            for at in step[1]..=step[step.len() - 1] { new[at] = levels[at] - step[0] }
+            for at in step[1]..=step[step.len() - 1] {
+                if levels[at] == 0 { continue }
+                assert items[at] == heading_json(levels[at])
+                new[at] = levels[at] - step[0]
+            }
         }
     }
     new
@@ -227,6 +262,40 @@ test "following the fixes for headings gives a valid order for all sequences of 
         total *= 4
     }
     assert followed([2, 2, 3, 1])? == [1, 1, 2, 1] && followed([4, 3, 4])? == [1, 1, 2]
+}
+
+test "headings keep their order next to misread levels and blocks that cannot be read" {
+    let total: u64 = 6
+    for length in 1..=5 {
+        for code in 0..total {
+            let items: Vec<str> = []
+            let levels: Vec<u64> = []
+            let rest = code
+            for _ in 0..length {
+                let pick = rest % 6
+                items.push(if pick == 0 { "{\"type\": \"chart\"}" } else if pick == 5 { misread_json(3) } else { heading_json(pick) })
+                levels.push(if pick == 5 { 3 } else { pick })
+                rest /= 6
+            }
+            let new = followed_items(items, levels)?
+            let old = [n for n in levels if n > 0]
+            let kept = [n for n in new if n > 0]
+            let is_right = kept.len() == old.len() && kept.all({ n => n <= 4 })
+            for i in 1..old.len() {
+                is_right = is_right && if old[i] > old[i - 1] { kept[i] > kept[i - 1] } else if old[i] == old[i - 1] { kept[i] == kept[i - 1] } else { kept[i] <= kept[i - 1] }
+            }
+            for i in 0..old.len() {
+                let next = i + 1
+                while next < old.len() && old[next] > old[i] { next += 1 }
+                is_right = is_right && (next == old.len() || old[next] != old[i] || kept[next] == kept[i])
+            }
+            if !levels.contains(0) {
+                is_right = is_right && followed(new)? == new
+            }
+            std.r#test.assert_eq_str(std.text.join(items, ", "), if is_right { "right" } else { std.text.join(["$n" for n in new], " ") }, "right")
+        }
+        total *= 6
+    }
 }
 
 test "headings written at one depth stay at one level, as Markdown or not" {
@@ -274,6 +343,7 @@ priv fn random_item(pick: u64, level: u64) -> Item {
         5 => Item { json: "{\"type\": \"paragraph\", \"text\": \"- Dry.\\n$mark Scope\\n### **Gate**\\nWet.\"}" },
         6 => Item { json: "\"$mark Scope\\nDry.\\n\\n## Gate\"" },
         7 => Item { json: "{\"type\": \"paragraph\", \"text\": [\"$mark Scope\\n\", \"Dry.\\n\", \"### Gate\"]}", lines: ["$mark Scope", "Dry.", "### Gate"] },
+        8 => Item { json: misread_json(level), level },
         _ => Item { json: "\"Dry.\"" },
     }
 }
@@ -284,7 +354,7 @@ test "following every fix of one report leaves no mistake in a random outline" {
         let items: Vec<Item> = []
         for _ in 0..6 {
             seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
-            items.push(random_item(seed / 65_536 % 9, seed / 1_024 % 4 + 1))
+            items.push(random_item(seed / 65_536 % 10, seed / 1_024 % 4 + 1))
         }
         let source = "$BEFORE${std.text.join([item.json.clone() for item in items], ", ")}]}"
         let new = [item.json.clone() for item in items]
@@ -293,12 +363,12 @@ test "following every fix of one report leaves no mistake in a random outline" {
         read_document(mut d)
         for m in d.mistakes() {
             let at = numbers(m.at)
-            if m.kind is .HeadingOrder {
+            if m.at.ends_with(".level") {
                 let steps = m.fix.split(" Also take ")
                 new[at[0]] = heading_json(numbers(steps[0])[0])
                 for i in 1..steps.len() {
                     let step = numbers(steps[i])
-                    for j in step[1]..=step[step.len() - 1] { if items[j].level > 0 { new[j] = heading_json(items[j].level - step[0]) } else { assert !items[j].json.contains("# ") } }
+                    for j in step[1]..=step[step.len() - 1] { if items[j].json == heading_json(items[j].level) { new[j] = heading_json(items[j].level - step[0]) } else { assert !items[j].json.contains("# ") } }
                 }
             } else if shown_after(m.fix, "block of its own: ") is .Some(json) {
                 new[at[0]] = new[at[0]].replace("{\"type\": \"paragraph\", \"text\": \"${items[at[0]].lines[at[1]]}\"}", json)

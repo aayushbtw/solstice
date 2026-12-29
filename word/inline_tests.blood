@@ -93,6 +93,25 @@ test "text that is no Markdown is accepted" {
         Row { json: r#""**kwargs and *args, **opts""#, want: "" },
         Row { json: r#""Call f(*args, **kwargs) and then g(**kwargs).""#, want: "" },
         Row { json: r#""[\"**/*.ts\", \"**/*.js\"]""#, want: "" },
+        Row { json: r#""[\"**/*.ts\",\"**/*.js\"]""#, want: "" },
+        Row { json: r#""['**/*.ts', '**/*.js'] or ['**/*.ts','**/*.js']""#, want: "" },
+        Row { json: r#""**/*.ts,**/*.js""#, want: "" },
+        Row { json: r#""[\"src/**\", \"test/**\"]""#, want: "" },
+        Row { json: r#""['src/**', 'test/**']""#, want: "" },
+        Row { json: r#""\"src/**\" and \"test/**\"""#, want: "" },
+        Row { json: r#""Read \"src/**\". Skip \"test/**\".""#, want: "" },
+        Row { json: r#""a/**,b/**""#, want: "" },
+        Row { json: r#""{src/**,test/**}""#, want: "" },
+        Row { json: r#""(src/**), (test/**)""#, want: "" },
+        Row { json: r#""src/**|test/**""#, want: "" },
+        Row { json: r#""Is it \"**\"? Or \"**/x\"?""#, want: "" },
+        Row { json: r#""Use “**” for all and “**/logs” for one.""#, want: "" },
+        Row { json: r#""Use \"**\" for all folders and \"**/logs\" for one.""#, want: "" },
+        Row { json: r#""[\"**\", \"src/**\"] and «src/**», «test/**»""#, want: "" },
+        Row { json: r#""[\"**.md\", \"**.txt\"]""#, want: "" },
+        Row { json: r#""[\"src/**.ts\", \"test/**.ts\"]""#, want: "" },
+        Row { json: r#""“src/**”, “test/**”""#, want: "" },
+        Row { json: r#""\"12%**\", \"8%**\"""#, want: "" },
         Row { json: r#""(**/*.ts) or (**/*.js)""#, want: "" },
         Row { json: r#""Exclude **/node_modules/** and **/dist/** from the build.""#, want: "" },
         Row { json: r#""Sales grew by 12%**, costs by 8%**.""#, want: "" },
@@ -212,6 +231,44 @@ unknown_field content[0].text[0].strike_through This span has no field "strike_t
         Row { json: r#"[{"code": "drain", "link": "https://example.com"}]"#, want: r#"missing_field content[0].text[0] This span has its words in "code", but they belong in "text". | Write the words in "text", and the style as true.
 unknown_field content[0].text[0].link This span has no field "link". | Write the address in round brackets after the words in "text"."# },
         Row { json: r#"["Run ", {"b": "drain", "italic": "true", "strike": false}]"#, want: r#"missing_field content[0].text[1] This span has its words in "b", but they belong in "text". | Write it like this: {"text": "drain", "bold": true, "italic": true}."# },
+        Row { json: r#"["Run ", {"text": "x", "code": "drain"}]"#, want: r#"wrong_type content[0].text[1] This span has words in "code", but a style can only be true. | If "drain" is text to print, write this in its place: {"text": "x "}, {"text": "drain", "code": true}. If not, write "code": true."# },
+        Row { json: r#"[{"text": "Open the drain now", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true."# },
+        Row { json: r#"[{"text": "The drains and the drain", "bold": true, "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true."# },
+        Row { json: r#"[{"text": "打开水闸", "bold": "水闸"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "水闸" is the part of "text" to style, split the text there and write that part as a span of its own with "bold": true. If it belongs before or after the text, write it there as {"text": "水闸", "bold": true}. Put a space between them if they are separate words. Then take "bold" out of this span. If it is not text to print, write "bold": true."# },
+        Row { json: r#"[{"text": "drain", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0].code "code" must be true, not text. | Write "code": true, or leave "code" out for text without that style."# },
+        Row { json: r#"[{"text": "The drainage ", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true."# },
+        Row { json: r#"[{"b": "Open", "strike": false, "text": " it", "italic": "true"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "b", but a style can only be true. | If "Open" is text to print, write this in its place: {"text": "Open", "bold": true}, {"text": " it", "italic": true}. If not, write "bold": true."# },
+        Row { json: r#"[{"text": "x", "code": "drain", "superscript": "2"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code" and "superscript", but a style can only be true. | If "drain" and "2" are text to print, write this in its place: {"text": "x "}, {"text": "drain", "code": true}, {"text": "2", "superscript": true}. If not, write "code": true and "superscript": true."# },
+        Row { json: r#"[{"text": "H2O", "subscript": "2"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "subscript", but a style can only be true. | If "2" is the part of "text" to style, split the text there and write that part as a span of its own with "subscript": true. If it belongs before or after the text, write it there as {"text": "2", "subscript": true}. Put a space between them if they are separate words. Then take "subscript" out of this span. If it is not text to print, write "subscript": true."# },
+        Row { json: r#"[{"text": "Area in m", "superscript": 2}]"#, want: r#"wrong_type content[0].text[0] This span has words in "superscript", but a style can only be true. | If "2" is text to print, write this in its place: {"text": "Area in m"}, {"text": "2", "superscript": true}. If not, write "superscript": true."# },
+        Row { json: r#"[{"text": "The wall", "superscript": "1"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "superscript", but a style can only be true. | If "1" is text to print, write this in its place: {"text": "The wall"}, {"text": "1", "superscript": true}. If not, write "superscript": true."# },
+        Row { json: r#"[{"text": "H2O2", "subscript": "2"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "subscript", but a style can only be true. | If "2" is the part of "text" to style, split the text there and write that part as a span of its own with "subscript": true. If it belongs before or after the text, write it there as {"text": "2", "subscript": true}. Put a space between them if they are separate words. Then take "subscript" out of this span. If it is not text to print, write "subscript": true."# },
+        Row { json: r#"[{"text": "The drain and the drain", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true."# },
+        Row { json: r#"[{"text": "120 m", "superscript": 2}]"#, want: r#"wrong_type content[0].text[0] This span has words in "superscript", but a style can only be true. | If "2" is the part of "text" to style, split the text there and write that part as a span of its own with "superscript": true. If it belongs before or after the text, write it there as {"text": "2", "superscript": true}. Put a space between them if they are separate words. Then take "superscript" out of this span. If it is not text to print, write "superscript": true."# },
+        Row { json: r#"[{"text": "Open the drain now", "code": "drain", "bold": "now"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code" and "bold", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true. If "now" is the part of "text" to style, split the text there and write that part as a span of its own with "bold": true. If it belongs before or after the text, write it there as {"text": "now", "bold": true}. Put a space between them if they are separate words. Then take "bold" out of this span. If it is not text to print, write "bold": true."# },
+        Row { json: r#"[{"text": "Close the", "bold": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "drain" is text to print, write this in its place: {"text": "Close the "}, {"text": "drain", "bold": true}. If not, write "bold": true."# },
+        Row { json: r#"[{"code": "drain", "text": "it"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is text to print, write this in its place: {"text": "drain", "code": true}, {"text": " it"}. If not, write "code": true."# },
+        Row { json: r#"[{"text": "Open\tthe drain now", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true.
+bad_text content[0].text[0].text "text" holds a tab. | Write a space in its place: "Open the drain now". If it stands for a backslash and the letter t, write \\t."# },
+        Row { json: r#"[{"text": "2.5 m", "superscript": "2"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "superscript", but a style can only be true. | If "2" is the part of "text" to style, split the text there and write that part as a span of its own with "superscript": true. If it belongs before or after the text, write it there as {"text": "2", "superscript": true}. Put a space between them if they are separate words. Then take "superscript" out of this span. If it is not text to print, write "superscript": true."# },
+        Row { json: r#"[{"text": "Drain the tank", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true."# },
+        Row { json: r#"[{"text": "Run", "code": "--force"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "--force" is text to print, write this in its place: {"text": "Run "}, {"text": "--force", "code": true}. If not, write "code": true."# },
+        Row { json: r#"[{"text": "x", "superscript": "n"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "superscript", but a style can only be true. | If "n" is text to print, write this in its place: {"text": "x"}, {"text": "n", "superscript": true}. If not, write "superscript": true."# },
+        Row { json: r#"[{"text": "file", "code": ".sh"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If ".sh" is text to print, write this in its place: {"text": "file"}, {"text": ".sh", "code": true}. Put a space between them if they are separate words. If not, write "code": true."# },
+        Row { json: r#"[{"text": "Use", "code": "/etc/hosts"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "/etc/hosts" is text to print, write this in its place: {"text": "Use"}, {"text": "/etc/hosts", "code": true}. Put a space between them if they are separate words. If not, write "code": true."# },
+        Row { json: r#"[{"text": "x", "bold": "Yes"}, {"text": "x", "italic": "italic"}]"#, want: r#"wrong_type content[0].text[0].bold "bold" must be true, not text. | Write "bold": true, or leave "bold" out for text without that style.
+wrong_type content[0].text[1].italic "italic" must be true, not text. | Write "italic": true, or leave "italic" out for text without that style."# },
+        Row { json: r#"[{"text": "x", "bold": "yes", "code": "drain"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is text to print, write it right after this span as {"text": "drain", "code": true}, and take "code" out of this span. Put a space between them if they are separate words. If it is not text to print, write "code": true.
+wrong_type content[0].text[0].bold "bold" must be true, not text. | Write "bold": true, or leave "bold" out for text without that style."# },
+        Row { json: r#"[{"b": "drain", "text": "x", "link": "https://example.com"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "b", but a style can only be true. | If "drain" is text to print, write it right before this span as {"text": "drain", "bold": true}, and take "b" out of this span. Put a space between them if they are separate words. If it is not text to print, write "bold": true.
+unknown_field content[0].text[0].link This span has no field "link". | Write the address in round brackets after the words in "text"."# },
+        Row { json: r#"[{"text": "Open the drain", "code": "drain", "link": "https://example.com"}]"#, want: r#"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain" is the part of "text" to style, split the text there and write that part as a span of its own with "code": true. If it belongs before or after the text, write it there as {"text": "drain", "code": true}. Put a space between them if they are separate words. Then take "code" out of this span. If it is not text to print, write "code": true.
+unknown_field content[0].text[0].link This span has no field "link". | Write the address in round brackets after the words in "text"."# },
+        Row { json: r#"[{"text": "x", "code": "a", "code": "b"}]"#, want: r#"wrong_type content[0].text[0].code "code" must be true, not text. | Write "code": true, or leave "code" out for text without that style.
+repeated_field content[0].text[0].code This span has "code" more than once. | Write it once. If you need what each of them holds, put it together in that one field."# },
+        Row { json: r#"[{"text": "", "code": "drain"}]"#, want: r#"missing_field content[0].text[0] This span has its words in "code", but they belong in "text". | Write it like this: {"text": "drain", "code": true}."# },
+        Row { json: r#"[{"code": "yes"}]"#, want: r#"missing_field content[0].text[0] This span has its words in "code", but they belong in "text". | Write it like this: {"text": "yes", "code": true}."# },
+        Row { json: r#"[{"code": "drain", "bold": " now", "italic": true}]"#, want: r#"missing_field content[0].text[0] This span has its words in "code" and "bold", but they belong in "text". | Write this in its place: {"text": "drain", "italic": true, "code": true}, {"text": " now", "bold": true, "italic": true}."# },
         Row { json: r#"["The wall", {"type": "hardBreak"}, "The gate", {"break": true}, "The quay", {"type": "line_break", "text": "\n"}, "End"]"#, want: r#"bad_value content[0].text[1] This item stands for a line break, but it holds no text. | Write \n in the text in its place.
 bad_value content[0].text[3] This item stands for a line break, but it holds no text. | Write \n in the text in its place.
 bad_value content[0].text[5] This item stands for a line break, but it holds no text. | Write \n in the text in its place."# },
@@ -241,6 +298,7 @@ test "following a fix word for word is accepted and keeps the words" {
         r#""The wall.\n \nThe gate.""#, r#""The wall.\n""#, r#""**Findings**\n\nThe wall.""#, r#""- Close the gate""#, r#""> Close\n**it**""#, r#""North\twall""#, r#""North\u0001wall""#,
         r#"["The ", "**north** wall"]"#, r#"["Do this:\n", "* close"]"#, r#"["a\tb", " wall"]"#, r#"{"text": "wet", "bold": true}"#, r#""**\"wet\" \\ dry\u200b**""#,
         r#""**wet**\u200b""#, r#""**a\n\u200b\nb** and **c**""#, r#"["Run ", {"code": "drain --all"}]"#,
+        r#"["Run ", {"text": "x", "code": "drain"}, " now"]"#, r#"[{"code": "drain", "text": " it", "bold": true}]"#, r#"[{"code": "drain", "bold": " now", "italic": true}]"#,
     ]
     for text in texts { assert check_fixes("$BEFORE{\"type\": \"paragraph\", \"text\": $text}]}", true)? > 0 }
     for text in [r#""See [Findings](#findings)""#, r#""[the office](mailto:office@example.com)""#, r#""[https://example.com](https://example.com)""#, r#""![Crack](https://example.com/a.png) in the wall""#, "95.50"] {
@@ -254,7 +312,7 @@ test "following a fix word for word is accepted and keeps the words" {
 }
 
 test "every correction of random Markdown is accepted and keeps the words" {
-    let tokens = ["**", "**", "***", "*", "`", "a", "b", "文", "2", " ", " ", "\\n", "[", "](https://a)", "!", "/", ".", "# ", "- ", "\\u200b", "(", ")", "\\t"]
+    let tokens = ["**", "**", "***", "*", "`", "a", "b", "文", "2", " ", " ", "\\n", "[", "](https://a)", "!", "/", ".", "# ", "- ", "\\u200b", "(", ")", "\\t", "\\\"", "'", ",", "src/**"]
     let seed: u64 = 3
     for i in 0..4_000 {
         let text = ""
@@ -263,6 +321,24 @@ test "every correction of random Markdown is accepted and keeps the words" {
             text.push(tokens[seed / 65_536 % tokens.len()])
         }
         for json in ["\"$text\"", "[\"$text\", \"b\"]", "[\"a\", \"$text\"]"] { check_fixes("$BEFORE{\"type\": \"paragraph\", \"text\": $json}]}", true)? }
+    }
+}
+
+test "bold and globs are told apart in every quote style" {
+    for (open, close) in QUOTE_PAIRS {
+        let (one, two) = (std.json.encode("${open}Ja$close"), std.json.encode("${open}Nej$close"))
+        let (left, right) = (one[1..one.len() - 1].clone(), two[1..two.len() - 1].clone())
+        for text in ["a **$left** b", "**$left**/**$right**", "a/b/**$left** c", "a:**$left**", "(**$left**)", "**$left**, **$right**"] {
+            let found = problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?
+            let bold = "{\"text\": \"$left\", \"bold\": true}"
+            std.r#test.assert_eq_str(text, if found.contains(bold) && (!text.contains(right) || found.contains(bold.replace(left, right))) { "bold" } else { found }, "bold")
+        }
+        let quote = std.json.encode(open)
+        let end = std.json.encode(close)
+        let (from, to) = (quote[1..quote.len() - 1].clone(), end[1..end.len() - 1].clone())
+        for text in ["[${from}src/**$to, ${from}test/**$to]", "${from}src/**$to? Or ${from}test/**$to?", "${from}**$to for all, ${from}**/x$to for one", "${from}**/a$to and ${from}**/b$to"] {
+            std.r#test.assert_eq_str(text, problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?, "")
+        }
     }
 }
 
@@ -278,6 +354,19 @@ test "stars are bold in all common places" {
         ("Edit **.env** first", r#"["Edit ", {"text": ".env", "bold": true}, " first"]"#),
         ("Open **/etc/hosts** now", r#"["Open ", {"text": "/etc/hosts", "bold": true}, " now"]"#),
         ("Costs 8%**, and **the wall** is wet", r#"["Costs 8%**, and ", {"text": "the wall", "bold": true}, " is wet"]"#),
+        ("**\"Dry\"**s", r#"[{"text": "\"Dry\"", "bold": true}, "s"]"#),
+        ("**'Dry'**s", r#"[{"text": "'Dry'", "bold": true}, "s"]"#),
+        ("**The gate's 'dry'**s", r#"[{"text": "The gate's 'dry'", "bold": true}, "s"]"#),
+        ("**\"A\"**/**\"B\"**", r#"[{"text": "\"A\"", "bold": true}, "/", {"text": "\"B\"", "bold": true}]"#),
+        ("結果は**>90%**です", r#"["結果は", {"text": ">90%", "bold": true}, "です"]"#),
+        ("Muren är **”torr”** idag.", r#"["Muren är ", {"text": "”torr”", "bold": true}, " idag."]"#),
+        ("Die Wand ist **»trocken«** heute.", r#"["Die Wand ist ", {"text": "»trocken«", "bold": true}, " heute."]"#),
+        ("**A**/**>90%**", r#"[{"text": "A", "bold": true}, "/", {"text": ">90%", "bold": true}]"#),
+        ("Pass rate:**>90%**", r#"["Pass rate:", {"text": ">90%", "bold": true}]"#),
+        ("x=**|a|** here", r#"["x=", {"text": "|a|", "bold": true}, " here"]"#),
+        ("wet:**\"Dry\"**", r#"["wet:", {"text": "\"Dry\"", "bold": true}]"#),
+        ("**wet**/**dry**", r#"[{"text": "wet", "bold": true}, "/", {"text": "dry", "bold": true}]"#),
+        ("**Note:** use \"src/**\"", r#"[{"text": "Note:", "bold": true}, " use \"src/**\""]"#),
         ("See ![the crack](https://example.com/a.png)", r#""See the crack (https://example.com/a.png)""#),
         ("Stop![The rules](https://example.com)", r#""Stop!The rules (https://example.com)""#),
     ]

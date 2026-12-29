@@ -6,6 +6,9 @@ const MAX_FIXES: u64 = 40_000
 const MAX_ADDRESS: u64 = 2_000
 const BREAKS: Vec<str> = ["hardbreak", "break", "br", "linebreak"]
 const STYLES: Vec<str> = ["bold", "italic", "strike", "code", "superscript", "subscript"]
+const NO_WORDS: Vec<str> = ["yes", "no", "on", "off", "y", "n", "0", "1", "none", "normal"]
+const QUOTE_PAIRS: Vec<(str, str)> = [("\"", "\""), ("'", "'"), ("“", "”"), ("„", "“"), ("”", "”"), ("‘", "’"), ("‚", "‘"), ("’", "’"), ("«", "»"), ("»", "«"), ("‹", "›"), ("›", "‹"), ("「", "」")]
+const SPACED: str = "Put a space between them if they are separate words."
 const LOOKS: str = "Leave the looks to the theme. Write \"theme\" and \"accent\" at the top level to choose them."
 
 @derive(Copy, Eq)
@@ -44,7 +47,7 @@ pub struct TextRule {
 
 /// A heading written at `signs` that stands at `level`.
 @derive(Copy)
-pub struct Rank { pub signs: u64, pub level: u64 }
+pub struct Rank { pub signs: u64 = 0, pub level: u64 = 0, pub may_hide_heading: bool = false }
 
 priv fn heading_rule() -> TextRule {
     TextRule { noun: "heading", example: "\"Findings\"", empty: "Write the words of the heading. If it is only there for space, leave out its block, because the theme sets the space between blocks." }
@@ -136,14 +139,20 @@ priv fn heading_signs(line: str) -> u64 {
     if count <= 6 && count < line.len() && line.byte(count) == ' ' { count } else { 0 }
 }
 
+priv fn last_rank(ranks: Vec<Rank>) -> Rank { if ranks.is_empty() { Rank {} } else { ranks[ranks.len() - 1] } }
+
 /// The level that a heading written at `signs` gets under `ranks`. Headings written at one depth beside each other stay beside each other.
 priv fn ranked(signs: u64, mut ranks: Vec<Rank>) -> u64 {
-    let level: u64 = 1
-    while !ranks.is_empty() && ranks[ranks.len() - 1].signs >= signs {
-        level = std.num.min(signs, ranks[ranks.len() - 1].level)
+    let near = last_rank(ranks)
+    while last_rank(ranks).signs >= signs {
+        near = last_rank(ranks)
         ranks.truncate(ranks.len() - 1)
     }
-    if !ranks.is_empty() { level = std.num.max(level, std.num.min(4, ranks[ranks.len() - 1].level + 1)) }
+    let above = last_rank(ranks)
+    let level = above.level + 1
+    // A heading that was missed may be the parent of this one, so keep the distance to the closest one that was read.
+    if above.may_hide_heading && signs > above.signs + 1 { level = std.num.max(level, signs - std.num.min(signs, near.signs - near.level)) }
+    level = std.num.min(4, level)
     ranks.push(Rank { signs, level })
     level
 }
@@ -219,24 +228,39 @@ priv fn is_one_of(c: std.text.Char, set: str) -> bool {
 
 priv fn is_spaced(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && c < 0xe00 }
 
+priv fn is_free(before: std.text.Char) -> bool { std.text.is_whitespace(before) || is_one_of(before, "([{<\"'“‘„‚«‹「『（【《〈［｛") }
+
+priv fn has_quote_pairs(words: str, quote: std.text.Char) -> bool {
+    let count: u64 = 0
+    for at in 0..words.len() {
+        let before = char_before(words, at)
+        if words.byte(at) != quote || quote == '\'' && std.text.is_alphanumeric(before) && std.text.is_alphanumeric(char_at(words, at + 1)) { continue }
+        if count == 0 && !std.text.is_whitespace(before) && !is_one_of(before, "([{<-–—") { return false }
+        count += 1
+    }
+    count % 2 == 0
+}
+
 priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
     let first = char_at(text, from)
     let is_sentence_end = is_one_of(first, ",;.:)!?") && std.text.is_whitespace(char_at(text, from + 1))
-    !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(char_before(text, open)) || std.text.is_alphabetic(first) && first >= 0xe00)
+    let is_quote_end = is_one_of(first, "\"'") && (std.text.is_whitespace(char_at(text, from + 1)) || is_one_of(char_at(text, from + 1), ",;:)]}|") || char_at(text, from + 1) == '.' && std.text.is_whitespace(char_at(text, from + 2)))
+    let before = char_before(text, open)
+    if is_quote_end && !is_free(before) || QUOTE_PAIRS.any({ p => text[..open].ends_with(p.0) && text[from..].starts_with(p.1) }) { return false }
+    !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(before) || std.text.is_alphabetic(first) && first >= 0xe00)
 }
 
 priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
     let words: view str = text[from..at]
     let is_named = false
     for c in words.chars() { is_named = is_named || std.text.is_alphanumeric(c) }
-    let is_glob = words.starts_with("/") && words.ends_with("/")
-    let before = char_before(text, open)
-    let is_free = std.text.is_whitespace(before) || is_one_of(before, "([{<\"'“‘„‚«‹「『（【《〈［｛")
     let next = char_at(text, after)
+    let before = char_before(text, open)
     let last = char_before(text, at)
+    let is_glob = last == '/' && before == '/' || words.starts_with("/") && (last == '/' || next == '/')
     // The stars of `g(**kwargs)` or "**/*.js" open, so they cannot close.
-    if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next)) { return false }
-    is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free && std.text.is_alphabetic(next))
+    if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next) || next == '.' && is_spaced(char_at(text, after + 1))) && !has_quote_pairs(words, last) { return false }
+    is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free(before) && std.text.is_alphabetic(next))
 }
 
 priv fn stars_end(text: str, open: u64, run: u64, to: u64) -> Option<u64> {
@@ -594,50 +618,138 @@ priv fn is_break(d: solstice.Description, v: solstice.Value) -> bool {
     found
 }
 
-priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Chunk> {
-    let span = Span { text: "" }
-    let at: Option<solstice.Value> = .None
+priv fn is_script(name: str) -> bool { name.ends_with("script") }
+
+priv fn Span.styled(s: Span, name: str) -> Option<Span> {
+    if is_script(name) && !(s.script is .Baseline) { return .None }
+    .Some(match name {
+        "bold" => Span { bold: true, ..s.clone() },
+        "italic" => Span { italic: true, ..s.clone() },
+        "strike" => Span { strike: true, ..s.clone() },
+        "code" => Span { code: true, ..s.clone() },
+        "superscript" => Span { script: .Superscript, ..s.clone() },
+        _ => Span { script: .Subscript, ..s.clone() },
+    })
+}
+
+priv struct Words { at: solstice.Value, name: str, text: str }
+
+priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words>, text: Option<solstice.Value>, found: Vec<bool> }
+
+priv fn is_glued(before: Span, span: Span) -> bool {
+    let next = char_at(span.text, 0)
+    before.script is .Baseline && span.script is .Baseline && is_spaced(char_before(before.text, before.text.len())) && (is_spaced(next) || span.code && next == '-')
+}
+
+priv fn touches(chunks: Vec<Chunk>) -> bool {
+    for i in 1..chunks.len() {
+        let (before, span) = (chunks[i - 1].span.clone(), chunks[i].span.clone())
+        if before.script is .Baseline && span.script is .Baseline && !std.text.is_whitespace(char_before(before.text, before.text.len())) && !std.text.is_whitespace(char_at(span.text, 0)) { return true }
+    }
+    false
+}
+
+priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Misplaced> {
+    let flags = Span { text: "" }
+    let names: Vec<str> = []
+    let is_repeated = false
+    let parts: Vec<Words> = []
+    let wrong: Vec<Words> = []
     for field in d.children(v) {
         let name = known_name(d, field, hints)
-        if !STYLES.contains(name) {
+        if name != "text" && !STYLES.contains(name) {
             if hints.any({ h => h.name == name }) { continue }
             return .None
         }
-        let words = d.string(field)
-        let flag = (words ?? d.raw(field).to_owned()).trim().lower()
-        if flag == "false" { continue }
-        if flag != "true" {
-            let text = words?
-            if at is .Some(_) || !has_words(text) { return .None }
-            at = .Some(field)
-            span.text = text.replace("\r\n", "\n")
+        is_repeated = is_repeated || names.contains(name)
+        names.push(name.clone())
+        let is_digits = is_script(name) && all_bytes((d.string(field) ?? d.raw(field).to_owned()).trim(), { c => std.text.is_ascii_digit(c) })
+        let written: Option<str> = if is_digits && d.kind(field) is .Number { .Some(d.raw(field).to_owned()) } else { d.string(field) }
+        let part = Words { at: field, name: name.clone(), text: (written ?? "").replace("\r\n", "\n") }
+        if name == "text" {
+            if written is .None { return .None }
+            if part.text != "" { parts.push(part) }
+            continue
         }
-        if name.ends_with("script") && !(span.script is .Baseline) { return .None }
-        match name {
-            "bold" => span.bold = true,
-            "italic" => span.italic = true,
-            "strike" => span.strike = true,
-            "code" => span.code = true,
-            "superscript" => span.script = .Superscript,
-            _ => span.script = .Subscript,
+        let flag = (written ?? d.raw(field).to_owned()).trim().lower()
+        if flag == "true" {
+            flags = flags.styled(name)?
+        } else if flag != "false" {
+            if has_words(part.text) && flag != name && (is_script(name) && d.kind(field) is .Str && flag.len() == 1 || !NO_WORDS.contains(flag)) { parts.push(part) } else { wrong.push(part) }
         }
     }
-    .Some(Chunk { at: at?, span, plain: false })
+    let text = parts.find_index({ p => p.name == "text" })
+    if !names.contains("text") && parts.is_empty() && wrong.len() == 1 && has_words(wrong[0].text) { std.mem.swap(mut parts, mut wrong) }
+    if text is .Some(i) {
+        let words = parts[i].text.clone()
+        for part in parts { if part.name != "text" && part.text == words { wrong.push(part.clone()) } }
+        parts = [p.clone() for p in parts if p.name == "text" || p.text != words]
+        text = parts.find_index({ p => p.name == "text" })
+    }
+    let styles = [p.clone() for p in parts if p.name != "text"]
+    if styles.is_empty() || text is .None && !wrong.is_empty() || is_repeated && (text is .Some(_) || styles.len() > 1) { return .None }
+    let found = [if text is .Some(i) { parts[i].text.lower().contains(style.text.lower()) } else { false } for style in styles]
+    let chunks: Vec<Chunk> = []
+    for part in parts {
+        let style = if part.name == "text" { flags.clone() } else if text is .Some(_) { (Span { text: "" }).styled(part.name)? } else { flags.styled(part.name)? }
+        let span = Span { text: part.text.clone(), ..style }
+        if text is .Some(i) && !chunks.is_empty() && !found.contains(true) {
+            let last = chunks.len() - 1
+            if is_glued(chunks[last].span, span) {
+                if chunks[last].at.index == parts[i].at.index { chunks[last].span.text.push(" ") } else { span.text = " ${part.text}" }
+            }
+        }
+        chunks.push(Chunk { at: part.at, span, plain: false })
+    }
+    .Some(Misplaced { chunks, styles, wrong, text: text.map({ move i => parts[i].at }), found })
 }
 
-priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Chunk> {
-    if is_break(d, v) { return .Some(Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }) }
+priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misplaced, rule: TextRule, hints: [solstice.Hint]) {
+    let count = d.count()
+    for field in d.children(v) {
+        let name = known_name(d, field, hints)
+        for hint in hints { if hint.name == name { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hint.fix) } }
+    }
+    for style in m.wrong { d.true_at(style.at, style.name) }
+    let shown: Option<str> = if d.count() == count && !m.found.contains(true) && passes(m.chunks, rule, Line { blank: false, start: false }, false) { fitting(items_json(m.chunks), MAX_FIXED) } else { .None }
+    let names = std.text.join([d.subject(style.at) for style in m.styles], " and ")
+    let .Some(text) = m.text else {
+        let is_one = m.styles.len() == 1
+        let words = if is_one { "Write the words in \"text\", and the style as true." } else { "Write a span for the words of each style, with the words in \"text\" and the style as true." }
+        let fix = if shown is .Some(json) { if is_one { "Write it like this: $json." } else { "Write this in its place: $json." } } else { words }
+        d.mistake(v, .MissingField, "This span has its words in $names, but they belong in \"text\".", fix)
+        return
+    }
+    let fix = if shown is .Some(json) {
+        let quotes = std.text.join([solstice.quoted(style.text) for style in m.styles], " and ")
+        let flags = std.text.join(["\"${style.name}\": true" for style in m.styles], " and ")
+        "If $quotes ${if m.styles.len() == 1 { "is" } else { "are" }} text to print, write this in its place: $json.${if touches(m.chunks) { " $SPACED" } else { "" }} If not, write $flags."
+    } else {
+        std.text.join([
+            {
+                let style = m.styles[i]
+                let words = solstice.quoted(style.text)
+                let side = if style.at.index < text.index { "before" } else { "after" }
+                let span = Chunk { at: style.at, span: (Span { text: style.text.clone() }).styled(style.name) ?? Span { text: "" }, plain: false }
+                let shown = fitting(span.json(), MAX_FIXED_PART) ?? "a span of its own with \"${style.name}\": true"
+                let otherwise = "If it is not text to print, write \"${style.name}\": true."
+                if m.found[i] {
+                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true. If it belongs before or after the text, write it there as $shown. $SPACED Then take ${d.subject(style.at)} out of this span. $otherwise"
+                } else {
+                    "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $SPACED $otherwise"
+                }
+            } for i in 0..m.styles.len()
+        ], " ")
+    }
+    d.mistake(v, .WrongType, "This span has words in $names, but a style can only be true.", fix)
+}
+
+priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Vec<Chunk>> {
+    if is_break(d, v) { return .Some([Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }]) }
     let hints = span_shape().hints
-    if misplaced(d, v, hints) is .Some(p) {
-        let count = d.count()
-        for field in d.children(v) {
-            let name = known_name(d, field, hints)
-            for hint in hints { if hint.name == name { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hint.fix) } }
-        }
-        let shown: Option<str> = if d.count() == count && passes([p.clone()], rule, Line { blank: false, start: false }, false) { fitting(p.json(), MAX_FIXED) } else { .None }
-        let name = d.subject(p.at)
-        d.mistake(v, .MissingField, "This span has its words in $name, but they belong in \"text\".", if shown is .Some(json) { "Write it like this: $json." } else { "Write the words in \"text\", and the style as true." })
-        return .Some(p.clone())
+    if misplaced(d, v, hints) is .Some(m) {
+        report_misplaced(mut d, v, m, rule, hints)
+        return .Some(m.chunks.clone())
     }
     let o = d.object(v, span_shape())?
     let span = Span { text: "", bold: d.only_true(o, "bold"), italic: d.only_true(o, "italic"), strike: d.only_true(o, "strike"), code: d.only_true(o, "code") }
@@ -655,11 +767,11 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         return .None
     }
     span.text = d.text_at(at, rule.example)?.replace("\r\n", "\n")
-    .Some(Chunk { at, span, plain: false })
+    .Some([Chunk { at, span, plain: false }])
 }
 
 priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut out: Vec<Chunk>) {
-    let piece: Option<Chunk> = match d.kind(v) {
+    let pieces: Option<Vec<Chunk>> = match d.kind(v) {
         .Array => {
             for item in d.children(v) {
                 if d.kind(item) is .Array { d.wrong_type(item, "text in quotes or a span in { }", "Put its items in the outer list, in its place. A list of text holds no other lists.") }
@@ -672,10 +784,10 @@ priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRu
             d.wrong_type(v, "text in quotes", "Write text in quotes in its place, such as ${rule.example}, or take it out of the list.")
             .None
         },
-        _ => d.text_at(v, rule.example).map({ move text => Chunk { at: v, span: Span { text: text.replace("\r\n", "\n") }, plain: true } }),
+        _ => d.text_at(v, rule.example).map({ move text => [Chunk { at: v, span: Span { text: text.replace("\r\n", "\n") }, plain: true }] }),
     }
     // An unreadable item stands as a word, so that the text around it is not blamed for it.
-    out.push(piece ?? Chunk { at: v, span: Span { text: "?" }, plain: false })
+    out.append_move(pieces ?? [Chunk { at: v, span: Span { text: "?" }, plain: false }])
 }
 
 priv fn read_inline(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Vec<Inline> {
