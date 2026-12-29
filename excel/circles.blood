@@ -1,0 +1,98 @@
+namespace solstice.excel
+
+/// The cells of one worksheet that hold a formula, each as its column and its row, and the areas that one formula fills.
+struct Filled { cells: Vec<(u64, u64)> = [], areas: Vec<Area> = [] }
+
+/// Whether a formula is in the area. The cells must be in order.
+fn Filled.meets(f: Filled, a: Area) -> bool {
+    if f.areas.any({ b => b.top <= a.bottom && b.bottom >= a.top && b.left <= a.right && b.right >= a.left }) { return true }
+    let col = a.left
+    while true {
+        let i = std.slice.partition_point(f.cells, { c => c < (col, a.top) })
+        if i == f.cells.len() || f.cells[i].0 > a.right { return false }
+        if f.cells[i].0 > col { col = f.cells[i].0 } else if f.cells[i].1 <= a.bottom { return true } else { col += 1 }
+    }
+    false
+}
+
+/// What the formula of one order reads on one sheet.
+@derive(Copy)
+struct Read { order: u64, area: Area }
+
+/// Drops the reads that meet a formula, and every other read of the same order.
+fn Filled.catch_reads(mut f: Filled, mut reads: Vec<Read>, mut caught: Vec<bool>) {
+    f.cells.sort()
+    for r in reads {
+        if !caught[r.order] && f.meets(r.area) { caught[r.order] = true }
+    }
+    reads.retain { r => !caught[r.order] }
+}
+
+/// Goes through the formulas of a worksheet until each read has met one. `set` holds the cells that the orders change, and `found` the new formulas.
+fn find_formulas(part: str, move data: Vec<u8>, set: std.BTreeSet<Cell>, mut found: Filled, mut reads: Vec<Read>, mut caught: Vec<bool>) fails { solstice.Fault } {
+    let r = solstice.Reader.new(part, move data)?
+    found.catch_reads(mut reads, mut caught)
+    // Each look sorts the cells again, so the looks get further apart.
+    let look: u64 = 1_024
+    let here = Cell { row: 0, col: 0 }
+    while !reads.is_empty() {
+        let event = r.next()?
+        if event is .End { break }
+        if !(event is .Open) { continue }
+        let tag = r.tag()
+        if tag.named(.Excel, "row") && r.inside(1, .Excel, "sheetData") {
+            here = Cell { row: number_of(tag, "r") ?? here.row + 1, col: 0 }
+        } else if tag.named(.Excel, "c") && r.inside(1, .Excel, "row") {
+            here = parse_cell(tag.attr(.None, "r")) ?? Cell { row: here.row, col: here.col + 1 }
+        } else if tag.named(.Excel, "f") && r.inside(1, .Excel, "c") && !set.contains(here) {
+            let kind = tag.attr(.None, "t")
+            if (kind == "array" || kind == "dataTable") && parse_area(tag.attr(.None, "ref")) is .Some(area) && (area.top, area.left) != (area.bottom, area.right) { found.areas.push(area) }
+            found.cells.push((here.col, here.row))
+            if found.cells.len() == look {
+                found.catch_reads(mut reads, mut caught)
+                look *= 2
+            }
+        }
+    }
+    found.catch_reads(mut reads, mut caught)
+}
+
+/// Names each new formula that a calculation could show to be wrong.
+fn doubt_formulas(opened: solstice.Opened, book: Book, orders: Vec<Order>, mut report: solstice.EditReport) fails { solstice.Fault } {
+    let last: std.BTreeMap<(str, Cell), u64> = std.BTreeMap.new()
+    for i in 0..orders.len() { last.insert((book.sheets[orders[i].sheet].part.clone(), orders[i].cell), i) }
+    let winners = last.entries_cloned()
+    let caught: Vec<bool> = [o.doubts.strays for o in orders]
+    let reads: Vec<Vec<Read>> = [[] for _ in book.sheets]
+    for (_, i) in winners {
+        for (sheet, area) in orders[i].doubts.reads {
+            if !caught[i] { reads[sheet].push(Read { order: i, area }) }
+        }
+    }
+    for s in 0..reads.len() {
+        reads[s].retain { r => !caught[r.order] }
+        let part = book.sheets[s].part.clone()
+        if reads[s].is_empty() || opened.package.find(part) is .None { continue }
+        let set: std.BTreeSet<Cell> = std.BTreeSet.new()
+        let found = Filled {}
+        for (key, i) in winners {
+            if key.0 != part { continue }
+            set.insert(key.1)
+            if orders[i].value is .Formula { .. } { found.cells.push((key.1.col, key.1.row)) }
+        }
+        find_formulas(part, opened.package.read_xml(opened.package.find(part) ?? 0)?, set, mut found, mut reads[s], mut caught)?
+    }
+    let latest = [i for (_, i) in winners]
+    latest.sort()
+    for i in latest {
+        let sheet = book.sheets[orders[i].sheet].clone()
+        let place = "${orders[i].cell.name()} on the sheet \"${sheet.name}\""
+        if orders[i].doubts.zero {
+            report.not_checked.push(solstice.NotChecked { check: "index_of_zero", part: sheet.part.clone(), reason: "$place has an INDEX with a calculated row or column. If that row or column works out to 0, Excel shows one value instead of a whole row or column." })
+        }
+        if caught[i] {
+            let why = if orders[i].doubts.strays { "can read cells that Solstice cannot place without calculating" } else { "reads a cell that holds a formula" }
+            report.not_checked.push(solstice.NotChecked { check: "circular_reference", part: sheet.part.clone(), reason: "$place $why. Solstice does not check whether the formula depends on itself through other cells. If it does, Excel cannot calculate it." })
+        }
+    }
+}

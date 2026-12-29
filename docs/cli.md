@@ -49,7 +49,7 @@ JSON fields:
 - `written`: whether `OUT` was written.
 - `edits`: one item per edit in input order with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. Each item of `parts` has a `part` and its `count`, and for PowerPoint the `slide` number. For Excel, `wrote` describes how Solstice parsed the value (such as `number 5` or `date 2026-01-05, stored as 46027`), and is absent when refused.
 - `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `unknown_slide`, `broken_edit`, `not_writable`, and the Excel kinds below.
-- `not_checked`: content Solstice did not search, or stored results that may be out of date (`recalculation`).
+- `not_checked`: content Solstice did not search, stored results that may be out of date (`recalculation`), or a new Excel formula that Solstice cannot fully check (`index_of_zero`, `circular_reference`).
 
 ### Word (`--replace`)
 
@@ -105,11 +105,16 @@ Write a formula as in the English version of Excel, with commas between argument
 
 - Formulas that can give more than one value, such as `=A1:A3*2`, or that use `FILTER`, `UNIQUE`, `SORT`, `TRANSPOSE`, or another function that returns an array. `SUMPRODUCT` and `INDEX` can calculate over a range, also with functions such as `LEN` or `MONTH`, but not with `IF`.
 - `INDIRECT` where one value is needed, unless its text is one fixed cell.
-- References to other workbooks or to several sheets at once, the space that intersects ranges, `(A1,B1)`, `A1#`, and `@`. For the current row of a table, write `Table1[[#This Row],[Price]]`.
+- References to other workbooks or to several sheets at once, such as `Data!A1:Main!B2`, the space that intersects ranges, `(A1,B1)`, `A1#`, and `@`. For the current row of a table, write `Table1[[#This Row],[Price]]`.
 - Functions from macros or add-ins, cube functions, and any other function that is not in [excel/functions.blood](../excel/functions.blood).
 - Defined names that stand for anything but one cell, a range, or a constant number, text, or boolean.
 
-Two mistakes are not caught. `INDEX` with a row or column number that comes from a cell holding 0 shows one value instead of the whole row or column, and a circle that runs over several cells is not detected.
+Solstice does not calculate, so it cannot rule out two mistakes. It writes the formula and names its cell under `not_checked`:
+
+- `index_of_zero` means that an `INDEX` has a calculated row or column, and that a 0 there would stand for a whole row or column. Excel would show one value instead. A row or column that is one call of `MATCH`, `XMATCH`, `ROW`, `ROWS`, `COLUMN`, or `COLUMNS` is never 0, so it is not listed. An `INDEX` that is a whole argument of a function such as `SUM` is not listed either, because `SUM` can take a whole row or column.
+- `circular_reference` means that the formula reads a cell that holds another formula, so it could depend on itself through other cells. The other formula can be in the workbook already or come from the same command. Solstice does not follow the formulas further, so most cells that are listed are correct. It also lists formulas whose cells depend on a calculation. Examples are `OFFSET`, `INDIRECT`, a range such as `A1:INDEX(A:A,B1)`, and a `SUMIF` whose sum range has another size than its first range.
+
+A formula that names its own cell is refused, and so is an `INDEX` with a fixed 0 where one value is needed.
 
 Excel refusal kinds:
 
@@ -125,7 +130,7 @@ Excel refusal kinds:
 | `shared_formula`, `data_table` | Other cells depend on the formula in that cell. |
 | `merged_cell` | The cell is covered by a merged cell. |
 | `table_header`, `table_totals`, `pivot_table` | The cell belongs to a table header, totals row, or pivot table. |
-| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. |
+| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. `unsupported_part` also means that the calculation chain has to go, but `[Content_Types].xml` or a `.rels` part is UTF-16. |
 
 Solstice does not evaluate formulas yet, so a new formula has no value until Excel or another program calculates the workbook. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
 

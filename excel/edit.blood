@@ -1,7 +1,7 @@
 namespace solstice.excel
 
 /// One request that names a cell and holds a value. `number` counts from 1.
-struct Order { number: u64, sheet: u64, cell: Cell, value: Value }
+struct Order { number: u64, sheet: u64, cell: Cell, value: Value, doubts: Doubts }
 
 /// What the edits did to the workbook so far. `formulas` is about the formulas that the edits did not write.
 struct Work { changes: Vec<solstice.Change> = [], gone: Vec<(u64, Cell)> = [], added: Vec<(u64, Cell)> = [], formulas: bool = false, styles: Option<Styles> = .None }
@@ -20,12 +20,12 @@ fn read_orders(opened: solstice.Opened, book: Book, requests: Vec<solstice.Reque
     for i in 0..requests.len() {
         let target = try book.resolve(requests[i].target)
         if target is .Err(r) { refuse(mut report, i + 1, r) }
-        let value = if !requests[i].value.starts_with("=") { try parse_value(requests[i].value, book.date1904) } else {
+        let value = if !requests[i].value.starts_with("=") { try { (parse_value(requests[i].value, book.date1904)?, Doubts {}) } } else {
             let .Ok(place) = target else { continue }
             try parse_formula(world, requests[i].value, place.0, place.1)
         }
         if value is .Err(r) { refuse(mut report, i + 1, r) }
-        if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v }) }
+        if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v.0, doubts: v.1 }) }
     }
     out
 }
@@ -92,6 +92,15 @@ fn formula_elsewhere(opened: solstice.Opened, edited: Vec<str>) -> bool fails { 
     false
 }
 
+/// Refuses each part that names other parts in UTF-16, because `solstice.remove_part` can only change UTF-8.
+fn refuse_wide_names(opened: solstice.Opened, mut report: solstice.EditReport) fails { solstice.Fault } {
+    for i in 0..opened.package.len() {
+        let name = std.text.ascii_lower_str(opened.package.name(i))
+        if name != "[content_types].xml" && !name.ends_with(".rels") || !solstice.is_utf16(opened.package.read_xml(i)?) { continue }
+        refuse_part(mut report, opened.package.name(i), "The edit removes the calculation chain from the file, and Solstice can only do that when this part is UTF-8, not UTF-16.")
+    }
+}
+
 fn note(mut report: solstice.EditReport, part: str, reason: str) {
     report.not_checked.push(solstice.NotChecked { check: "recalculation", part: part.clone(), reason: reason.clone() })
 }
@@ -133,7 +142,10 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
                 if styles.change()? is .Some(change) { work.changes.push(change) }
             }
             part = opened.package.related(opened.main, "calcChain")? ?? ""
-            if prune_chain(opened, work.gone, work.added)? is .Some(change) { work.changes.push(change) }
+            if prune_chain(opened, work.gone, work.added)? is .Some(change) {
+                if change.data is .None { refuse_wide_names(opened, mut report)? }
+                work.changes.push(change)
+            }
             part = opened.main.clone()
             if work.formulas || !work.added.is_empty() { work.changes.push(solstice.Change { part: opened.main.clone(), data: recalculate(opened)? }) }
         } catch {
@@ -142,6 +154,7 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
         }
         if report.problems.is_empty() { add_notes(opened, work, mut report) }
     }
+    if report.problems.is_empty() { doubt_formulas(opened, book, orders, mut report)? }
     if !report.problems.is_empty() {
         report.problems.sort_by { a, b => (a.edit ?? std.u64.MAX).cmp(b.edit ?? std.u64.MAX) }
         return []

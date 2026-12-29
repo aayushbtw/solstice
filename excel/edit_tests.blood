@@ -36,7 +36,7 @@ fn workbook(pages: Vec<Page>, before: str, after: str, more: Vec<(str, str, str)
 
 fn set(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, zip.Error, std.Malformed, std.sys.IoError } { set_in(solstice.pack(parts)?, edits)? }
 
-fn set_in(file: zip.Archive, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, zip.Error, std.Malformed, std.sys.IoError } {
+fn set_in(file: zip.Archive, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, std.Malformed, std.sys.IoError } {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("in", file.to_bytes())?
         let requests: Vec<solstice.Request> = []

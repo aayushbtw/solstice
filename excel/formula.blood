@@ -16,10 +16,16 @@ enum Kind { Empty, One { reference: bool }, Many { rows: u64, cols: u64, source:
 /// A parameter of LET or LAMBDA. `fixed` is true unless its value reads a cell.
 struct Binding { name: str, kind: Kind, fixed: bool = true }
 
-/// `fixed` is as for `Binding`.
-struct Argument { kind: Kind, text: str, fixed: bool = true }
+/// `fixed` is as for `Binding`. `call` is the function when the argument is one call and nothing else.
+struct Argument { kind: Kind, text: str, fixed: bool = true, call: str = "" }
 
-/// Copies a formula to `out` in the form that a file holds. `sheet` and `cell` are where the formula goes, and `seen` is the last place that it named.
+/// A call of a function and where it is in the text.
+struct Call { name: str = "", start: u64 = 0, end: u64 = 0 }
+
+/// What only a calculation can show about a formula. `reads` holds the places that it reads, each a sheet and an area. `strays` is set when it can also read cells that are in none of them, and `zero` when a 0 for an INDEX would give more than one value.
+struct Doubts { reads: Vec<(u64, Area)> = [], strays: bool = false, zero: bool = false }
+
+/// Copies a formula to `out` in the form that a file holds. `sheet` and `cell` are where the formula goes.
 struct Parser {
     text: str
     sheet: u64
@@ -28,11 +34,17 @@ struct Parser {
     out: str = ""
     depth: u64 = 0
     scope: Vec<Binding> = []
-    seen: Option<(u64, Area)> = .None
+    doubts: Doubts = Doubts {}
+    /// Where each INDEX starts that could get 0.
+    zeros: std.Set<u64> = std.Set.new()
+    /// The call that ended last.
+    last: Call = Call {}
     /// How often the formula has read something that can change.
     reads: u64 = 0
     /// Whether a reference is only asked for its place, as in `ROW(A1)`.
     placing: bool = false
+    /// What `read` got while `placing` was set, each with where it is in the text.
+    asked: Vec<(u64, Option<(u64, Area)>)> = []
 }
 
 fn bad_formula(message: str, fix: str) -> Refusal { Refusal { kind: "bad_formula", message: message.clone(), fix: fix.clone() } }
@@ -230,6 +242,7 @@ fn Parser.operand(mut p: Parser, w: World) -> Kind fails { Refusal } {
 fn Parser.value(mut p: Parser, w: World) -> Kind fails { Refusal } {
     let c = p.peek()
     if c == '(' { return p.group(w)? }
+    let from = p.at
     let kind = p.single(w)?
     if p.peek() != ':' { return kind }
     // Two plain cells are one place already, so one side is a function here.
@@ -237,15 +250,18 @@ fn Parser.value(mut p: Parser, w: World) -> Kind fails { Refusal } {
     p.step()
     let end = word_end(p.text, p.at)
     if byte_at(p.text, end) != '(' && parse_cell(p.text[p.at..end]) is .None || byte_at(p.text, end) == '!' { fail p.bad("There is no cell after the :", AS_FORMULA_TEXT) }
+    let next = p.at
     let right = p.single(w)?
     if !(right is .One { .. }) || !right.is_reference() { fail p.bad("There is no cell after the : before the text", AS_FORMULA_TEXT) }
+    for start in [from, next] { p.zeros.remove(start) }
+    p.read(.None)?
     .Many { rows: 0, cols: 0, source: .Reference }
 }
 
 fn Parser.single(mut p: Parser, w: World) -> Kind fails { Refusal } {
     let c = p.peek()
     if c == '"' { return p.string()? }
-    if c == '\'' { return p.quoted(w)? }
+    if c == '\'' { return p.qualified(w)? }
     if c == '{' { return p.constant()? }
     if c == '#' { return p.error()? }
     if std.text.is_ascii_digit(c) || c == '.' {
@@ -365,11 +381,39 @@ fn Parser.no_element(p: Parser) -> Refusal {
 
 /// Records a place that the formula reads.
 fn Parser.touch(mut p: Parser, sheet: u64, area: Area) fails { Refusal } {
-    p.seen = .Some((sheet, area))
     p.reads += 1
-    if !p.placing && p.cell is .Some(cell) && sheet == p.sheet && area.holds(cell) {
+    p.read(.Some((sheet, area)))?
+}
+
+/// Records what the formula reads, or None for cells that cannot be placed.
+fn Parser.read(mut p: Parser, place: Option<(u64, Area)>) fails { Refusal } {
+    if p.placing {
+        p.asked.push((p.at, place))
+        return
+    }
+    let .Some((sheet, area)) = place else {
+        p.doubts.strays = true
+        return
+    }
+    p.doubts.reads.push((sheet, area))
+    if p.cell is .Some(cell) && sheet == p.sheet && area.holds(cell) {
         fail Refusal { kind: "circular_reference", message: "The formula refers to its own cell, ${cell.name()}, at ${p.spot()} of the formula.", fix: "Leave the cell itself out of the reference." }
     }
+}
+
+/// Ends an argument that asks for a place. A calculation in it reads the cells after all.
+fn Parser.end_asking(mut p: Parser, from: u64, kind: Kind) fails { Refusal } {
+    let asked = p.asked.slice(from, p.asked.len())
+    p.asked.truncate(from)
+    if kind.is_reference() { return }
+    let at = p.at
+    p.placing = false
+    for (start, place) in asked {
+        p.at = start
+        p.read(place)?
+    }
+    p.at = at
+    p.placing = true
 }
 
 /// Reads a cell, a range, whole rows or whole columns.
@@ -397,8 +441,15 @@ fn Parser.place(mut p: Parser, sheet: u64) -> Option<Kind> fails { Refusal } {
 
 fn Parser.beyond(p: Parser, end: u64) -> Refusal { p.bad("There is ${p.text[p.at..end]}, which is beyond XFD1048576, the last cell of a sheet,", "Give a reference inside the sheet.") }
 
-/// A place after a sheet name in quotes.
-fn Parser.quoted(mut p: Parser, w: World) -> Kind fails { Refusal } {
+/// The sheet whose name comes next, and where the ! after it ends.
+fn Parser.sheet_name(p: Parser, w: World) -> (u64, u64) fails { Refusal } {
+    if p.peek() != '\'' {
+        let end = word_end(p.text, p.at)
+        let word = p.text[p.at..end].clone()
+        let sheet = w.book.sheet(word)?
+        if needs_quotes(word) { fail p.bad("The sheet name $word has no quotes", "Write '$word'! instead.") }
+        return (sheet, end + 1)
+    }
     let end = p.at + 1
     while byte_at(p.text, end) != '\'' || byte_at(p.text, end + 1) == '\'' {
         if end >= p.text.len() { fail p.bad("There is a ' without a closing '", "Close the quotes around the sheet name. Write a ' inside a name as ''.") }
@@ -409,7 +460,32 @@ fn Parser.quoted(mut p: Parser, w: World) -> Kind fails { Refusal } {
     if name.contains(":") { fail p.many_sheets() }
     if byte_at(p.text, end + 1) == ':' { fail p.many_sheets() }
     if byte_at(p.text, end + 1) != '!' { fail p.bad("There is a name in ' quotes without a ! after it", "Write 'My sheet'!A1 for a cell, or put text in \" quotes.") }
-    p.on_sheet(w, w.book.sheet(name)?, end + 2)?
+    (w.book.sheet(name)?, end + 2)
+}
+
+/// A place after a sheet name.
+fn Parser.qualified(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let (sheet, from) = p.sheet_name(w)?
+    p.on_sheet(w, sheet, from)?
+}
+
+/// Reads the rest of `Data!A1:Data!B2` after the first sheet name, or gives None when the text has another form.
+fn Parser.across(mut p: Parser, w: World, sheet: u64) -> Option<Kind> fails { Refusal } {
+    let colon = word_end(p.text, p.at)
+    let .Some(first) = parse_cell(p.text[p.at..colon]) else { return .None }
+    if byte_at(p.text, colon) != ':' || byte_at(p.text, colon + 1) != '\'' && byte_at(p.text, word_end(p.text, colon + 1)) != '!' { return .None }
+    let start = p.at
+    p.at = colon + 1
+    let (other, from) = p.sheet_name(w)?
+    let end = word_end(p.text, from)
+    if other != sheet { fail p.bad("There is a : between the sheets \"${w.book.sheets[sheet].name}\" and \"${w.book.sheets[other].name}\"", "Name the same sheet on both sides, such as Data!A1:B2, or refer to each sheet on its own.") }
+    let .Some(last) = parse_cell(p.text[from..end]) else { fail p.bad("There is no cell after the :", AS_FORMULA_TEXT) }
+    p.at = start
+    if !first.fits() || !last.fits() { fail p.beyond(end) }
+    let area = Area { top: first.row, left: first.col, bottom: first.row, right: first.col }.with(last)
+    p.touch(sheet, area)?
+    p.copy_to(end)
+    .Some(area.kind())
 }
 
 fn Parser.many_sheets(p: Parser) -> Refusal { unsupported("There is a reference to several sheets at ${p.spot()} of the formula", "Refer to each sheet on its own.") }
@@ -417,6 +493,7 @@ fn Parser.many_sheets(p: Parser) -> Refusal { unsupported("There is a reference 
 /// What comes after `Sheet1!`, which ends at `from`.
 fn Parser.on_sheet(mut p: Parser, w: World, sheet: u64, from: u64) -> Kind fails { Refusal } {
     p.copy_to(from)
+    if p.across(w, sheet)? is .Some(kind) { return kind }
     if p.place(sheet)? is .Some(kind) { return kind }
     let end = word_end(p.text, p.at)
     let next = byte_at(p.text, end)
@@ -446,13 +523,14 @@ fn Parser.definition(mut p: Parser, w: World) -> Kind fails { Refusal } {
         return .One { reference: false }
     }
     let end = word_end(p.text, 0)
-    let kind = if c == '\'' { p.quoted(w)? } else if byte_at(p.text, end) == '!' { p.on_sheet(w, w.book.sheet(p.text[0..end])?, end + 1)? } else { fail p.no_value() }
-    let from = (std.text.rfind(p.text, "!") ?? 0) + 1
-    let place = p.text[from..].clone()
-    let fixed = place.split("$").len() - 1
-    // A cell has two parts that can move and each side of 1:3 or A:C has one.
-    let corners = [parse_cell(side) is .Some(_) for side in place.split(":")]
-    if fixed != if corners[0] { 2 * corners.len() } else { corners.len() } { fail p.no_value() }
+    let (sheet, from) = if c == '\'' { p.sheet_name(w)? } else if byte_at(p.text, end) == '!' { (w.book.sheet(p.text[0..end])?, end + 1) } else { fail p.no_value() }
+    let kind = p.on_sheet(w, sheet, from)?
+    for side in p.text[from..].clone().split(":") {
+        let parts = side.split("!")
+        let place = parts[parts.len() - 1].clone()
+        // A cell has two parts that can move and each side of 1:3 or A:C has one.
+        if place.split("$").len() - 1 != if parse_cell(place) is .Some(_) { 2 } else { 1 } { fail p.no_value() }
+    }
     kind
 }
 
@@ -462,11 +540,7 @@ fn Parser.word(mut p: Parser, w: World) -> Kind fails { Refusal } {
     let next = byte_at(p.text, end)
     if next == '(' { return p.call(w, word, end)? }
     if next == ':' && (byte_at(p.text, end + 1) == '\'' || byte_at(p.text, word_end(p.text, end + 1)) == '!') { fail p.many_sheets() }
-    if next == '!' {
-        let sheet = w.book.sheet(word)?
-        if needs_quotes(word) { fail p.bad("The sheet name $word has no quotes", "Write '$word'! instead.") }
-        return p.on_sheet(w, sheet, end + 1)?
-    }
+    if next == '!' { return p.qualified(w)? }
     if next == '[' { return p.table(w, word, end)? }
     if is_boolean(word) {
         p.out.push(std.text.ascii_upper_str(word))
@@ -529,6 +603,7 @@ fn Parser.call(mut p: Parser, w: World, word: str, end: u64) -> Kind fails { Ref
     }
     if prefix != "" && prefix != f.prefix { fail p.bad("The function $name has the wrong prefix $prefix", "Write $name without a prefix.") }
     p.out.push(if f.prefix == "" { word.clone() } else { "${f.prefix}$name" })
+    let start = p.at
     p.at = end
     p.enter()?
     p.step()
@@ -537,16 +612,17 @@ fn Parser.call(mut p: Parser, w: World, word: str, end: u64) -> Kind fails { Ref
     let kind = match name {
         "LET" => p.let_values(w)?,
         "LAMBDA" => p.lambda(w)?,
-        _ => p.function(w, f)?,
+        _ => p.function(w, f, start, placing)?,
     }
     p.placing = placing
+    p.last = Call { name: name.clone(), start, end: p.at }
     p.depth -= 1
     if name == "LAMBDA" && p.peek() == '(' { return p.call_lambda(w, kind)? }
     kind
 }
 
-/// The arguments and the closing parenthesis of a function.
-fn Parser.function(mut p: Parser, w: World, known: Function) -> Kind fails { Refusal } {
+/// The arguments and the closing parenthesis of a function that starts at `start`. `placing` is as it was before the function.
+fn Parser.function(mut p: Parser, w: World, known: Function, start: u64, placing: bool) -> Kind fails { Refusal } {
     let f = known.clone()
     let args: Vec<Argument> = []
     let each: Option<Kind> = .None
@@ -556,6 +632,7 @@ fn Parser.function(mut p: Parser, w: World, known: Function) -> Kind fails { Ref
     while p.peek() != ')' || !args.is_empty() {
         let from = p.at
         let reads = p.reads
+        let asked = p.asked.len()
         let kind: Kind = .Empty
         if p.peek() != ',' && p.peek() != ')' { kind = p.expression(w)? }
         if f.name == "AGGREGATE" && args.len() == 2 { f = p.aggregate(args[0].text)? }
@@ -563,7 +640,11 @@ fn Parser.function(mut p: Parser, w: World, known: Function) -> Kind fails { Ref
         if takes == 's' && kind is .Many { .. } && EACH_CELL.split(" ").contains(f.name) {
             each = .Some(combined(each ?? .One { reference: false }, kind))
         } else if takes != 0 { check_argument(f.name, args.len() + 1, takes, kind)? }
-        args.push(Argument { kind, text: p.text[from..p.at].trim().clone(), fixed: p.reads == reads })
+        if p.placing { p.end_asking(asked, kind)? }
+        let call = if p.last.start == from && p.text[p.last.end..p.at].trim() == "" { p.last.name.clone() } else { "" }
+        // The result of these two has the size of an argument.
+        if call == "INDEX" && (takes == 'v' || takes == 'a') && f.name != "INDEX" && f.name != "XLOOKUP" { p.zeros.remove(from) }
+        args.push(Argument { kind, text: p.text[from..p.at].trim().clone(), fixed: p.reads == reads, call })
         if p.peek() == ')' { break }
         if p.peek() != ',' { fail p.no_end() }
         p.step()
@@ -571,6 +652,9 @@ fn Parser.function(mut p: Parser, w: World, known: Function) -> Kind fails { Ref
     }
     if !f.takes_count(args.len()) { fail p.bad("${f.name} takes ${f.counts()}, not ${args.len()}, before the )", "Give the arguments that ${f.name} needs.") }
     p.step()
+    p.placing = placing
+    if strays(f.name, args) { p.read(.None)? }
+    if f.name == "INDEX" && zero_widens(args) { p.zeros.insert(start) }
     each ?? result_of(f.name, args)
 }
 
@@ -603,7 +687,32 @@ fn check_argument(name: str, number: u64, takes: u8, kind: Kind) fails { Refusal
 fn Argument.is_zero(a: Argument) -> bool {
     if a.kind is .Empty { return true }
     // `inf` can be a parameter, but `parse_f64` reads it as a number.
-    if !std.text.is_ascii_alpha(byte_at(a.text, 0)) && (try std.num.parse_f64(a.text)).ok() is .Some(n) { n < 1.0 } else { a.fixed }
+    if (try std.num.parse_f64(a.text)).ok() is .Some(n) && n >= 1.0 && n <= 1_048_576.0 { false } else { a.fixed }
+}
+
+/// Whether the index could work out to 0. The functions here never give 0.
+fn Argument.can_be_zero(a: Argument) -> bool { !a.fixed && !"MATCH XMATCH ROW ROWS COLUMN COLUMNS".split(" ").contains(a.call) }
+
+/// Whether a 0 for one of the indexes would make the result of INDEX more than one cell.
+fn zero_widens(args: Vec<Argument>) -> bool {
+    let (rows, cols) = args[0].kind.shape()
+    if args.len() == 2 { return args[1].can_be_zero() && (rows != 1 || cols != 1) }
+    args[1].can_be_zero() && rows != 1 || args[2].can_be_zero() && cols != 1
+}
+
+/// Whether the function can read cells that none of its arguments names.
+fn strays(name: str, args: Vec<Argument>) -> bool {
+    match name {
+        "OFFSET" | "INDIRECT" => true,
+        // Without a reference it is about the cell that changed last.
+        "CELL" => args.len() == 1 && !std.text.eq_fold(args[0].text, "\"filename\""),
+        // The third range grows or shrinks to the size of the first or the second.
+        "SUMIF" | "AVERAGEIF" | "LOOKUP" if args.len() == 3 && args[2].kind.is_reference() => {
+            let (r, c) = args[if name == "LOOKUP" { 1 } else { 0 }].kind.shape()
+            r == 0 || c == 0 || (r, c) != args[2].kind.shape()
+        },
+        _ => false,
+    }
 }
 
 fn indexed(args: Vec<Argument>) -> Kind {
@@ -852,7 +961,7 @@ fn Parser.table(mut p: Parser, w: World, word: str, open: u64) -> Kind fails { R
 }
 
 /// Reads VALUE, which starts with `=`, for one cell.
-fn parse_formula(w: World, value: str, sheet: u64, cell: Cell) -> Value fails { Refusal } {
+fn parse_formula(w: World, value: str, sheet: u64, cell: Cell) -> (Value, Doubts) fails { Refusal } {
     let p = Parser { text: value[1..].clone(), sheet, cell: .Some(cell) }
     try { solstice.refuse_banned(p.text)? } catch { solstice.Refused { why } => fail bad_formula(why, "Remove that character.") }
     if p.text.contains("\r") { fail bad_formula("The formula has a carriage return.", "Use only line feeds in the formula.") }
@@ -867,5 +976,5 @@ fn parse_formula(w: World, value: str, sheet: u64, cell: Cell) -> Value fails { 
     for i in 0..text.len() {
         if escape_at(text, i) is .Some(_) { fail unsupported("The formula has \"${text[i..i + 7]}\", which Excel reads as an escaped character", "Split that text and join the parts with &.") }
     }
-    .Formula(text)
+    (.Formula(text), Doubts { zero: !p.zeros.is_empty(), ..p.doubts })
 }
