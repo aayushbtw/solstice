@@ -1,12 +1,20 @@
 namespace solstice
 
-priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } {
+/// Leaves `w:pPr` open for the properties that come after the page break.
+priv fn open_properties(mut w: WordWriter, style: Option<str>) fails { Refused } {
     open_element(mut w.x, "w:p", [])?
-    if style is .None && !w.pending_page_break { return }
     open_element(mut w.x, "w:pPr", [])?
     if style is .Some(id) { leaf(mut w.x, "w:pStyle", [("w:val", id.clone())])? }
     if w.pending_page_break { leaf(mut w.x, "w:pageBreakBefore", [])? }
     w.pending_page_break = false
+}
+
+priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } {
+    if style is .None && !w.pending_page_break {
+        open_element(mut w.x, "w:p", [])?
+        return
+    }
+    open_properties(mut w, style)?
     close_element(mut w.x)
 }
 

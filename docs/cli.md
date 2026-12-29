@@ -230,11 +230,28 @@ Blocks supported today:
 | `paragraph` | `type`, `text` | `text` is a string or list of spans. Single `\n` line breaks are allowed. Empty lines are refused. |
 | `quote` | `type`, `text` | `text` is a string or list of spans, with the same rules for line breaks as `paragraph`. To name a source, write it in `text` on a new line after the words. |
 | `code` | `type`, `text` | `text` is one plain string. Spaces, tabs, empty lines, and Markdown marks print as written. `\r\n` becomes `\n`. Other control characters are refused. |
+| `list` | `type`, `style`, `items`, optional `start` | `style` is `"bullet"` or `"number"`. `start` is `1` to `32767`, for `"number"` lists only, and defaults to `1`. |
 | `page_break` | `type` | Starts the next block on a new page. Refused at the start of an empty page, after another `page_break`, or at the end of `content`. |
 
-Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including lists, tables, images, links, footnotes, headers, footers, and tables of contents.
+Each entry in `items` is a string, a list of strings and spans, or an object with `text` and `items` for an inner list. That object also accepts optional `style` and `start`, and `style` defaults to the style of the list around it. Lists nest up to 3 levels, and each `"number"` list starts again at `1` or at `start`. Put `[ ]` around a single span object. Single `\n` line breaks are allowed in an item. Empty lines, empty items, and empty lists are refused.
 
-Where spans are allowed (`subtitle`, `heading.text`, `paragraph.text`, and `quote.text`), `text` accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused, and so is a paragraph line that starts with a mark such as `- `, `> `, or `# `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused in these fields.
+```json
+{
+  "type": "list",
+  "style": "number",
+  "items": [
+    "Close the gate",
+    {"text": "Check the quay", "style": "bullet", "items": [
+      ["Lock the ", {"text": "hatch", "bold": true}],
+      "Check the seal"
+    ]}
+  ]
+}
+```
+
+Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including tables, images, links, footnotes, headers, footers, and tables of contents.
+
+Where spans are allowed (`subtitle`, `heading.text`, `paragraph.text`, `quote.text`, and list item `text`), `text` accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
 
 Exit codes:
 
@@ -245,7 +262,7 @@ Exit codes:
 JSON fields:
 
 - `schema`, `file`, `output`, `exit`: format version (`1`), input path, output path, and exit status.
-- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `quotes`, `code_blocks`, excluding the title and subtitle). Absent when nothing was written.
+- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `quotes`, `code_blocks`, excluding the title and subtitle). `lists` counts `list` blocks, not inner lists. Absent when nothing was written.
 - `problems`: items with `kind`, `at` (path in the description such as `content[0].text`, or `""` for the whole file), optional 1-based `line`, `message`, and `fix`.
 - `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
 - `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown) and `fonts` (names the fonts used and states that none are embedded).

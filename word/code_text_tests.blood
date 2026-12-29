@@ -18,7 +18,7 @@ test "each mistake in code has a fix" {
         (r#"["if a:", "\tb()", "", "c"]"#, r#""if a:\n\tb()\n\nc""#), (r#"["if a:\n", "  b()"]"#, r#""if a:\n  b()""#), (r#"["a\nb", "c\r\n", "d", ""]"#, r#""a\nb\nc\nd\n""#),
         (r#"["a = ", {"text": "1", "bold": true}]"#, r#""a = 1""#), (r#"[{"text": "a"}, {"type": "br"}, {"type": "span", "text": "b", "bold": true}]"#, r#""a\nb""#),
     ] { rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $want. A code block has no styles of its own." }) }
-    for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "footnote": "b"}, "c"]"#, r#"["a", {"text": "b", "link": "https://example.com"}]"#, "[\"${"a".repeat(2_100)}\"]"] {
+    for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "type": "b()"}]"#, r#"[{"text": "a", "break": true}, "b"]"#, r#"[{"text": "a", "footnote": "b"}, "c"]"#, r#"["a", {"text": "b", "link": "https://example.com"}]"#, "[\"${"a".repeat(2_100)}\"]"] {
         rows.push(Row { json: json.clone(), want: "$is_list | $generic" })
     }
     rows.push(Row { json: r#"{"text": "a"}"#, want: "$is_object | Write the code as one text in quotes: \"a\". A code block has no styles of its own." })

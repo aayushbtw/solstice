@@ -51,6 +51,7 @@ pub struct CodeBlock { pub text: str }
 pub enum Body {
     Heading(HeadingBlock)
     Paragraph(ParagraphBlock)
+    List(ListBlock)
     Quote(QuoteBlock)
     Code(CodeBlock)
 }
@@ -109,6 +110,7 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
         solstice.Shape { name: "quote", fields: [field("type", "\"quote\"", true), field("text", quote_rule().example, true)], hints: all_hints([renamed(["quote"], "text"), advised(["author", "source", "cite", "citation", "attribution", "by"], PUT_IN_QUOTE), advised(["style"], LOOKS), text_hints()]) },
         solstice.Shape { name: "code", fields: [field("type", "\"code\"", true), field("text", CODE_TEXT, true)], hints: code_hints() },
         solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: advised(["text", "content"], "Put the text in a paragraph block after the page break.") },
+        list_shape(),
     ]
 }
 
@@ -191,7 +193,7 @@ priv fn read_code_block(mut d: solstice.Description, o: solstice.Object) -> Opti
 
 priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after: Vec<Rank>) {
     let fix = match d.kind(v) {
-        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else { "Put it in a paragraph block, such as $PARAGRAPH." },
+        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else if has_inner_marks(d.string(v) ?? "") { NESTED_LINES } else { "Put it in a paragraph block, such as $PARAGRAPH." },
         .Array => "Put its blocks in the outer list, in its place.",
         _ => "Write a block in its place, such as $PARAGRAPH.",
     }
@@ -219,6 +221,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
         let body: Option<Body> = if o is .Some(found) {
             match found.shape.name {
                 "heading" => read_heading(mut d, v, found, mut outline),
+                "list" => read_list(mut d, found),
                 "quote" => read_quote(mut d, found),
                 "code" => read_code_block(mut d, found),
                 _ => read_paragraph(mut d, v, found, mut outline),

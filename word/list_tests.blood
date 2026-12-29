@@ -1,0 +1,94 @@
+namespace solstice
+
+const MIXED_LISTS: str = r#"
+    {"type": "paragraph", "text": "Before you fly:"},
+    {"type": "list", "style": "bullet", "items": [
+        {"text": ["Tie the ", {"text": "north", "bold": true}, " line"], "style": "number", "items": ["Pull", {"text": "Lock\nand check", "style": "bullet", "items": ["Pin", "Ring"]}]},
+        {"text": "Tie the south line", "style": "number", "items": ["Pull"]},
+        {"text": "Pack", "items": [{"text": "Tail", "items": ["Bow"]}]}
+    ]}"#
+
+const RESTARTS: str = r#"
+    {"type": "list", "style": "number", "items": ["a", {"text": "b", "items": [{"text": "c", "start": 3, "items": ["d"]}]}]},
+    {"type": "paragraph", "text": "e"},
+    {"type": "list", "style": "number", "start": 7, "items": ["f"]},
+    {"type": "list", "style": "number", "items": ["g"]}"#
+
+const AFTER_BREAK: str = r#"{"type": "paragraph", "text": "a"}, {"type": "page_break"}, {"type": "list", "style": "bullet", "items": ["b", "c"]}"#
+
+fn item_xml(style: str, before: str, level: u64, num: u64, runs: str) -> str {
+    "<w:p><w:pPr><w:pStyle w:val=\"$style\"/>$before<w:numPr><w:ilvl w:val=\"$level\"/><w:numId w:val=\"$num\"/></w:numPr></w:pPr>$runs</w:p>"
+}
+
+fn plain_item(style: str, level: u64, num: u64, text: str) -> str { item_xml(style, "", level, num, "<w:r><w:t>$text</w:t></w:r>") }
+
+fn numbering_of(json: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } { part_text(build_text(json)?.package, "word/numbering.xml")? }
+
+fn restart_xml(num: u64, level: u64, start: u64) -> str {
+    "<w:num w:numId=\"$num\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"$level\"><w:startOverride w:val=\"$start\"/></w:lvlOverride></w:num>"
+}
+
+const BASE_NUMS: str = "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>"
+
+test "documents with lists pass the file checks in both themes" {
+    for (name, content) in [("mixed", MIXED_LISTS), ("restarts", RESTARTS), ("after a break", AFTER_BREAK)] {
+        for theme in ["clean", "classic"] {
+            let data = build_text(describe("\"theme\": \"$theme\", ", content))?.package.archive.to_bytes()
+            std.r#test.assert_eq_str("$name, $theme", std.text.join(file_checks(data), "\n"), "")
+            std.r#test.assert_eq("$name, $theme", check("list.docx", data).exit, 0)
+        }
+    }
+}
+
+test "items are paragraphs with the style, level and number of their list" {
+    let runs = "<w:r><w:t xml:space=\"preserve\">Tie the </w:t></w:r><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>north</w:t></w:r><w:r><w:t xml:space=\"preserve\"> line</w:t></w:r>"
+    let want: Vec<str> = [
+        "<w:p><w:r><w:t>Before you fly:</w:t></w:r></w:p>",
+        item_xml("ListBullet", "", 0, 1, runs), plain_item("ListNumber", 1, 3, "Pull"),
+        item_xml("ListNumber", "", 1, 3, "<w:r><w:t>Lock</w:t><w:br/><w:t>and check</w:t></w:r>"), plain_item("ListBullet", 2, 1, "Pin"), plain_item("ListBullet", 2, 1, "Ring"),
+        plain_item("ListBullet", 0, 1, "Tie the south line"), plain_item("ListNumber", 1, 4, "Pull"),
+        plain_item("ListBullet", 0, 1, "Pack"), plain_item("ListBullet", 1, 1, "Tail"), plain_item("ListBullet", 2, 1, "Bow"),
+    ]
+    let json = describe("\"show_title\": false, ", MIXED_LISTS)
+    std.r#test.assert_eq_str("body", body_of(json)?, std.text.join(want, ""))
+    assert numbering_of(json)?.ends_with("$BASE_NUMS${restart_xml(3, 1, 1)}${restart_xml(4, 1, 1)}</w:numbering>")
+}
+
+test "every number list starts anew, at its own level and number" {
+    let want: Vec<str> = [
+        plain_item("ListNumber", 0, 3, "a"), plain_item("ListNumber", 0, 3, "b"), plain_item("ListNumber", 1, 4, "c"), plain_item("ListNumber", 2, 5, "d"),
+        "<w:p><w:r><w:t>e</w:t></w:r></w:p>", plain_item("ListNumber", 0, 6, "f"), plain_item("ListNumber", 0, 7, "g"),
+    ]
+    let json = describe("\"show_title\": false, ", RESTARTS)
+    std.r#test.assert_eq_str("body", body_of(json)?, std.text.join(want, ""))
+    let restarts = "${restart_xml(3, 0, 1)}${restart_xml(4, 1, 1)}${restart_xml(5, 2, 3)}${restart_xml(6, 0, 7)}${restart_xml(7, 0, 1)}"
+    assert numbering_of(json)?.ends_with("$BASE_NUMS$restarts</w:numbering>")
+}
+
+test "the first item takes the page break" {
+    let got = body_of(describe("\"show_title\": false, ", AFTER_BREAK))?
+    let first = item_xml("ListBullet", "<w:pageBreakBefore/>", 0, 1, "<w:r><w:t>b</w:t></w:r>")
+    std.r#test.assert_eq_str("body", got, "<w:p><w:r><w:t>a</w:t></w:r></w:p>$first${plain_item("ListBullet", 0, 1, "c")}")
+}
+
+test "each list block is counted once, and items are no paragraphs" {
+    let counts = build_text(describe("", "$MIXED_LISTS, $RESTARTS"))?.counts
+    assert counts.lists == 4 && counts.paragraphs == 2
+    assert counts.line() == "A4 portrait, 0 headings, 2 paragraphs, 4 lists, 0 quotes, 0 code blocks."
+}
+
+test "marks and indents of all nine levels are in the numbering part, and each style names its list" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let levels = ["${b.val(s, "w:numFmt")} ${b.val(s, "w:lvlText")} ${value_under(b, s, ["w:pPr", "w:ind"], "w:left")} ${value_under(b, s, ["w:pPr", "w:ind"], "w:hanging")}" for s in b.all("w:lvl")]
+        let want: Vec<str> = []
+        for i in 0u64..9u64 { want.push("bullet ${["•", "–", "•"][i % 3]} ${450 * (i + 1)} 450") }
+        for i in 0u64..9u64 { want.push("${["decimal", "lowerLetter", "lowerRoman"][i % 3]} %${i + 1}. ${450 * (i + 1)} 450") }
+        std.r#test.assert_eq_str("levels", std.text.join(levels, "\n"), std.text.join(want, "\n"))
+        for (id, num) in [("ListBullet", "1"), ("ListNumber", "2")] {
+            let .Some(style) = style_with_id(b, id, "paragraph") else { fail std.NotFound {} }
+            std.r#test.assert_eq_str(id, value_under(b, style, ["w:pPr", "w:numPr", "w:numId"], "w:val"), num)
+            std.r#test.assert_eq_str(id, value_under(b, style, ["w:pPr", "w:spacing"], "w:after"), "80")
+        }
+    }
+}

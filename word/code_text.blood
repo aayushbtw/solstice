@@ -27,7 +27,9 @@ priv fn code_piece(d: solstice.Description, item: solstice.Value) -> Option<str>
     let holds_more = false
     for field in d.children(item) {
         let name = known_name(d, field, [])
-        if name != "text" && name != "type" && !(d.kind(field) is .Bool | .Null) { holds_more = true }
+        let is_flag = STYLES.contains(name) && d.kind(field) is .Bool || d.raw(field) == "false" || d.kind(field) is .Null
+        let is_kind = name == "type" && ["text", "span"].any({ kind => d.string(field) == .Some(kind.clone()) })
+        if name != "text" && !is_flag && !is_kind { holds_more = true }
     }
     if texts.len() == 1 && !holds_more { d.string(texts[0]).map({ move text => text.replace("\r\n", "\n") }) } else { .None }
 }

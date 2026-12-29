@@ -1,0 +1,80 @@
+namespace solstice
+
+const BULLET_NUM: u64 = 1
+const NUMBER_NUM: u64 = 2
+const ITEM_INDENT: u64 = 450
+
+/// A list that counts its items. `level` counts from 0.
+@derive(Copy)
+struct NumberList { level: u64, start: u64 }
+
+priv fn write_num(mut x: XmlWriter, level: Option<u64>, num: u64) fails { Refused } {
+    open_element(mut x, "w:numPr", [])?
+    if level is .Some(n) { leaf(mut x, "w:ilvl", [("w:val", "$n")])? }
+    leaf(mut x, "w:numId", [("w:val", "$num")])?
+    close_element(mut x)
+}
+
+priv fn write_levels(mut x: XmlWriter, id: u64, nsid: str, looks: Vec<(str, str)>) fails { Refused } {
+    open_element(mut x, "w:abstractNum", [("w:abstractNumId", "$id")])?
+    leaf(mut x, "w:nsid", [("w:val", nsid.clone())])?
+    leaf(mut x, "w:multiLevelType", [("w:val", "multilevel")])?
+    for i in 0u64..9u64 {
+        let (format, text) = looks[i % looks.len()].clone()
+        open_element(mut x, "w:lvl", [("w:ilvl", "$i")])?
+        leaf(mut x, "w:start", [("w:val", "1")])?
+        leaf(mut x, "w:numFmt", [("w:val", format.clone())])?
+        leaf(mut x, "w:lvlText", [("w:val", if format == "bullet" { text.clone() } else { "%${i + 1}." })])?
+        leaf(mut x, "w:lvlJc", [("w:val", "left")])?
+        open_element(mut x, "w:pPr", [])?
+        leaf(mut x, "w:ind", [("w:left", "${ITEM_INDENT * (i + 1)}"), ("w:hanging", "$ITEM_INDENT")])?
+        close_element(mut x)
+        close_element(mut x)
+    }
+    close_element(mut x)
+}
+
+priv fn write_instance(mut x: XmlWriter, num: u64, levels: u64, restart: Option<NumberList>) fails { Refused } {
+    open_element(mut x, "w:num", [("w:numId", "$num")])?
+    leaf(mut x, "w:abstractNumId", [("w:val", "$levels")])?
+    if restart is .Some(list) {
+        open_element(mut x, "w:lvlOverride", [("w:ilvl", "${list.level}")])?
+        leaf(mut x, "w:startOverride", [("w:val", "${list.start}")])?
+        close_element(mut x)
+    }
+    close_element(mut x)
+}
+
+priv fn numbering_part(lists: Vec<NumberList>) -> Vec<u8> fails { Refused } {
+    let x = word_part("w:numbering")?
+    write_levels(mut x, 0, "3A5C1E01", [("bullet", "•"), ("bullet", "–"), ("bullet", "•")])?
+    write_levels(mut x, 1, "3A5C1E02", [("decimal", ""), ("lowerLetter", ""), ("lowerRoman", "")])?
+    write_instance(mut x, BULLET_NUM, 0, .None)?
+    write_instance(mut x, NUMBER_NUM, 1, .None)?
+    for i in 0..lists.len() { write_instance(mut x, NUMBER_NUM + 1 + i, 1, .Some(lists[i]))? }
+    finish_xml(move x)
+}
+
+priv fn write_items(mut w: WordWriter, list: solstice.word.ListBlock, level: u64) fails { Refused } {
+    let (style, num): (str, u64) = match list.style {
+        .Bullet => ("ListBullet", BULLET_NUM),
+        // Word goes on counting in lists that share a w:num, so each list has its own.
+        .Number => {
+            w.number_lists.push(NumberList { level, start: list.start })
+            ("ListNumber", NUMBER_NUM + w.number_lists.len())
+        },
+    }
+    for item in list.items {
+        open_properties(mut w, .Some(style.clone()))?
+        write_num(mut w.x, .Some(level), num)?
+        close_element(mut w.x)
+        write_runs(mut w, item.text)?
+        close_element(mut w.x)
+        if item.inner is .Some(inner) { write_items(mut w, inner, level + 1)? }
+    }
+}
+
+priv fn write_list(mut w: WordWriter, block: solstice.word.ListBlock) fails { Refused } {
+    write_items(mut w, block, 0)?
+    w.counts.lists += 1
+}
