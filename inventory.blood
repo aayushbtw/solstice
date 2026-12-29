@@ -32,7 +32,6 @@ struct Piece {
 /// `pieces` are in zip order, with the package itself last.
 struct Inventory { format: Format, main: u64, pieces: Vec<Piece> }
 
-/// What the element that opened an item is, where that matters for the elements inside it.
 @derive(Copy, Eq)
 enum Role { Plain, SheetShape, Frame, Inline, Vml, Object, Control, Form }
 
@@ -126,7 +125,6 @@ fn Scan.sheet(mut s: Scan, r: Reader) {
     }
 }
 
-/// Shapes, pictures and frames in every drawing namespace, and the labels inside them.
 fn Scan.drawing(mut s: Scan, r: Reader) {
     let tag = r.tag()
     match tag.local {
@@ -260,7 +258,6 @@ fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, move dat
     p.scanned = true
 }
 
-/// Reads every part that any chain of links reaches.
 fn Inventory.read(file: Opened, format: Format) -> Inventory fails { Fault } {
     let package = file.package
     let count = package.len()
@@ -309,7 +306,7 @@ fn Inventory.named_kinds(inv: Inventory) -> std.BTreeSet<str> {
     kinds
 }
 
-/// Marks the parts that links in use reach from the package, and the items that only show when another part names them.
+/// Marks the parts that links in use reach from the package, and clears `whole` on items whose `anchor` no such part names.
 fn Inventory.mark_live(mut inv: Inventory, named: std.BTreeSet<str>) {
     let queue: Vec<u64> = [inv.pieces.len() - 1]
     inv.pieces[queue[0]].live = true

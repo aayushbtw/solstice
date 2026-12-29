@@ -3,7 +3,6 @@ namespace solstice
 const OPEN: str = "http://schemas.openxmlformats.org"
 const MS: str = "http://schemas.microsoft.com/office"
 
-/// Declares every prefix that the test files use.
 const PREFIXES: str = "xmlns:w=\"$OPEN/wordprocessingml/2006/main\" xmlns:p=\"$OPEN/presentationml/2006/main\" xmlns:a=\"$OPEN/drawingml/2006/main\" xmlns:r=\"$REL\" xmlns:c=\"$OPEN/drawingml/2006/chart\" xmlns:cx=\"$MS/drawing/2014/chartex\" xmlns:pic=\"$OPEN/drawingml/2006/picture\" xmlns:wp=\"$OPEN/drawingml/2006/wordprocessingDrawing\" xmlns:xdr=\"$OPEN/drawingml/2006/spreadsheetDrawing\" xmlns:cdr=\"$OPEN/drawingml/2006/chartDrawing\" xmlns:dgm=\"$OPEN/drawingml/2006/diagram\" xmlns:mc=\"$OPEN/markup-compatibility/2006\" xmlns:wps=\"$MS/word/2010/wordprocessingShape\" xmlns:wpg=\"$MS/word/2010/wordprocessingGroup\" xmlns:wpc=\"$MS/word/2010/wordprocessingCanvas\" xmlns:p14=\"$MS/powerpoint/2010/main\" xmlns:p188=\"$MS/powerpoint/2018/8/main\" xmlns:a14=\"$MS/drawing/2010/main\" xmlns:sle=\"$MS/drawing/2010/slicer\" xmlns:tsle=\"$MS/drawing/2012/timeslicer\" xmlns:x14=\"$MS/spreadsheetml/2009/9/main\" xmlns:x15=\"$MS/spreadsheetml/2010/11/main\" xmlns:xm=\"$MS/excel/2006/main\" xmlns:v=\"urn:schemas-microsoft-com:vml\""
 
 fn xml_part(path: str, root: str, inner: str) -> testdata.Part { part(path, "<$root $PREFIXES>$inner</$root>") }
@@ -16,7 +15,6 @@ fn zipped(parts: Vec<testdata.Part>) -> Vec<u8> fails { zip.Error } {
     archive.to_bytes()
 }
 
-/// The parts with `old` replaced in the part at `path`, which must hold it.
 fn swap(parts: Vec<testdata.Part>, path: str, old: str, new: str) -> Vec<testdata.Part> needs { std.test.Asserts } {
     std.r#test.assert_msg(parts.any({ p => p.path == path && p.text.contains(old) }), "$path does not hold $old")
     [part(p.path, if p.path == path { p.text.replace(old, new) } else { p.text }) for p in parts]
@@ -26,7 +24,6 @@ fn without_parts(parts: Vec<testdata.Part>, paths: Vec<str>) -> Vec<testdata.Par
 
 fn diff_parts(old: Vec<testdata.Part>, new: Vec<testdata.Part>) -> DiffReport fails { zip.Error } { diff("old", zipped(old)?, "new", zipped(new)?) }
 
-/// Each lost item as `kind|part|id|name`, one a line.
 fn losses(old: Vec<testdata.Part>, new: Vec<testdata.Part>) -> str fails { zip.Error } {
     let r = diff_parts(old, new)?
     if r.exit == 2 { return "exit 2: ${r.not_checked[0].reason}" }
@@ -34,7 +31,6 @@ fn losses(old: Vec<testdata.Part>, new: Vec<testdata.Part>) -> str fails { zip.E
     std.text.join(["${l.kind}|${l.part}|${l.id}|${l.name}" for l in r.lost], "\n")
 }
 
-/// Cuts each text from its part and expects exactly that loss.
 fn check_cuts(parts: Vec<testdata.Part>, cuts: Vec<(str, str, str)>) needs { std.test.Asserts } fails { zip.Error } {
     std.r#test.assert_eq_str("same file", losses(parts, parts)?, "")
     for (path, cut, want) in cuts { std.r#test.assert_eq_str(cut, losses(parts, swap(parts, path, cut, ""))?, want) }
@@ -288,7 +284,6 @@ test "a dropped calculation chain and a changed VML part are named as not checke
     assert [n.part.clone() for n in r.not_checked if n.part != ""] == ["xl/calcChain.xml", "xl/drawings/vmlDrawing1.vml"]
 }
 
-/// The same parts with the addresses that Strict files use.
 fn strict_parts(parts: Vec<testdata.Part>) -> Vec<testdata.Part> {
     let to = "http://purl.oclc.org/ooxml"
     [part(p.path, p.text.replace("$OPEN/officeDocument/2006", "$to/officeDocument").replace("$OPEN/drawingml/2006", "$to/drawingml").replace("$OPEN/wordprocessingml/2006", "$to/wordprocessingml").replace(SHEET_NS, "$to/spreadsheetml/main").replace(SLIDE_NS, "$to/presentationml/main")) for p in parts]

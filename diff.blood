@@ -33,7 +33,6 @@ pub fn DiffReport.text(r: DiffReport) -> str {
     text_of_lines(lines)
 }
 
-/// Which old thing became which new thing. Each new one is taken once.
 struct Pairs { partner: Vec<Option<u64>>, taken: Vec<bool> }
 
 fn Pairs.new(old: u64, new: u64) -> Pairs { Pairs { partner: Vec.filled(old, .None), taken: Vec.filled(new, false) } }
@@ -112,7 +111,6 @@ fn pair_items(old: Inventory, new: Inventory, parts: Pairs, olds: Vec<Spot>, new
     pairs
 }
 
-/// The parts that lost items use, which are not listed again on their own.
 fn used_by_lost(old: Inventory, spots: Vec<Spot>, items: Pairs) -> Vec<bool> {
     let used = Vec.filled(old.pieces.len(), false)
     let diagrams = Vec.filled(old.pieces.len(), false)
@@ -174,7 +172,6 @@ fn unreadable(file: str, part: str, why: str) -> NotChecked {
     NotChecked { check: "diff", part: part.clone(), reason: "$file cannot be read. $why" }
 }
 
-/// The inventory of a file, or why there is none.
 fn take_inventory(file: str, data: [u8]) -> Result<Inventory, NotChecked> {
     try {
         let opened = open(data)?
@@ -201,7 +198,6 @@ fn compare(before: str, move old: Result<Inventory, NotChecked>, after: str, mov
     DiffReport { before: before.clone(), after: after.clone(), exit: 2, not_checked }
 }
 
-/// What `before` holds that `after` does not.
 priv fn diff(before: str, old: [u8], after: str, new: [u8]) -> DiffReport {
     compare(before, take_inventory(before, old), after, take_inventory(after, new))
 }
