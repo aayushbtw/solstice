@@ -2,6 +2,9 @@ namespace solstice.word
 
 const ADVANCED: str = "File > Info > Properties > Advanced Properties > Summary"
 
+/// How many bytes of relationships and properties one check unpacks from all embedded files together.
+const MAX_EMBEDDED_BYTES: u64 = 16_777_216
+
 enum Kind {
     Insertion { mark: str }
     Deletion { mark: str }
@@ -9,7 +12,7 @@ enum Kind {
     Formatting { element: str }
     Comment { id: str, part: str, referenced: bool }
     Hidden { direct: bool }
-    Property { kind: str, element: str, place: str }
+    Property { kind: str, element: str, place: str, inner: str }
     Person
 }
 
@@ -337,12 +340,19 @@ fn problem(part: str, f: Found) -> solstice.Problem {
                 "A style or the document defaults hide this text. In Word, delete the text or clear Hidden in the Font dialog. In the XML, remove the run, or add <w:vanish w:val=\"0\"/> to its w:rPr to make the text visible."
             },
         ),
-        .Property { kind, element, place } => {
+        .Property { kind, element, place, inner } => {
             severity = "warning"
-            (
-                kind.clone(), "The document properties name ${quoted(f.detail)} in $element.",
-                "If the name must not be shared, clear it in Word under $place, or empty the $element element in $part.",
-            )
+            if inner == "" {
+                (
+                    kind.clone(), "The document properties name ${quoted(f.detail)} in $element.",
+                    "If the name must not be shared, clear it in Word under $place, or empty the $element element in $part.",
+                )
+            } else {
+                (
+                    kind.clone(), "The document properties of this embedded file name ${quoted(f.detail)} in $element.",
+                    "If the name must not be shared, empty the $element element in $inner inside $part.",
+                )
+            }
         },
         .Person => {
             severity = "warning"
@@ -355,8 +365,8 @@ fn problem(part: str, f: Found) -> solstice.Problem {
     solstice.Problem { check: "leftovers", kind, part: part.clone(), paragraph: f.paragraph, detail: f.detail.clone(), severity, message, fix }
 }
 
-/// What the current element is as a document property.
-fn property_of(r: solstice.Reader) -> Option<Kind> {
+/// What the current element is as a document property. `inner` is its part when that is inside an embedded file, or "".
+fn property_of(r: solstice.Reader, inner: str) -> Option<Kind> {
     let tag = r.tag()
     let (kind, element, place) = match tag.local {
         "creator" if tag.space is .DublinCore => ("author_name", "dc:creator", "File > Info"),
@@ -365,10 +375,10 @@ fn property_of(r: solstice.Reader) -> Option<Kind> {
         "Company" if tag.space is .ExtendedProperties && r.inside(1, .ExtendedProperties, "Properties") => ("company_name", "Company", ADVANCED),
         _ => return .None,
     }
-    .Some(.Property { kind, element, place })
+    .Some(.Property { kind, element, place, inner: inner.clone() })
 }
 
-fn read_properties(part: str, move data: Vec<u8>) -> Vec<Found> fails { solstice.Fault } {
+fn read_properties(part: str, move data: Vec<u8>, inner: str) -> Vec<Found> fails { solstice.Fault } {
     let found: Vec<Found> = []
     let reader = solstice.Reader.new(part, move data)?
     let text = ""
@@ -377,7 +387,7 @@ fn read_properties(part: str, move data: Vec<u8>) -> Vec<Found> fails { solstice
             .End => break,
             .Open => text = "",
             .Text { text: more } => text.push(more),
-            .Close => if text.trim() != "" && property_of(reader) is .Some(kind) { found.push(Found { kind, detail: text.clone() }) },
+            .Close => if text.trim() != "" && property_of(reader, inner) is .Some(kind) { found.push(Found { kind, detail: text.clone() }) },
         }
     }
     found
@@ -464,14 +474,58 @@ fn leftovers_in(package: solstice.Package, main: str, roots: Vec<solstice.Root>,
     problems
 }
 
+/// Takes the stated size of a part, which reading it cannot exceed, from `left`. Uses up `left` when it is too small.
+fn charge(package: solstice.Package, index: u64, mut left: u64) -> bool {
+    let size = package.archive.entries()[index].uncompressed_size
+    let fits = size <= left
+    left = if fits { left - size } else { 0 }
+    fits
+}
+
+/// The names in the properties of an embedded Office file, or None when they were not read.
+fn read_embedded(data: Vec<u8>, mut left: u64) -> Option<Vec<Found>> fails { solstice.Fault } {
+    // Opening a zip with a ZIP64 locator can unpack whole parts, which `left` would not count.
+    if std.bytes.rfind(data, b"PK\x06\x07") is .Some(_) { return .None }
+    let package = solstice.Package.open(data)?
+    let .Some(rels) = package.find("_rels/.rels") else { return .None }
+    let found: Vec<Found> = []
+    let any = false
+    for kind in ["metadata/core-properties", "extended-properties", "extendedProperties"] {
+        if !charge(package, rels, mut left) { return .None }
+        let .Some(target) = package.related("", kind)? else { continue }
+        let .Some(i) = package.find(target) else { continue }
+        if !charge(package, i, mut left) { return .None }
+        let inner = package.name(i)
+        found.append_move(read_properties(inner, package.read_xml(i)?, inner)?)
+        any = true
+    }
+    if any { .Some(found) } else { .None }
+}
+
+fn embedded_names(package: solstice.Package, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> {
+    let problems: Vec<solstice.Problem> = []
+    let left = MAX_EMBEDDED_BYTES
+    for i in 0..package.len() {
+        let part = package.name(i)
+        if !part.contains("/embeddings/") { continue }
+        let names: Option<Vec<Found>> = if left == 0 { .None } else {
+            try { read_embedded(package.read_xml(i)?, mut left)? } catch { solstice.Fault { .. } => .None }
+        }
+        let reason = if names is .Some(_) {
+            "Solstice reads only the document properties of this embedded file, not its content."
+        } else {
+            "Solstice did not check what is inside this embedded file."
+        }
+        not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason })
+        for found in names ?? [] { problems.push(problem(part, found)) }
+    }
+    problems
+}
+
 /// Tracked changes, comments, hidden text and the names of people and companies in every part that can hold them, linked or not.
 pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> fails { solstice.Fault } {
     let package = doc.package
-    for i in 0..package.len() {
-        if package.name(i).contains("/embeddings/") {
-            not_checked.push(solstice.NotChecked { check: "leftovers", part: package.name(i), reason: "Solstice does not look inside embedded files." })
-        }
-    }
+    let embedded = embedded_names(package, mut not_checked)
 
     let own: Vec<solstice.Root> = []
     let glossary: Vec<solstice.Root> = []
@@ -497,9 +551,10 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
             if root.space != space || root.local != local { continue }
             let part = package.name(root.index)
             let data = package.read_xml(root.index)?
-            let names = if local == "people" { read_people(part, move data, mut known)? } else { read_properties(part, move data)? }
+            let names = if local == "people" { read_people(part, move data, mut known)? } else { read_properties(part, move data, "")? }
             for found in names { problems.push(problem(part, found)) }
         }
     }
+    problems.append_move(embedded)
     problems
 }

@@ -266,6 +266,81 @@ test "a tracked content control is one problem" {
     assert [p.message.clone() for p in report.problems] == ["Tracked insertion of a content control.", "Tracked deletion of a content control."]
 }
 
+/// A report on the clean test document with these files embedded as word/embeddings/0.xlsx, 1.xlsx and so on.
+fn check_embedded(files: Vec<Vec<u8>>) -> Report fails { zip.Error } {
+    let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "" })?)?
+    for i in 0..files.len() { archive.put("word/embeddings/$i.xlsx", files[i], .Deflated)? }
+    check("made.docx", archive.to_bytes())
+}
+
+const READ: str = "Solstice reads only the document properties of this embedded file, not its content."
+const NOT_READ: str = "Solstice did not check what is inside this embedded file."
+
+fn workbook(core: str, app: str) -> zip.Archive fails { zip.Error } { testdata.zipped(testdata.workbook(core, app).inner)? }
+
+/// A workbook that names someone, whose app.xml is damaged and claims to unpack to `size` bytes.
+fn overstated(size: u64) -> Vec<u8> fails { zip.Error } {
+    let archive = workbook("<dc:creator>Ada</dc:creator>", "")?
+    archive.put_entry(zip.Entry { path: "docProps/app.xml", method: .Deflated, crc32: 0, uncompressed_size: size, raw_compressed: Vec.filled(size / 1000, 0) })?
+    archive.to_bytes()
+}
+
+test "names in an embedded file come last, and the fix says where they are" {
+    let report = check_with([
+        testdata.workbook("<cp:lastModifiedBy>Sam Sample</cp:lastModifiedBy>", "<Manager>Ada</Manager><Company>Example Harbour Ltd</Company>"),
+        testdata.core("<dc:creator>Pat Example</dc:creator>"), testdata.people(testdata.person("Kim Example")),
+    ])?
+    assert [p.detail.clone() for p in report.problems] == ["Pat Example", "Kim Example", "Sam Sample", "Ada", "Example Harbour Ltd"]
+    let named = report.problems[2]
+    assert named.part == "word/embeddings/sheet1.xlsx" && named.severity == "warning"
+    assert named.message == "The document properties of this embedded file name \"Sam Sample\" in cp:lastModifiedBy."
+    assert named.fix == "If the name must not be shared, empty the cp:lastModifiedBy element in docProps/core.xml inside word/embeddings/sheet1.xlsx."
+    assert [(n.part.clone(), n.reason.clone()) for n in report.not_checked] == [("word/embeddings/sheet1.xlsx", READ)]
+}
+
+test "an embedded file whose properties are blank names nobody" {
+    let report = check_embedded([workbook("<dc:creator> \n</dc:creator><cp:lastModifiedBy/>", "<Company> </Company>")?.to_bytes()])?
+    assert report.exit == 0 && report.problems.is_empty()
+    assert [n.reason.clone() for n in report.not_checked] == [READ]
+}
+
+test "the properties of a Strict workbook are found by their own relationship" {
+    let book = workbook("", "<Company>Example Harbour Ltd</Company>")?
+    let transitional = std.text.from_utf8_lossy(book.bytes("_rels/.rels", zip.Options.default())?)
+    let strict = transitional.replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties", "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties")
+    assert strict != transitional
+    book.put("_rels/.rels", std.bytes.of_str(strict), .Deflated)?
+    assert [p.detail.clone() for p in check_embedded([book.to_bytes()])?.problems] == ["Example Harbour Ltd"]
+}
+
+test "an embedded file that cannot be read is named as such, and the next one is still read" {
+    let named = workbook("<dc:creator>Ada</dc:creator>", "")?.to_bytes()
+    let cut = named.clone()
+    cut.truncate(cut.len() / 2)
+    let no_links = workbook("<dc:creator>Ada</dc:creator>", "")?
+    assert no_links.remove("_rels/.rels")
+    let unlinked = workbook("<dc:creator>Ada</dc:creator>", "")?
+    unlinked.put("_rels/.rels", std.bytes.of_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>"), .Deflated)?
+    for bad in [
+        std.bytes.of_str("dummy"), [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], cut, no_links.to_bytes(), unlinked.to_bytes(), overstated(1000)?,
+        workbook("<dc:creator>Ada</dc:creator>", "<Company>")?.to_bytes(),
+    ] {
+        let report = check_embedded([bad.clone(), named.clone()])?
+        assert [(p.part.clone(), p.detail.clone()) for p in report.problems] == [("word/embeddings/1.xlsx", "Ada")]
+        assert [n.reason.clone() for n in report.not_checked] == [NOT_READ, READ]
+        assert check_embedded([bad.clone()])?.exit == 0
+    }
+}
+
+test "embedded files share one budget, which damaged ones use up too" {
+    let named = workbook("<dc:creator>Ada</dc:creator>", "")?.to_bytes()
+    let half = overstated(9_000_000)?
+    assert check_embedded([half.clone(), named.clone()])?.problems.len() == 1
+    let report = check_embedded([named.clone(), half.clone(), half, named])?
+    assert [p.part.clone() for p in report.problems] == ["word/embeddings/0.xlsx"]
+    assert [n.reason.clone() for n in report.not_checked] == [READ, NOT_READ, NOT_READ, NOT_READ]
+}
+
 test "content that Solstice does not read is named and does not change the exit status" {
     let report = check_with([
         testdata.Part { path: "word/embeddings/sheet1.xlsx", text: "dummy" },
