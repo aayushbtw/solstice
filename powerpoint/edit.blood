@@ -1,0 +1,8 @@
+namespace solstice.powerpoint
+
+pub fn edit(_opened: solstice.Opened, requests: Vec<solstice.Request>, _slide: Option<u64>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+    for i in 0..requests.len() {
+        report.problems.push(solstice.edit_problem("not_supported", .Some(i + 1), "Solstice cannot edit PowerPoint presentations yet.", "Make this change in PowerPoint."))
+    }
+    []
+}

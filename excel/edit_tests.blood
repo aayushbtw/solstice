@@ -1,0 +1,12 @@
+namespace solstice.excel
+
+test "every edit of an Excel workbook is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("in", solstice.book()?)?
+        let requests = [solstice.Request { verb: .Set, target: target.clone(), value: "5" } for target in ["A1", "B2"]]
+        let report = solstice.edit_file(solstice.Job { file: "in", out: "out", requests }, 0)
+        assert report.exit == 1 && !report.written && !std.sys.Fs.exists("out")?
+        assert [p.edit for p in report.problems] == [.Some(1), .Some(2)]
+        for p in report.problems { assert p.kind == "not_supported" && p.message == "Solstice cannot edit Excel workbooks yet." }
+    }
+}

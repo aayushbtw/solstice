@@ -1,0 +1,284 @@
+namespace solstice
+
+const EDIT_USAGE: str = "usage: solstice edit IN -o OUT (--replace OLD NEW | --set KEY VALUE)... [--slide N] [--json]"
+
+@derive(Copy, Eq)
+pub enum Verb { Replace, Set }
+
+fn Verb.name(v: Verb) -> str { if v is .Replace { "replace" } else { "set" } }
+
+/// `target` is the text to replace or the key to set.
+pub struct Request { pub verb: Verb, pub target: str, pub value: str }
+
+struct Job { file: str, out: str, requests: Vec<Request>, slide: Option<u64> = .None, json: bool = false }
+
+/// New content for a part that the package holds. `.None` removes the part.
+pub struct Change { pub part: str, pub data: Option<Vec<u8>> }
+
+@derive(Copy, Eq)
+enum Format { Word, Excel, PowerPoint }
+
+fn Format.name(f: Format) -> str {
+    match f {
+        .Word => "word",
+        .Excel => "excel",
+        .PowerPoint => "powerpoint",
+    }
+}
+
+fn Format.document(f: Format) -> str {
+    match f {
+        .Word => "a Word document",
+        .Excel => "an Excel workbook",
+        .PowerPoint => "a PowerPoint presentation",
+    }
+}
+
+fn Format.verb(f: Format) -> Verb { if f is .Excel { .Set } else { .Replace } }
+
+@derive(std.Json) pub struct PartCount { pub part: str, pub count: u64 }
+
+@derive(std.Json) pub struct EditCount {
+    pub edit: str
+    pub target: str
+    pub value: str
+    pub count: u64 = 0
+    pub parts: Vec<PartCount> = []
+}
+
+@derive(std.Json) pub struct EditReport {
+    pub schema: u64 = 1
+    pub file: str
+    pub out: str
+    @std.Json(omit_empty) pub format: str = ""
+    pub exit: u8 = 1
+    pub written: bool = false
+    pub edits: Vec<EditCount>
+    pub problems: Vec<Problem> = []
+    pub not_checked: Vec<NotChecked> = []
+}
+
+fn EditCount.line(e: EditCount, number: u64) -> str {
+    let link = if e.edit == "set" { "to" } else { "with" }
+    let total = if e.count == 0 { "not made" } else if e.count == 1 { "1 match" } else { "${e.count} matches" }
+    let parts = if e.parts.is_empty() { "" } else { " (${std.text.join(["${p.part} ${p.count}" for p in e.parts], ", ")})" }
+    "edit $number: ${e.edit} \"${e.target}\" $link \"${e.value}\": $total$parts"
+}
+
+pub fn EditReport.text(r: EditReport) -> str {
+    let lines = [r.edits[i].line(i + 1) for i in 0..r.edits.len()]
+    for p in r.problems { lines.push(p.line()) }
+    for n in r.not_checked { lines.push(n.line()) }
+    lines.push(if r.written { "${r.out}: written." } else { "${r.out}: not written, ${counted_problems(r.problems.len())}." })
+    text_of_lines(lines)
+}
+
+pub fn EditReport.json(r: EditReport) -> str { "${std.json.encode_pretty(r)}\n" }
+
+fn bad_edit(why: str) -> BadArguments { BadArguments { why: why.clone(), usage: EDIT_USAGE } }
+
+fn slide_number(word: str) -> u64 fails { BadArguments } {
+    // `parse_u64` also takes a leading +.
+    let number = if word.starts_with("+") { 0 } else { std.num.parse_u64(word) ?? 0 }
+    if number == 0 { fail bad_edit("--slide needs a whole number of 1 or more, not \"$word\".") }
+    number
+}
+
+fn parse_edit(args: Vec<str>) -> Job fails { BadArguments } {
+    let file: Option<str> = .None
+    let out: Option<str> = .None
+    let job = Job { file: "", out: "", requests: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        let values: u64 = match word {
+            "--replace" | "--set" => 2,
+            "-o" | "--slide" => 1,
+            _ => 0,
+        }
+        if args.len() - i <= values { fail bad_edit(if values == 2 { "$word needs two values." } else { "$word needs a value." }) }
+        match word {
+            "--replace" | "--set" => {
+                let verb: Verb = if word == "--set" { .Set } else { .Replace }
+                if args[i + 1] == "" { fail bad_edit(if verb is .Set { "The KEY of --set is empty." } else { "The OLD text of --replace is empty." }) }
+                job.requests.push(Request { verb, target: args[i + 1].clone(), value: args[i + 2].clone() })
+            },
+            "-o" => {
+                if out.is_some() { fail bad_edit("-o is given twice.") }
+                if args[i + 1] == "" { fail bad_edit("The OUT of -o is empty.") }
+                out = .Some(args[i + 1].clone())
+            },
+            "--slide" => {
+                if job.slide.is_some() { fail bad_edit("--slide is given twice.") }
+                job.slide = .Some(slide_number(args[i + 1])?)
+            },
+            "--json" => job.json = true,
+            _ => {
+                if word.starts_with("-") { fail bad_edit("There is no option $word.") }
+                if file.is_some() { fail bad_edit("edit needs one input file, not two.") }
+                if word == "" { fail bad_edit("The name of the input file is empty.") }
+                file = .Some(word)
+            },
+        }
+        i += values + 1
+    }
+    let .Some(input) = file else { fail bad_edit("No input file was given.") }
+    let .Some(output) = out else { fail bad_edit("No -o OUT was given.") }
+    if job.requests.is_empty() { fail bad_edit("No --replace or --set was given.") }
+    job.file = input
+    job.out = output
+    job
+}
+
+fn followed(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn same_file(a: str, a_stat: std.sys.Stat, b: str, b_stat: std.sys.Stat) -> bool {
+    if a_stat.file_id() is .Some(x) && b_stat.file_id() is .Some(y) { return x == y }
+    std.path.normalize(a) == std.path.normalize(b)
+}
+
+/// Refuses an OUT that `edit` must not replace, and returns the mode of IN, or 0 when IN cannot be found.
+fn check_paths(job: Job) -> u16 needs { std.sys.Fs } fails { BadArguments } {
+    let input = followed(job.file)
+    if followed(job.out) is .Some(out) {
+        if input is .Some(it) && same_file(job.file, it, job.out, out) { fail bad_edit("${job.out} is the input file. Give -o another name.") }
+        if !(out.kind is .File) { fail bad_edit("${job.out} exists and is not a regular file.") }
+    }
+    if input is .Some(it) { it.mode } else { 0 }
+}
+
+/// A refusal. `edit` is the 1-based number of the request that it is about.
+pub fn edit_problem(kind: str, edit: Option<u64>, message: str, fix: str) -> Problem {
+    Problem { check: "edit", kind: kind.clone(), edit, severity: "error", message: message.clone(), fix: fix.clone() }
+}
+
+fn broken_edit(fault: Fault) -> Problem {
+    let problem = edit_problem("broken_edit", .None, "Solstice's edit would have broken the file, so nothing was written. ${fault.why}", "Report this as a bug in Solstice.")
+    problem.part = fault.part.clone()
+    problem
+}
+
+fn apply_changes(mut p: Package, changes: Vec<Change>) fails { Fault } {
+    for change in changes {
+        let .Some(index) = p.find(change.part) else {
+            fail Fault { kind: .MissingPart, part: change.part.clone(), why: "The edit changes ${change.part}, but the zip does not hold it." }
+        }
+        if change.data is .Some(data) { replace_part(mut p, index, data)? } else { remove_part(mut p, index)? }
+    }
+}
+
+/// Writes OUT when every request matched and nothing was refused.
+fn finish_edit(mut report: EditReport, mut p: Package, changes: Vec<Change>, mode: u16) needs { std.sys.Fs } {
+    for i in 0..report.edits.len() {
+        for part in report.edits[i].parts { report.edits[i].count += part.count }
+        let number: Option<u64> = .Some(i + 1)
+        if report.edits[i].count > 0 || [q.edit for q in report.problems].contains(number) { continue }
+        let target = report.edits[i].target.clone()
+        report.problems.push(edit_problem("not_found", number, "Solstice did not find \"$target\" in the content it searched.", "Give it exactly as it is in the file, or leave out this edit."))
+    }
+    if !report.problems.is_empty() { return }
+    try {
+        apply_changes(mut p, changes)?
+        save_package(p, report.out, mode)?
+        report.exit = 0
+        report.written = true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            report.exit = 2
+            report.problems.push(edit_problem("not_writable", .None, "Writing ${report.out} failed: ${kind.message()}.", "Check that its folder exists, that you may write there, and that the disk has space."))
+        },
+        Fault { kind, part, why } => report.problems.push(broken_edit(Fault { kind, part, why })),
+    }
+}
+
+/// Adds a problem for everything that rules out an edit whatever the format function would do.
+fn refuse_misfits(mut report: EditReport, job: Job, format: Format, signature: Option<str>) {
+    if signature is .Some(part) {
+        let problem = edit_problem("signed", .None, "The file has a digital signature, which any edit makes invalid.", "Remove the signature, edit the file, then sign it again.")
+        problem.part = part.clone()
+        report.problems.push(problem)
+    }
+    let usage = if format.verb() is .Set { "--set KEY VALUE" } else { "--replace OLD NEW" }
+    for i in 0..job.requests.len() {
+        let verb = job.requests[i].verb
+        if verb == format.verb() { continue }
+        report.problems.push(edit_problem("wrong_option", .Some(i + 1), "--${verb.name()} does not work on ${format.document()}.", "Use $usage."))
+    }
+    if job.slide.is_some() && !(format is .PowerPoint) {
+        report.problems.push(edit_problem("wrong_option", .None, "--slide does not work on ${format.document()}.", "Leave out --slide."))
+    }
+}
+
+fn format_of(root: Root) -> Option<Format> {
+    match root.space {
+        .Word if root.local == "document" => .Some(.Word),
+        .Excel if root.local == "workbook" => .Some(.Excel),
+        .PowerPoint if root.local == "presentation" => .Some(.PowerPoint),
+        _ => .None,
+    }
+}
+
+fn new_report(job: Job) -> EditReport {
+    EditReport {
+        file: job.file.clone(), out: job.out.clone(),
+        edits: [EditCount { edit: r.verb.name(), target: r.target.clone(), value: r.value.clone() } for r in job.requests],
+    }
+}
+
+fn EditReport.unopened(mut r: EditReport, move problem: Problem) {
+    r.exit = 2
+    r.problems.push(problem)
+}
+
+fn edit_file(job: Job, mode: u16) -> EditReport needs { std.sys.Fs } {
+    let report = new_report(job)
+    let (opened, signature) = try {
+        let opened = open(read_file(job.file)?)?
+        let signature = opened.package.related("", "digital-signature/origin")?
+        (opened, signature)
+    } catch {
+        Unreadable { why } => {
+            report.unopened(Problem { check: "opens", kind: "unreadable", severity: "error", message: why, fix: "Give the path of an Office file that you may read." })
+            return report
+        },
+        Fault { kind, part, why } => {
+            report.unopened(fault_problem(Fault { kind, part, why }))
+            return report
+        },
+    }
+    let .Some(format) = format_of(opened.roots[0]) else {
+        report.unopened(Problem {
+            check: "opens", kind: "unknown_format", part: opened.main.clone(), severity: "error",
+            message: "${opened.main} is not a Word document, an Excel workbook or a PowerPoint presentation.", fix: "Give a .docx, .xlsx or .pptx file.",
+        })
+        return report
+    }
+    report.format = format.name()
+    refuse_misfits(mut report, job, format, signature)
+    if !report.problems.is_empty() { return report }
+    // A format function applies the requests in order, each to the result of the ones before it, and leaves `opened` as it is.
+    // It adds a `PartCount` to `report.edits` for each part with matches, a `Problem` for each refusal and a `NotChecked` for content it did not search.
+    // A fault means that the edit broke the file. Anything a user can cause, such as text that XML bans, is a refusal.
+    let changes = try {
+        match format {
+            .Word => solstice.word.edit(opened, job.requests, mut report)?,
+            .Excel => solstice.excel.edit(opened, job.requests, mut report)?,
+            .PowerPoint => solstice.powerpoint.edit(opened, job.requests, job.slide, mut report)?,
+        }
+    } catch {
+        fault => {
+            report.problems.push(broken_edit(fault))
+            return report
+        },
+    }
+    finish_edit(mut report, mut opened.package, changes, mode)
+    report
+}
+
+fn edit_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let job = parse_edit(args)?
+    let report = edit_file(job, check_paths(job)?)
+    Output { text: if job.json { report.json() } else { report.text() }, exit: report.exit }
+}
