@@ -124,6 +124,23 @@ test "text that is only in a fallback copy is refused with that reason" {
     assert ["${q.kind} ${q.edit ?? 0} ${q.message.contains("mc:Fallback")}" for q in e.report.problems] == ["not_found 1 true", "not_found 3 false"]
 }
 
+test "a part that has a match only in a fallback copy is listed with a count of 0" {
+    let parts: fn(str, str) -> Vec<solstice.testdata.Part> = { first, second => [
+        solstice.part("word/document.xml", "$HEAD${p(r(first))}$TAIL"),
+        solstice.part("word/top.xml", "<w:hdr $W xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">${p(copies("in", second))}</w:hdr>"),
+        solstice.links("word/_rels/document.xml.rels", solstice.link("h", "header", "top.xml")),
+    ] }
+    let e = edit_parts(parts("red", "red"), [("red", "blue")])?
+    let .Some(out) = e.out else { std.r#test.fail_msg("not written"); return }
+    solstice.same_but("both parts", out, e.was, [], parts("blue", "blue"))?
+    assert e.report.edits[0].count == 1
+    assert ["${c.part} ${c.count}" for c in e.report.edits[0].parts] == ["word/document.xml 1", "word/top.xml 0"]
+
+    let refused = edit_parts(parts("gate", "red"), [("red", "blue")])?
+    assert refused.out is .None && refused.report.edits[0].parts.is_empty()
+    assert ["${q.kind} ${q.message.contains("mc:Fallback")}" for q in refused.report.problems] == ["not_found true"]
+}
+
 test "tracked deletions are not searched, and a match spans them" {
     let reason = "Solstice does not search tracked deletions or the old place of moved text."
     for (name, text) in [("del", "delText"), ("moveFrom", "t")] {

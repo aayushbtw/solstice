@@ -61,7 +61,7 @@ Searches the body, headers, footers, footnotes, endnotes, tables, links, content
 
 - Only the characters that differ between `OLD` and `NEW` change, keeping surrounding formatting intact. New text takes the formatting of the first replaced character. Inserted text takes the formatting of the character before it, or the character after it at the start of a match.
 - A match can cross formatting changes and tracked deletions. It cannot cross a paragraph end, tab, line break, field edge, footnote mark, or picture.
-- When a text box is stored twice, Solstice edits both copies and counts it once.
+- When a text box is stored twice, Solstice edits both copies and counts it once. A part where only the fallback copy matched is listed in `parts` with a `count` of 0. The edit is refused when no part has a match outside a fallback copy.
 - Field results (such as a table of contents) are edited, though Word may recompute them. Deleted tracked text stays in the file, and edits are not recorded as tracked changes.
 - `bad_value` means `OLD` or `NEW` contains a tab or line break, or `NEW` contains a character XML does not allow.
 - Comments, charts, diagrams, equations, WordArt, non-textbox drawings, field codes, tracked deletions, embedded or imported files, subdocuments, building blocks, and data-bound content controls are not searched and are listed under `not_checked` when present.

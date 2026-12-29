@@ -313,3 +313,99 @@ test "check and edit take a file with a newline after the zip" {
         assert std.sys.Fs.read("newline.out")? == std.sys.Fs.read("clean.out")?
     }
 }
+
+/// Why adding a part with this name and type, and then these links, fails. Checks that the package stays as it was.
+fn refused_change(p: Package, name: str, kind: str, source: str, links: Vec<Relationship>) -> str needs { std.test.Asserts } {
+    let changed = p.clone()
+    let why = try {
+        if name != "" { add_part(mut changed, name, kind, b"<a/>")? }
+        add_relationships(mut changed, source, links)?
+        "none"
+    } catch {
+        Fault { why, .. } => why,
+        Refused { why } => why,
+    }
+    std.r#test.assert_msg(changed.archive.to_bytes() == p.archive.to_bytes(), "changed, then: $why")
+    why
+}
+
+fn relationship(id: str, target: str) -> Relationship { Relationship { id: id.clone(), kind: "$REL/image", target: target.clone() } }
+
+/// The same XML with a prefix on every element.
+fn prefixed(text: str) -> str {
+    let out = text.replace(" xmlns=", " xmlns:k=")
+    for name in ["Types", "Default", "Override", "Relationship"] { out = out.replace("<$name", "<k:$name").replace("</$name", "</k:$name") }
+    out
+}
+
+test "a new part and its link change only the content types and the relationships of its source" {
+    let types_text = xlsx_types(CALC_OVERRIDE).text
+    let links_text = xlsx_links(CALC_LINK).text
+    for (k, types_was, links_was) in [("", types_text.clone(), links_text.clone()), ("k:", prefixed(types_text), prefixed(links_text))] {
+        let parts = xlsx(CALC_OVERRIDE, CALC_LINK)
+        parts[0].text = types_was.clone()
+        parts[3].text = links_was.clone()
+        let was = pack(parts)?
+        let p = Package.open(was.to_bytes())?
+        add_part(mut p, "xl/media/new.png", "image/png", PHOTO)?
+        add_relationships(mut p, "xl/workbook.xml", [relationship("new", "xl/media/new.png")])?
+        let got = saved(p)?
+        assert got.read_up_to(at(got, "xl/media/new.png")?, 100)? == PHOTO.to_vec()
+        let _ = got.archive.remove("xl/media/new.png")
+        same_but("prefix $k", got, was, [], [
+            part(parts[0].path, types_was.replace("</${k}Types>", "<${k}Override PartName=\"/xl/media/new.png\" ContentType=\"image/png\"/></${k}Types>")),
+            part(parts[3].path, links_was.replace("</${k}Relationships>", "<${k}Relationship Id=\"new\" Type=\"$REL/image\" Target=\"media/new.png\"/></${k}Relationships>")),
+        ])?
+    }
+}
+
+test "an Override left over from an earlier part is replaced" {
+    let left = "<Override PartName=\"/XL/new%2Exml\" ContentType=\"text/plain\"/>"
+    let p = Package.open(pack(xlsx(left, ""))?.to_bytes())?
+    add_part(mut p, "xl/new.xml", "application/xml", b"<new/>")?
+    std.r#test.assert_eq_str("types", p.read_xml(0)?.to_str()?, xlsx_types("").text.replace("</Types>", "<Override PartName=\"/xl/new.xml\" ContentType=\"application/xml\"/></Types>"))
+}
+
+test "a part that exists and an id that is used are refused" {
+    let p = Package.open(pack(xlsx(CALC_OVERRIDE, CALC_LINK))?.to_bytes())?
+    for name in ["xl/workbook.xml", "XL/Workbook.xml", "xl/work%62ook.xml"] {
+        assert refused_change(p, name, "application/xml", "", []).contains("already holds a part")
+    }
+    assert refused_change(p, "xl/a.xml", "a\u{1}", "", []).contains("U+0001")
+    let image = "xl/media/a.png"
+    // rId9 belongs to an external link.
+    let repeats: Vec<Vec<Relationship>> = [[relationship("rId1", image)], [relationship("rId9", image)], [relationship("a", image), relationship("a", image)]]
+    for links in repeats {
+        assert refused_change(p, "", "", "xl/workbook.xml", links).contains("used twice")
+    }
+    assert refused_change(p, "", "", "xl/calcChain.xml", [relationship("a\u{1}", image)]).contains("U+0001")
+}
+
+test "names that no part can have are refused" {
+    let p = empty_package()?
+    for name in ["/", "/word/x.xml", "word//x.xml", "word/", "../x.xml", "word/../x.xml", "./x.xml", "word/%2E%2e/x.xml", "word./x.xml", "word%2Fx.xml", "word%2fx.xml", "a\\b.xml", "a%5Cb.xml", "a\tb.xml", "a\rb.xml", "a\nb.xml", "a%0Ab.xml", "a\0b.xml", "a\u{7F}b.xml"] {
+        std.r#test.assert_msg(refused_change(p, name, "application/xml", "", []).contains("is not a part name"), name)
+    }
+    add_part(mut p, "word/a.xml", "application/xml", b"<a/>")?
+    for name in ["word", "Word/A.xml/b.xml"] { assert refused_change(p, name, "application/xml", "", []).contains("cannot act as a folder") }
+    // The zip refuses this one, after the new content types are made.
+    assert refused_change(p, std.text.repeat("a", 70_000), "application/xml", "", []) != "none"
+}
+
+test "relationships of a source that had none lead to the parts they were given" {
+    let targets = ["a/b/c/d.xml", "a/b/x.xml", "a/y.xml", "z.xml", "q/r/s.xml", "a/b/c/Größe 1.xml", "a/b/50%.xml", "a/b/c/50%25.xml", "a/b/c/x%20y.xml", "#1?.xml", "a/b/c/n:1.xml", "a/&'\".xml"]
+    for source in ["", "a/b/c/source.xml", "root.xml"] {
+        let p = empty_package()?
+        for name in targets { add_part(mut p, name, "application/xml", b"<a/>")? }
+        add_relationships(mut p, source, [relationship("r$i", targets[i]) for i in 0..targets.len()])?
+        let got = p.relationships(source)?
+        assert got.len() == targets.len()
+        let is_xml = p.xml_parts(0)?
+        for i in 0..targets.len() {
+            let index = at(p, targets[i])?
+            std.r#test.assert_eq("$source ${targets[i]} as ${got[i].target}", p.find(got[i].target) ?? 0, index)
+            assert is_xml[index]
+        }
+        for i in [0u64, 1, 2, 3, 4, 7, 8, 11] { std.r#test.assert_eq_str(source, got[i].target, targets[i]) }
+    }
+}

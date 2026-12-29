@@ -1,0 +1,38 @@
+namespace solstice
+
+test "tags balance, and an element without content is an empty tag" {
+    let x = start_xml()
+    open_element(mut x, "a", [("xmlns", "urn:a"), ("b", "1")])?
+    leaf(mut x, "c", [])?
+    open_element(mut x, "d", [])?
+    write_text(mut x, "x")?
+    leaf(mut x, "e", [("f", "2")])?
+    write_text(mut x, "y")?
+    close_element(mut x)
+    open_element(mut x, "g", [])?
+    open_element(mut x, "h", [])?
+    let want = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a xmlns=\"urn:a\" b=\"1\"><c/><d>x<e f=\"2\"/>y</d><g><h/></g></a>"
+    std.r#test.assert_eq_str("xml", finish_xml(move x).to_str()?, want)
+}
+
+test "a parser reads every written value back unchanged" {
+    for value in ["&<>\"'", "]]>", "\t a\r\nb\rc\n ", "&amp; &#10; <!-- -->", "", "\u{7F}\u{85}\u{2028}\u{E9}\u{1F600}\u{FFFD}"] {
+        let x = start_xml()
+        open_element(mut x, "r", [])?
+        open_element(mut x, "t", [("a", value.clone())])?
+        write_text(mut x, value)?
+        let got = finish_xml(move x).to_str()?
+        std.r#test.assert_eq_str("text", text_of(got, "t")?, value)
+        let r = reader(got)?
+        std.r#test.assert_eq_str("attribute", closed(mut r, "t")?.tag.attr(.None, "a").to_owned(), value)
+    }
+}
+
+test "characters that XML bans are refused in text and attributes" {
+    for (value, code) in [("a\0", "U+0000"), ("\u{8}", "U+0008"), ("\u{B}b", "U+000B"), ("\u{1F}", "U+001F"), ("\u{FFFE}", "U+FFFE"), ("\u{FFFF}", "U+FFFF")] {
+        let x = start_xml()
+        let in_attribute = try { leaf(mut x, "t", [("a", value.clone())])?; "" } catch { Refused { why } => why }
+        let in_text = try { write_text(mut x, value)?; "" } catch { Refused { why } => why }
+        std.r#test.assert_msg(in_attribute.contains(code) && in_text.contains(code), "$code: $in_attribute $in_text")
+    }
+}

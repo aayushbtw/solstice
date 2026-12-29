@@ -1,0 +1,103 @@
+namespace solstice
+
+/// The outline level of a style, which it can inherit through w:basedOn.
+fn style_level(b: Built, id: str) -> str {
+    let chain: Vec<NodeAt> = []
+    let at = style_with_id(b, id, "paragraph")
+    while at is .Some(s) {
+        if chain.contains(s) { break }
+        if b.under(s, ["w:pPr", "w:outlineLvl"]) is .Some(level) { return b.value(level, "w:val") }
+        chain.push(s)
+        at = base_of(b, s)
+    }
+    ""
+}
+
+/// 1 to 9 for a heading, and 0 for body text.
+fn heading_level(b: Built, paragraph: NodeAt) -> u64 {
+    let given = if b.under(paragraph, ["w:pPr", "w:outlineLvl"]) is .Some(level) { b.value(level, "w:val") } else {
+        let id = if b.child(paragraph, "w:pPr") is .Some(p) { b.val(p, "w:pStyle") } else { "" }
+        if id == "" {
+            for s in b.all("w:style") { if is_default_style(b, s, "paragraph") { id = b.value(s, "w:styleId") } }
+        }
+        style_level(b, id)
+    }
+    let level = std.text.parse_u64(given) ?? 9
+    if level > 8 { 0 } else { level + 1 }
+}
+
+fn heading_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in b.all("w:style") {
+        let name = std.text.ascii_lower_str(b.val(s, "w:name"))
+        if b.value(s, "w:type") != "paragraph" || !name.starts_with("heading ") { continue }
+        let n = std.text.parse_u64(name[8..]) ?? 0
+        if n < 1 || n > 9 { continue }
+        let level = style_level(b, b.value(s, "w:styleId"))
+        if level != "${n - 1}" { out.push(b.fault(s, "the style $name has the outline level \"$level\", not ${n - 1}")) }
+    }
+    let last: u64 = 0
+    for s in b.all("w:p") {
+        if b.parts[s.part].nodes[0].name != "w:document" { continue }
+        let level = heading_level(b, s)
+        if level > last + 1 {
+            out.push(b.fault(s, if last == 0 { "the first heading has level $level, not 1" } else { "a heading of level $level follows one of level $last" }))
+        }
+        if level > 0 { last = level }
+    }
+    out
+}
+
+/// A number of columns in w:val, from `least` to `columns`. An absent element counts as `least`.
+fn columns_at(b: Built, s: NodeAt, path: Vec<str>, least: u64, columns: u64, mut faults: Vec<str>) -> u64 {
+    let .Some(at) = b.under(s, path) else { return least }
+    let n = std.text.parse_u64(b.value(at, "w:val")) ?? std.u64.MAX
+    if n >= least && n <= columns { return n }
+    faults.push(b.fault(at, "w:val=\"${b.value(at, "w:val")}\" is not from $least to $columns"))
+    least
+}
+
+fn table_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in b.all("w:tbl") {
+        let rows = b.children(t, "w:tr")
+        let header: Option<NodeAt> = if rows.is_empty() { .None } else { b.under(rows[0], ["w:trPr", "w:tblHeader"]) }
+        if !(header is .Some(h) && solstice.word.is_on(b.value(h, "w:val"))) { out.push(b.fault(t, "the first row is not marked as a header row")) }
+        let columns = if b.child(t, "w:tblGrid") is .Some(g) { b.children(g, "w:gridCol").len() } else { 0 }
+        for r in rows {
+            let found = out.len()
+            let width = columns_at(b, r, ["w:trPr", "w:gridBefore"], 0, columns, mut out) + columns_at(b, r, ["w:trPr", "w:gridAfter"], 0, columns, mut out)
+            for c in b.children(r, "w:tc") { width += columns_at(b, c, ["w:tcPr", "w:gridSpan"], 1, columns, mut out) }
+            if out.len() == found && width != columns { out.push(b.fault(r, "the row fills $width columns, and the table has $columns")) }
+        }
+    }
+    for c in b.all("w:tc") {
+        let inside = b.node(c).children
+        if inside.is_empty() || b.parts[c.part].nodes[inside[inside.len() - 1]].name != "w:p" { out.push(b.fault(c, "the cell does not end with a paragraph")) }
+    }
+    out
+}
+
+/// The text of the first element with this name, or "".
+fn text_in(b: Built, name: str) -> str { if b.all(name).get_cloned(0) is .Some(s) { b.node(s).text.trim().clone() } else { "" } }
+
+fn language_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    if text_in(b, "dc:title") == "" { out.push("The file has no title in dc:title.") }
+    let said = text_in(b, "dc:language")
+    if said == "" { out.push("The file has no language in dc:language.") }
+    let used = ""
+    for s in b.all("w:rPrDefault") { if b.under(s, ["w:rPr", "w:lang"]) is .Some(l) { used = b.value(l, "w:val") } }
+    if used.trim() == "" { out.push("The default run properties have no language in w:lang.") }
+    else if said != "" && said != used { out.push("dc:language is \"$said\", but the default w:lang is \"$used\".") }
+    out
+}
+
+/// What makes a file hard to read with a screen reader, and tables that Word repairs.
+fn structure_faults(b: Built) -> Vec<str> {
+    let out = heading_faults(b)
+    out.append_move(table_faults(b))
+    for s in b.all("wp:docPr") { if b.value(s, "descr").trim() == "" { out.push(b.fault(s, "the drawing has no alt text in descr")) } }
+    out.append_move(language_faults(b))
+    out
+}
