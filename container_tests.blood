@@ -246,3 +246,70 @@ test "removing a part that UTF-16 relationships name fails and changes nothing" 
     assert part == "xl/_rels/workbook.xml.rels"
     assert p.archive.to_bytes() == was.to_bytes()
 }
+
+fn joined(data: [u8], tail: str) -> Vec<u8> {
+    let out = data.to_vec()
+    out.append_move(std.bytes.of_str(tail))
+    out
+}
+
+/// The zip with an archive comment that says it has `length` bytes.
+fn commented(zip: [u8], length: u8, comment: str) -> Vec<u8> {
+    let out = joined(zip, comment)
+    out[zip.len() - 2] = length
+    out
+}
+
+test "whitespace after the end of the zip is ignored and not saved" {
+    for parts in [docx()?, xlsx(CALC_OVERRIDE, CALC_LINK), pptx()] {
+        let was = pack(parts)?
+        for tail in ["\n", "\r\n \t"] {
+            provide { std.sys.MemFs } {
+                save_package(Package.open(joined(was.to_bytes(), tail))?, "saved", 0)?
+                assert std.sys.Fs.read("saved")? == was.to_bytes()
+            }
+        }
+    }
+}
+
+test "a zip comment may end in a newline, with or without another one after it" {
+    let was = pack(docx()?)?
+    for tail in ["", "\n"] {
+        same_but("comment", Package.open(joined(commented(was.to_bytes(), 6, "kites\n"), tail))?, was, [], [])?
+    }
+}
+
+test "a zip that is cut short or has other data after its end is refused" {
+    let whole = pack(docx()?)?.to_bytes()
+    let end = whole.len()
+    for (label, data) in [
+        ("cut in the end record", whole[0..end - 9].to_vec()), ("cut in the end record, newline", joined(whole[0..end - 9], "\n")),
+        ("last byte is a newline instead", joined(whole[0..end - 1], "\n")), ("cut comment, newline", commented(whole, 6, "kit\n")),
+        ("cut in the middle, newline", joined(whole[0..end / 2], "\n")),
+        ("newline, letter", joined(whole, "\nX")), ("letter, newline", joined(whole, "X\n")), ("letter", joined(whole, "X")),
+    ] {
+        let why = try {
+            let _ = Package.open(data)?
+            "opened"
+        } catch { Fault { kind, why, .. } => if kind == .BadZip { why } else { "another kind" } }
+        std.r#test.assert_eq_str(label, why, "The zip is damaged or cut short.")
+    }
+    let front = try {
+        let _ = Package.open(joined(b"\n", "PK"))?
+        "opened"
+    } catch { Fault { why, .. } => why }
+    assert front == "The file is not a zip, so it is not an Office file."
+}
+
+test "check and edit take a file with a newline after the zip" {
+    provide { std.sys.MemFs } {
+        let clean = testdata.docx(testdata.Case { check: "", name: "", why: "" })?
+        assert check("in.docx", joined(clean, "\n")).exit == 0
+        std.sys.Fs.write("clean", clean)?
+        std.sys.Fs.write("newline", joined(clean, "\n"))?
+        for file in ["clean", "newline"] {
+            assert edit_file(Job { file: file.clone(), out: "$file.out", requests: [Request { verb: .Replace, target: "red gate", value: "blue gate" }] }, 0).written
+        }
+        assert std.sys.Fs.read("newline.out")? == std.sys.Fs.read("clean.out")?
+    }
+}

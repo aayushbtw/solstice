@@ -58,12 +58,26 @@ fn zip_fault(error: zip.Error, part: str) -> Fault {
     }
 }
 
+fn read_zip(data: [u8]) -> zip.Archive fails { zip.Error } {
+    // The whole file comes first, because a zip comment may itself end in whitespace.
+    try { zip.Archive.from_bytes_with(data, limits(MAX_TOTAL_BYTES))? } catch {
+        zip.Error.Malformed => {
+            let record = std.bytes.rfind(data, b"PK\x05\x06") ?? data.len()
+            if data.len() - record < 22 { fail .Malformed }
+            let end = record + 22 + std.bytes.load_u16_le(data, record + 20).to_u64()
+            if end >= data.len() || !std.bytes.trim_ascii_end(data[end..]).is_empty() { fail .Malformed }
+            zip.Archive.from_bytes_with(data[0..end], limits(MAX_TOTAL_BYTES))?
+        },
+        e => fail e,
+    }
+}
+
 pub fn Package.open(data: [u8]) -> Package fails { Fault } {
     if data.starts_with(b"\xD0\xCF\x11\xE0") {
         fail Fault { kind: .BadZip, why: "The file is not a zip. It is an older Office file such as .doc, .xls or .ppt, or it is protected by a password." }
     }
     if !data.starts_with(b"PK") { fail Fault { kind: .BadZip, why: "The file is not a zip, so it is not an Office file." } }
-    let archive = try { zip.Archive.from_bytes_with(data, limits(MAX_TOTAL_BYTES))? } catch { e => fail zip_fault(e, "") }
+    let archive = try { read_zip(data)? } catch { e => fail zip_fault(e, "") }
     Package { archive }
 }
 
