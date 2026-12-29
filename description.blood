@@ -578,22 +578,30 @@ priv fn whole_value(written: str, low: u64, high: u64) -> Option<u64> {
     if whole >= low && whole <= high { .Some(whole) } else { .None }
 }
 
-pub fn Description.whole(mut d: Description, o: Object, name: str, low: u64, high: u64) -> Option<u64> {
-    let v = o.get(name)?
-    let raw = d.raw(v).to_owned()
-    let is_number = d.kind(v) is .Number
-    let in_digits = is_number && raw != "-0" && std.text.find_byte_from(raw, 1, { c => !std.text.is_ascii_digit(c) }) is .None
-    if in_digits && (try std.num.parse_u64(raw)).ok() is .Some(n) && n >= low && n <= high { return .Some(n) }
-    let corrected = whole_value(d.string(v) ?? raw, low, high)
-    let fix = if corrected is .Some(n) { "Write \"$name\": $n instead." } else { "Write a whole number from $low to $high, such as \"$name\": ${o.example(name)} here." }
+/// The whole number that a value stands for, even when it is written wrongly. Reports nothing.
+pub fn Description.meant_whole(d: Description, v: Value, low: u64, high: u64) -> Option<u64> { whole_value(d.string(v) ?? d.raw(v).to_owned(), low, high) }
+
+pub fn Description.in_digits(d: Description, v: Value) -> bool {
+    let raw = d.raw(v)
+    d.kind(v) is .Number && raw != "-0" && std.text.find_byte_from(raw, 1, { c => !std.text.is_ascii_digit(c) }) is .None
+}
+
+pub fn Description.not_whole(mut d: Description, v: Value, low: u64, high: u64, fix: str) {
     let written = d.shown(d.node(v).at.to_u64())
-    if !is_number {
+    if !(d.kind(v) is .Number) {
         d.wrong_type(v, "a whole number", fix)
-    } else if in_digits {
+    } else if d.in_digits(v) {
         d.mistake(v, .BadValue, "${d.subject(v)} must be from $low to $high, not $written.", fix)
     } else {
         d.mistake(v, .BadValue, "${d.subject(v)} must be a whole number in plain digits, not $written.", fix)
     }
+}
+
+pub fn Description.whole(mut d: Description, o: Object, name: str, low: u64, high: u64) -> Option<u64> {
+    let v = o.get(name)?
+    let meant = d.meant_whole(v, low, high)
+    if meant is .Some(_) && d.in_digits(v) { return meant }
+    d.not_whole(v, low, high, if meant is .Some(n) { "Write \"$name\": $n instead." } else { "Write a whole number from $low to $high, such as \"$name\": ${o.example(name)} here." })
     .None
 }
 
@@ -628,7 +636,10 @@ pub fn Description.flag(mut d: Description, o: Object, name: str) -> Option<bool
 
 /// A flag that is either written as `true` or left out. False when it is absent or reported.
 pub fn Description.only_true(mut d: Description, o: Object, name: str) -> bool {
-    let .Some(v) = o.get(name) else { return false }
+    if o.get(name) is .Some(v) { d.true_at(v, name) } else { false }
+}
+
+pub fn Description.true_at(mut d: Description, v: Value, name: str) -> bool {
     let on = "Write \"$name\": true"
     if d.kind(v) is .Bool {
         if d.raw(v) == "true" { return true }
