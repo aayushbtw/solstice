@@ -38,7 +38,7 @@ pub struct Attribute { pub space: Space, pub prefix: str, pub local: str, pub va
 /// Namespace declarations are not in `attributes`.
 pub struct Tag { pub space: Space, pub prefix: str, pub local: str, pub attributes: Vec<Attribute> }
 
-priv fn qualified(prefix: str, local: str) -> str { if prefix == "" { local.clone() } else { "$prefix:$local" } }
+pub fn qualified(prefix: str, local: str) -> str { if prefix == "" { local.clone() } else { "$prefix:$local" } }
 
 pub fn Tag.named(t: Tag, space: Space, local: str) -> bool { t.space == space && t.local == local }
 
@@ -119,7 +119,7 @@ pub fn Reader.depth(r: Reader) -> u64 { r.tags.len() }
 pub fn Reader.tag(r: Reader) -> view Tag { r.tags[r.tags.len() - 1] }
 
 /// The start tag, end tag or text behind the last event. It is empty at the `Close` of an empty tag.
-priv fn Reader.span(r: Reader) -> Span { r.span }
+pub fn Reader.span(r: Reader) -> Span { r.span }
 
 /// The element that the last event closed.
 pub fn Reader.element(r: Reader) -> Option<Element> {
@@ -361,7 +361,7 @@ pub fn refuse_banned(text: str) fails { Refused } {
 }
 
 /// `text` escaped, for callers that build raw XML.
-priv fn text_xml(text: str) -> str fails { Refused } {
+pub fn text_xml(text: str) -> str fails { Refused } {
     refuse_banned(text)?
     let out = std.bytes.Bytes.with_capacity(text.len())
     xml.escape_text(mut out, text)
@@ -400,7 +400,7 @@ priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, start: u64, move xml: 
 }
 
 /// Replaces everything between the tags with raw XML. Takes one call per element and no `append` with it.
-priv fn Patch.set_inner(mut p: Patch, el: Element, xml: str) { p.fill(el, .Replace, el.open.end, xml.clone()) }
+pub fn Patch.set_inner(mut p: Patch, el: Element, xml: str) { p.fill(el, .Replace, el.open.end, xml.clone()) }
 
 /// `set_inner` with plain text. Comments and processing instructions inside the element are dropped.
 pub fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
@@ -424,22 +424,22 @@ pub fn Patch.set_attr(mut p: Patch, el: Element, name: str, value: str) fails { 
 }
 
 /// Does nothing when the attribute is absent.
-priv fn Patch.remove_attr(mut p: Patch, el: Element, name: str) {
+pub fn Patch.remove_attr(mut p: Patch, el: Element, name: str) {
     for a in el.tag.attributes {
         if qualified(a.prefix, a.local) == name { p.replace(a.span, "") }
     }
 }
 
 /// Adds raw XML before the end tag.
-priv fn Patch.append(mut p: Patch, el: Element, xml: str) {
+pub fn Patch.append(mut p: Patch, el: Element, xml: str) {
     p.fill(el, .Insert, el.close.start, xml.clone())
 }
 
-priv fn Patch.insert(mut p: Patch, at: u64, xml: str) {
+pub fn Patch.insert(mut p: Patch, at: u64, xml: str) {
     p.edits.push(Edit { at: Span { start: at, end: at }, kind: .Insert, xml: xml.clone() })
 }
 
-priv fn Patch.replace(mut p: Patch, span: Span, xml: str) {
+pub fn Patch.replace(mut p: Patch, span: Span, xml: str) {
     p.edits.push(Edit { at: span, kind: .Replace, xml: xml.clone() })
 }
 

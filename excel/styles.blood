@@ -1,0 +1,129 @@
+namespace solstice.excel
+
+const SHORT_DATE: u64 = 14
+
+/// What a cell format does with a date. `name` is the format as the report shows it.
+enum Look { Date, General, Other { name: str }, Missing }
+
+struct Styles {
+    part: str
+    reader: solstice.Reader
+    list: Option<solstice.Element> = .None
+    formats: Vec<solstice.Element> = []
+    codes: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    added: Vec<str> = []
+    dated: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    /// Whether a program may count the formats in another way, as with `mc:AlternateContent`.
+    unsure: bool = false
+}
+
+/// None when the workbook has no styles part.
+fn Styles.read(opened: solstice.Opened) -> Option<Styles> fails { solstice.Fault } {
+    let .Some(part) = opened.package.related(opened.main, "styles")? else { return .None }
+    let .Some(index) = opened.package.find(part) else { return .None }
+    let out = Styles { part: part.clone(), reader: solstice.Reader.new(part, opened.package.read_xml(index)?)? }
+    while !(out.reader.next()? is .End) {
+        let .Some(el) = out.reader.element() else { continue }
+        if out.reader.inside(1, .Excel, "cellXfs") && !el.tag.named(.Excel, "xf") { out.unsure = true }
+        if el.tag.named(.Excel, "numFmt") && out.reader.inside(1, .Excel, "numFmts") && number_of(el.tag, "numFmtId") is .Some(id) {
+            out.codes.insert(id, el.tag.attr(.None, "formatCode").to_owned())
+        }
+        if el.tag.named(.Excel, "xf") && out.reader.inside(1, .Excel, "cellXfs") { out.formats.push(el.clone()) }
+        if el.tag.named(.Excel, "cellXfs") && out.reader.depth() == 2 { out.list = .Some(el) }
+    }
+    .Some(out)
+}
+
+/// Whether a number format code shows the day, month or year of a positive number. An `m` next to hours or seconds is minutes.
+fn shows_date(code: str) -> bool {
+    let lower = std.text.ascii_lower_str(code)
+    let month = false
+    let time = false
+    let i: u64 = 0
+    while i < lower.len() {
+        match lower.byte(i) {
+            '"' => i = std.text.find_from(lower, "\"", i + 1) ?? lower.len(),
+            // These three take the next character as it is.
+            '\\' | '_' | '*' => i += 1,
+            '[' => {
+                let end = std.text.find_from(lower, "]", i + 1) ?? lower.len()
+                if end > i + 1 && lower[i + 1..end].clone().replace("h", "").replace("m", "").replace("s", "") == "" { time = true }
+                i = end
+            },
+            'y' | 'd' => return true,
+            'm' => month = true,
+            'h' | 's' => time = true,
+            ';' => break,
+            _ => {},
+        }
+        i += 1
+    }
+    month && !time
+}
+
+fn Styles.look(s: Styles, style: u64) -> Look {
+    if s.unsure || style >= s.formats.len() { return .Missing }
+    let id = number_of(s.formats[style].tag, "numFmtId") ?? 0
+    if s.codes.get_view(id) is .Some(code) {
+        return if std.text.eq_ignore_ascii_case(code, "General") { .General } else if shows_date(code) { .Date } else { .Other(code.to_owned()) }
+    }
+    match id {
+        0 => .General,
+        // 32 to 35, 55 and 56 are times in some languages.
+        _ if id >= 14 && id <= 17 || id == 22 || id >= 27 && id <= 31 || id == 36 || id >= 50 && id <= 54 || id == 57 || id == 58 => .Date,
+        _ => .Other("with id $id"),
+    }
+}
+
+/// The parts of a cell format other than its number format, to tell whether two formats are the same.
+fn Styles.rest(s: Styles, el: solstice.Element) -> str {
+    let names = ["${solstice.qualified(a.prefix, a.local)}=${std.text.fmt_quoted(a.value)}" for a in el.tag.attributes if a.local != "numFmtId" && a.local != "applyNumberFormat"]
+    names.sort()
+    "${std.text.join(names, " ")}>${std.text.from_utf8_lossy(s.reader.scanner.buffer()[el.open.end..el.close.start])}"
+}
+
+/// The format of `el` with the short date in place of its number format.
+fn Styles.as_date(s: Styles, el: solstice.Element) -> str {
+    let source = s.reader.scanner.buffer()
+    let at = el.open.start + 1 + solstice.qualified(el.tag.prefix, el.tag.local).len()
+    let out = std.text.from_utf8_lossy(source[el.open.start..at])
+    out.push(" numFmtId=\"$SHORT_DATE\" applyNumberFormat=\"1\"")
+    for a in el.tag.attributes {
+        if a.local != "numFmtId" && a.local != "applyNumberFormat" { continue }
+        out.push(std.text.from_utf8_lossy(source[at..a.span.start]))
+        at = a.span.end
+    }
+    out.push(std.text.from_utf8_lossy(source[at..el.close.end]))
+    out
+}
+
+/// The style that shows a date and is otherwise the same as `style`, which must look like a date or General.
+fn Styles.date_style(mut s: Styles, style: u64) -> u64 {
+    if s.look(style) is .Date { return style }
+    if s.dated.get_cloned(style) is .Some(known) { return known }
+    let rest = s.rest(s.formats[style])
+    let found: Option<u64> = .None
+    for i in 0..s.formats.len() {
+        let tag = s.formats[i].tag.clone()
+        if number_of(tag, "numFmtId") == .Some(SHORT_DATE) && is_true(tag.attr(.None, "applyNumberFormat")) && s.look(i) is .Date && s.rest(s.formats[i]) == rest {
+            found = .Some(i)
+            break
+        }
+    }
+    let xml = s.as_date(s.formats[style])
+    if found is .None && s.added.find_index({ x => x == xml }) is .Some(i) { found = .Some(s.formats.len() + i) }
+    let index = found ?? s.formats.len() + s.added.len()
+    if found is .None { s.added.push(xml) }
+    s.dated.insert(style, index)
+    index
+}
+
+/// The styles part with the new formats, or None when there are none.
+fn Styles.change(s: Styles) -> Option<solstice.Change> fails { solstice.Refused } {
+    let .Some(list) = s.list else { return .None }
+    if s.added.is_empty() { return .None }
+    let patch = solstice.Patch.new()
+    patch.set_attr(list, "count", "${s.formats.len() + s.added.len()}")?
+    for xml in s.added { patch.append(list, xml) }
+    .Some(solstice.Change { part: s.part.clone(), data: patch.apply(s.reader)? })
+}

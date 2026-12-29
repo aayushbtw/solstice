@@ -1,0 +1,70 @@
+namespace solstice.excel
+
+const MAX_ROW: u64 = 1_048_576
+const MAX_COLUMN: u64 = 16_384
+
+/// Why a request cannot be done.
+struct Refusal { kind: str, message: str, fix: str }
+
+/// Both numbers count from 1.
+@derive(Copy, Eq, Ord)
+struct Cell { row: u64, col: u64 }
+
+/// Every side is inside the area.
+@derive(Copy, Eq)
+struct Area { top: u64, left: u64, bottom: u64, right: u64 }
+
+fn Cell.fits(c: Cell) -> bool { c.row <= MAX_ROW && c.col <= MAX_COLUMN }
+
+fn Cell.name(c: Cell) -> str {
+    let letters: Vec<u8> = []
+    let left = c.col
+    while left > 0 {
+        letters.push('A' + ((left - 1) % 26).to_u8())
+        left = (left - 1) / 26
+    }
+    letters.reverse()
+    "${std.text.from_utf8_lossy(letters)}${c.row}"
+}
+
+/// Reads `B2` or `$b$2`. The cell may be beyond the last one that Excel has.
+fn parse_cell(text: str) -> Option<Cell> {
+    let i: u64 = if text.starts_with("$") { 1 } else { 0 }
+    let start = i
+    let col: u64 = 0
+    while i < text.len() && i < start + 3 && std.text.is_ascii_alpha(text.byte(i)) {
+        col = col * 26 + (std.text.ascii_upper(text.byte(i)) - 'A').to_u64() + 1
+        i += 1
+    }
+    if i == start { return .None }
+    if i < text.len() && text.byte(i) == '$' { i += 1 }
+    if digits_end(text, i) != text.len() || i == text.len() || text.byte(i) == '0' { return .None }
+    .Some(Cell { row: std.num.parse_u64(text[i..]) ?? std.u64.MAX, col })
+}
+
+/// Where the run of ASCII digits that starts at `from` ends.
+fn digits_end(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    i
+}
+
+/// Reads the `A1` or `A1:B2` of an attribute.
+fn parse_area(text: str) -> Option<Area> {
+    let colon = std.text.find(text, ":") ?? text.len()
+    let .Some(a) = parse_cell(text[0..colon]) else { return .None }
+    let .Some(b) = parse_cell(if colon == text.len() { text.clone() } else { text[colon + 1..].clone() }) else { return .None }
+    .Some(Area { top: std.num.min(a.row, b.row), left: std.num.min(a.col, b.col), bottom: std.num.max(a.row, b.row), right: std.num.max(a.col, b.col) })
+}
+
+fn Area.name(a: Area) -> str {
+    let first = Cell { row: a.top, col: a.left }
+    let last = Cell { row: a.bottom, col: a.right }
+    if first == last { first.name() } else { "${first.name()}:${last.name()}" }
+}
+
+fn Area.holds(a: Area, c: Cell) -> bool { c.row >= a.top && c.row <= a.bottom && c.col >= a.left && c.col <= a.right }
+
+fn Area.with(a: Area, c: Cell) -> Area {
+    Area { top: std.num.min(a.top, c.row), left: std.num.min(a.left, c.col), bottom: std.num.max(a.bottom, c.row), right: std.num.max(a.right, c.col) }
+}

@@ -44,6 +44,8 @@ fn Format.verb(f: Format) -> Verb { if f is .Excel { .Set } else { .Replace } }
     pub value: str
     pub count: u64 = 0
     pub parts: Vec<PartCount> = []
+    /// What the edit puts in an Excel cell.
+    @std.Json(omit_empty) pub wrote: str = ""
 }
 
 @derive(std.Json) pub struct EditReport {
@@ -60,9 +62,11 @@ fn Format.verb(f: Format) -> Verb { if f is .Excel { .Set } else { .Replace } }
 
 fn EditCount.line(e: EditCount, number: u64) -> str {
     let link = if e.edit == "set" { "to" } else { "with" }
-    let total = if e.count == 0 { "not made" } else if e.count == 1 { "1 match" } else { "${e.count} matches" }
+    let unit = if e.edit == "set" { "cell" } else if e.count == 1 { "match" } else { "matches" }
+    let total = if e.count == 0 { "not made" } else { "${e.count} $unit" }
     let parts = if e.parts.is_empty() { "" } else { " (${std.text.join(["${p.part} ${p.count}" for p in e.parts], ", ")})" }
-    "edit $number: ${e.edit} \"${e.target}\" $link \"${e.value}\": $total$parts"
+    let wrote = if e.wrote == "" { "" } else { ", wrote ${e.wrote}" }
+    "edit $number: ${e.edit} \"${e.target}\" $link \"${e.value}\": $total$parts$wrote"
 }
 
 pub fn EditReport.text(r: EditReport) -> str {
