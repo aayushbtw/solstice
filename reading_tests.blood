@@ -14,7 +14,7 @@ fn alone(move block: Block) -> Passage { Passage { block } }
 
 fn word_row(name: str, cells: Vec<(u64, str, str)>) -> Block { block_at(name, .Row(.Blocks([(c.0, [paragraph_at(c.1, c.2)]) for c in cells]))) }
 
-fn a_number(text: str) -> SheetCell { SheetCell { value: if Number.parse(text) is .Some(number) { .Some(.Number(number)) } else { .None } } }
+fn a_number(text: str) -> SheetCell { SheetCell { value: if parse_number(text) is .Some(number) { .Some(.Number(number)) } else { .None } } }
 
 fn a_text(text: str) -> SheetCell { SheetCell { value: .Some(.Text(text.clone())) } }
 
@@ -96,8 +96,8 @@ test "a number keeps its digits and is always valid JSON" {
         ("1234.5", "1234.5"), ("0.30000000000000004", "0.30000000000000004"), ("95.50", "95.50"), ("1E+20", "1E+20"), ("1.5e-07", "1.5e-07"), ("-0", "-0"), ("+5", "5"), (".5", "0.5"), ("-.5e3", "-0.5e3"), ("5.", "5"), ("5.e3", "5e3"),
         ("007", "7"), ("000", "0"), ("-00.10", "-0.10"), (" 5 ", "5"),
     ] {
-        assert Number.parse(text) is .Some(n) && n.digits == digits
+        assert parse_number(text) is .Some(n) && n.digits == digits
         assert std.json.Value.parse(digits)?.is_number()
     }
-    for text in ["", "-", "+", ".", "-.", "e5", "1e", "1e+", "1.2.3", "1,5", "INF", "-INF", "NaN", "0x10", "1 2", "--1", "5%"] { assert Number.parse(text) is .None }
+    for text in ["", "-", "+", ".", "-.", "e5", "1e", "1e+", "1.2.3", "1,5", "INF", "-INF", "NaN", "0x10", "1 2", "--1", "5%"] { assert parse_number(text) is .None }
 }

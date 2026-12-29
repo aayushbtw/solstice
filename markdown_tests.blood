@@ -110,7 +110,7 @@ const WAITING: str = """
 fn markdown_of(passages: Vec<Passage>) -> str {
     let m = Markdown.new()
     for p in passages { m.add(p) }
-    let size = m.size()
+    let size = size_of(m)
     let text = m.finish()
     assert size == std.text.char_count(text)
     text

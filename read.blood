@@ -37,10 +37,11 @@ pub fn Survey.name(mut s: Survey, part: str, element: str, characters: u64, reas
 pub fn Survey.name_parts(mut s: Survey, file: Opened, role: (str, Option<Root>) -> PartRole) fails { Fault } {
     let roots: std.BTreeMap<u64, Root> = std.BTreeMap.new()
     for root in file.roots { roots.insert(root.index, root.clone()) }
+    let types = file.package.find("[Content_Types].xml")
     for i in 0..file.package.len() {
         let part = file.package.name(i)
         let name = "/${same_name(part)}"
-        if name == "/[content_types].xml" || name.ends_with(".rels") || file.package.is_folder(i) { continue }
+        if types == .Some(i) || folder_of(name).ends_with("/_rels") && name.ends_with(".rels") || file.package.is_folder(i) { continue }
         let root = roots.get_cloned(i)
         let reason = match role(name, root) {
             .Read => continue,
@@ -58,7 +59,7 @@ pub fn Survey.name_parts(mut s: Survey, file: Opened, role: (str, Option<Root>) 
 
 pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
     if root is .Some(r) { return if r.space is .Drawing && r.local == "theme" { .NoContent } else { .Named(UNREAD_PART) } }
-    if name.contains("/printersettings/") { return .NoContent }
+    if name.contains("/printersettings/") && name.ends_with(".bin") { return .NoContent }
     if name.contains("/embeddings/") { return .Named("Solstice does not read embedded files.") }
     if name.ends_with("/vbaproject.bin") { return .Named("Solstice does not read macros.") }
     .Named(if name.contains("/media/") { "Solstice does not read pictures, sound or video yet." } else { UNREAD_PART })
@@ -94,7 +95,7 @@ pub fn extent_of(count: u64, one: str, many: str) -> str { if count == 0 { "no $
 fn Survey.report(move s: Survey, file: str, format: Format, has_blocks: bool) -> ReadReport {
     let shown: Vec<Places> = if has_blocks { s.places.clone() } else { [] }
     let start = if s.places.is_empty() { "" } else if has_blocks { "all of " } else { "none of " }
-    ReadReport { file: file.clone(), format: .Some(format), extent: "$start${s.extent}", shown, holds: s.holds.clone(), not_checked: s.not_checked.clone() }
+    ReadReport { file: file.clone(), format: .Some(format), extent: "$start${s.extent}", places: s.places.clone(), shown, holds: s.holds.clone(), not_checked: s.not_checked.clone() }
 }
 
 /// JSON gives one text for each passage, Markdown one for all of them.

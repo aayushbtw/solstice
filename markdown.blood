@@ -385,7 +385,7 @@ pub struct Markdown { priv out: str = "", priv waiting: str = "", priv size: u64
 pub fn Markdown.new() -> Markdown { Markdown {} }
 
 /// The characters so far, with the text that waits.
-pub fn Markdown.size(m: Markdown) -> u64 { m.size + m.gap().len() }
+priv fn size_of(m: Markdown) -> u64 { m.size + m.gap().len() }
 
 priv fn Markdown.gap(m: Markdown) -> str { if m.table.has_header && could_be_row(m.waiting) { "\n" } else { "" } }
 

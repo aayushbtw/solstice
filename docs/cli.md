@@ -51,7 +51,7 @@ The first line says what is shown, such as `none of p1 to p6`. The second line c
 
 Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
-Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text.
+Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either. Addresses of links are among what `read` does not print yet.
 
 `characters` counts all text in a part, and also any second copy stored for older programs. It leaves out white space that only lays out the XML.
 
@@ -64,7 +64,8 @@ JSON fields:
 
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
-- `shown`, `next`, `blocks`: what was shown, where to continue, and the blocks. All three are empty (`[]`, `""`, and `[]`) while nothing is read yet.
+- `places`: everything the file has, such as `["p1:p13"]` for paragraphs, `["Costs", "'Old prices'"]` for sheets, or `["slide1:slide5"]`. It is `[]` when the file has none or could not be read.
+- `shown`, `next`, `blocks`: the places that were shown, where to continue, and the blocks. All three are empty (`[]`, `""`, and `[]`) while nothing is read yet.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.

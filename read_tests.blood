@@ -14,7 +14,7 @@ const WORD_TEXT: str = """
 
 const WORD_JSON: str = """
     {"schema": 1, "file": "plan.docx", "exit": 0, "format": "word",
-    "shown": [], "next": "", "holds": {"tables": 3},
+    "places": ["p1:p5"], "shown": [], "next": "", "holds": {"tables": 3},
     "blocks": [],
     "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:document", "count": 1, "characters": 20, "reason": "Solstice does not read the text of Word files yet."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read the text of Word files yet."}]}
 
@@ -32,7 +32,7 @@ const EXCEL_TEXT: str = """
 
 const EXCEL_JSON: str = """
     {"schema": 1, "file": "plan.xlsx", "exit": 0, "format": "excel",
-    "shown": [], "next": "", "holds": {"hidden_sheets": 2},
+    "places": ["Costs", "'Old prices'", "Gone", "Again"], "shown": [], "next": "", "holds": {"hidden_sheets": 2},
     "blocks": [],
     "problems": [], "not_checked": [{"part": "xl/workbook.xml", "reason": "The file has no part for the sheet \\"Gone\\"."}, {"part": "xl/workbook.xml", "element": "workbook", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "xl/worksheets/sheet1.xml", "element": "worksheet", "count": 1, "characters": 4, "reason": "Solstice does not read the cells of Excel files yet."}, {"part": "xl/chartsheets/sheet1.xml", "element": "chartsheet", "count": 1, "reason": "Solstice does not read this part yet."}]}
 
@@ -50,7 +50,7 @@ const POWERPOINT_TEXT: str = """
 
 const POWERPOINT_JSON: str = """
     {"schema": 1, "file": "plan.pptx", "exit": 0, "format": "powerpoint",
-    "shown": [], "next": "", "holds": {"hidden_slides": 1},
+    "places": ["slide1:slide3"], "shown": [], "next": "", "holds": {"hidden_slides": 1},
     "blocks": [],
     "problems": [], "not_checked": [{"part": "ppt/presentation.xml", "reason": "Solstice did not find slide 2, which the presentation lists."}, {"part": "ppt/presentation.xml", "element": "p:presentation", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "ppt/slides/slide1.xml", "element": "p:sld", "count": 1, "characters": 11, "reason": "Solstice does not read the text of PowerPoint files yet."}, {"part": "ppt/slides/slide2.xml", "element": "p:sld", "count": 1, "reason": "Solstice does not read the text of PowerPoint files yet."}]}
 
@@ -171,11 +171,13 @@ test "every part is named, unless it can hold no content" {
         xml_part("word/fontTable.xml", "w:fonts", "\n<w:font/>\n"), xml_part("word/webSettings.xml", "w:webSettings", "<w:t>shy</w:t>"), xml_part("word/theme/theme1.xml", "a:theme", "<a:t>sun</a:t>"),
         part("word/Embeddings/plan.xlsx", "x"), part("word/vbaProject.bin", "x"), part("word/media/image1.png", "x"), part("word/printerSettings/printerSettings1.bin", "x"), part("docProps/thumbnail.jpeg", "x"),
         part("word/media/", ""), part("word/kept/", "x"),
+        part("word/printerSettings/notes.txt", "x"), part("word/lost.rels", "<odd>gone</odd>"), part("word/_rels/lost.txt", "x"), part("%5BContent_Types%5D.xml", "<odd>two</odd>"),
     ]
     std.r#test.assert_eq_str("parts", std.text.join(unread_lines(read_parts(word_with(w_paragraph("a"), more))?.not_checked), "\n"), std.text.join([
         "word/document.xml|w:document|1|1|yet.", "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.", "word/numbering.xml|w:numbering|1|0|yet.",
         "word/webSettings.xml|w:webSettings|1|3|yet.", "word/theme/theme1.xml|a:theme|1|3|yet.",
         "word/Embeddings/plan.xlsx||0|0|files.", "word/vbaProject.bin||0|0|macros.", "word/media/image1.png||0|0|yet.", "docProps/thumbnail.jpeg||0|0|yet.", "word/kept/||0|0|yet.",
+        "word/printerSettings/notes.txt||0|0|yet.", "word/lost.rels|odd|1|4|yet.", "word/_rels/lost.txt||0|0|yet.", "%5BContent_Types%5D.xml|odd|1|3|yet.",
     ], "\n"))
 }
 
@@ -195,7 +197,7 @@ test "the content that a format cannot read yet has its own reason" {
 test "a file with nothing to place says so" {
     for (parts, extent) in [(word_with("", []), "no paragraphs"), (excel_with("", []), "no sheets"), (powerpoint_with([], []), "no slides")] {
         let r = read_parts(parts)?
-        assert r.exit == 0 && r.shown.is_empty()
+        assert r.exit == 0 && r.places.is_empty() && r.shown.is_empty()
         std.r#test.assert_eq_str("extent", r.extent, extent)
     }
     for (parts, extent) in [(word_with(w_paragraph("a"), []), "none of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "none of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
@@ -215,6 +217,10 @@ test "a slide is hidden only when it says that it does not show" {
     }
 }
 
+test "a hidden slide counts each time the presentation lists it" {
+    std.r#test.assert_eq("hidden", read_parts(powerpoint_with(["s2", "s1", "s2"], []))?.holds[0].count, 2)
+}
+
 test "the last paragraph has the number that check gives it, also after a text box that is stored twice" {
     let body = "${testdata.para("", testdata.text_box(testdata.plain("Bring a kite.")))}${testdata.cell("", testdata.plain("Tea"))}${testdata.para("", testdata.inserted(1, "Last"))}"
     let data = testdata.docx(testdata.Case { check: "", name: "", why: "", parts: [testdata.document(body)] })?
@@ -229,6 +235,21 @@ test "the places are the sheets in order or the range of slides" {
     let excel = solstice.excel.survey(open(zipped(small_excel())?)?)?
     assert [p.name() for p in excel.places] == ["Costs", "'Old prices'", "Gone", "Again"]
     assert [p.name() for p in solstice.powerpoint.survey(open(zipped(small_powerpoint())?)?)?.places] == ["slide1:slide3"]
+}
+
+test "every place in the JSON can be read back" {
+    let sheets = "<sheet name=\"Costs\" r:id=\"s1\"/><sheet name=\"Old prices\" r:id=\"s1\"/><sheet name=\"Kim's\" r:id=\"s1\"/><sheet name=\"p1\" r:id=\"s1\"/>"
+    for (parts, want) in [
+        (word_with(w_paragraph("a"), []), ["p1"].to_vec()), (small_word(), ["p1:p5"]), (excel_with(sheets, []), ["Costs", "'Old prices'", "'Kim''s'", "'p1'"]),
+        (powerpoint_with(["s1"], []), ["slide1"]), (powerpoint_with(["s1", "s2", "s1", "s1", "s1"], []), ["slide1:slide5"]),
+    ] {
+        let r = read_parts(parts)?
+        let json = std.json.Value.parse(r.json([]))?
+        let places = json.get("places")?
+        let texts = [places.at(i)?.as_str() ?? "" for i in 0..places.len()]
+        assert texts == want
+        for text in texts { assert parse_places(text, r.format is .Some(.Excel)) is .Some(p) && p.name() == text }
+    }
 }
 
 test "the same element left out for the same reason adds up in one entry" {
@@ -264,7 +285,7 @@ test "a file that cannot be read exits 2 with one problem" {
             <!-- solstice read gone.docx -->
             <!-- error: The file does not exist. Fix: Give the path of an Office file that you may read. -->
             {"schema": 1, "file": "gone.docx", "exit": 2,
-            "shown": [], "next": "", "holds": {},
+            "places": [], "shown": [], "next": "", "holds": {},
             "blocks": [],
             "problems": [{"check": "opens", "kind": "unreadable", "detail": "", "severity": "error", "message": "The file does not exist.", "fix": "Give the path of an Office file that you may read."}], "not_checked": []}
 

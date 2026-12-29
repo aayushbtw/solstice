@@ -21,9 +21,11 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     let survey = solstice.Survey.new()
     let slides = listed_slides(file)?
     let hidden: u64 = 0
+    let known: std.BTreeMap<u64, bool> = std.BTreeMap.new()
     for i in 0..slides.len() {
         if slides[i] is .Some(index) {
-            if is_hidden(file.package, index)? { hidden += 1 }
+            if !known.contains(index) { known.insert(index, is_hidden(file.package, index)?) }
+            if known.get_cloned(index) ?? false { hidden += 1 }
         } else {
             survey.name(file.main, "", 0, missing_slide(i + 1))
         }
