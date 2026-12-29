@@ -14,8 +14,6 @@ const EVERY_STYLE: str = """
 
 const THEMES: [solstice.word.Theme; 2] = [.Clean, .Classic]
 
-fn color_slots() -> Vec<(str, str)> { [("accent1", "a:accent1"), ("text2", "a:dk2"), ("hyperlink", "a:hlink")] }
-
 fn built(theme: solstice.word.Theme, language: str, accent: Option<solstice.word.Color>) -> Built fails { Fault, Refused } {
     read_built(themed("Harbour survey", language, theme, accent)?.archive.to_bytes())?
 }
@@ -24,6 +22,12 @@ fn value_under(b: Built, s: NodeAt, path: Vec<str>, name: str) -> str { if b.und
 
 fn slot_value(b: Built, element: str) -> str {
     if b.all(element).get_cloned(0) is .Some(s) { value_under(b, s, ["a:srgbClr"], "val") } else { "" }
+}
+
+/// The colour a `w:themeColor` name gives, read through the file's own mapping.
+fn theme_color(b: Built, name: str) -> str {
+    let mapped = b.value(b.all("w:clrSchemeMapping")[0], "w:${name.replace("background", "bg").replace("text", "t")}")
+    slot_value(b, "a:${mapped.replace("dark", "dk").replace("light", "lt").replace("followedHyperlink", "folHlink").replace("hyperlink", "hlink")}")
 }
 
 fn color_from(hex: str) -> solstice.word.Color {
@@ -77,29 +81,44 @@ test "an accent colour reaches every heading and link, and the theme's own is go
     }
 }
 
-test "fonts and colours of the styles come from the theme part" {
-    for theme in THEMES {
+test "titles and headings use the major fonts, other text the minor ones, and each script its own" {
+    for (theme, font) in [(solstice.word.Theme.Clean, "Calibri"), (solstice.word.Theme.Classic, "Georgia")] {
         let b = built(theme, "en-GB", .None)?
-        let colors = b.all("w:color")
-        assert colors.len() == 7
-        for s in colors {
-            let elements = [c.1.clone() for c in color_slots() if c.0 == b.value(s, "w:themeColor")]
-            assert elements.len() == 1
-            std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), slot_value(b, elements[0]))
+        std.r#test.assert_eq_str("theme fonts", std.text.join([b.value(s, "typeface") for s in b.all("a:latin")], ", "), "$font, $font")
+        std.r#test.assert_eq_str("font table", std.text.join([b.value(s, "w:name") for s in b.all("w:font")], ", "), font)
+        let users: Vec<str> = []
+        for s in b.all("w:rFonts") {
+            let id = b.value(b.parent(b.parent(s)), "w:styleId")
+            let set = if id == "" { "minor" } else { "major" }
+            users.push(id)
+            assert b.node(s).attributes.len() == 4
+            for (name, script) in [("w:asciiTheme", "HAnsi"), ("w:hAnsiTheme", "HAnsi"), ("w:eastAsiaTheme", "EastAsia"), ("w:cstheme", "Bidi")] {
+                std.r#test.assert_eq_str(b.fault(s, name), b.value(s, name), "$set$script")
+            }
         }
-        let fonts = b.all("w:rFonts")
-        assert fonts.len() == 6
-        for s in fonts { assert b.node(s).attributes.len() == 4 && b.node(s).attributes.all({ a => a.0.ends_with("heme") }) }
+        assert users == ["", "Title", "Heading1", "Heading2", "Heading3", "Heading4"]
     }
 }
 
-test "the language is set for Latin, East Asian and complex scripts" {
+test "colours come from the theme part, each name from its own slot" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let slots: Vec<(str, str)> = [("background1", "a:lt1"), ("text1", "a:dk1"), ("background2", "a:lt2"), ("text2", "a:dk2"), ("hyperlink", "a:hlink"), ("followedHyperlink", "a:folHlink")]
+        for i in 1..=6 { slots.push(("accent$i", "a:accent$i")) }
+        for (name, element) in slots { std.r#test.assert_eq_str(name, theme_color(b, name), slot_value(b, element)) }
+        let colors = b.all("w:color")
+        assert colors.len() == 7
+        for s in colors { std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), theme_color(b, b.value(s, "w:themeColor"))) }
+    }
+}
+
+test "the language is set for every script, and Latin text keeps the theme's font" {
     for theme in THEMES {
         for language in ["en-GB", "th-TH"] {
             let b = built(theme, language, .None)?
             for name in ["w:val", "w:eastAsia", "w:bidi"] {
                 std.r#test.assert_eq_str("w:lang $name", value_under(b, b.all("w:rPrDefault")[0], ["w:rPr", "w:lang"], name), language)
-                std.r#test.assert_eq_str("w:themeFontLang $name", b.value(b.all("w:themeFontLang")[0], name), language)
+                std.r#test.assert_eq_str("w:themeFontLang $name", b.value(b.all("w:themeFontLang")[0], name), if name == "w:val" { "en-US" } else { language })
             }
         }
     }
@@ -119,19 +138,19 @@ test "bold, italic and sizes also apply to complex scripts" {
     }
 }
 
-test "every text colour is readable on white and on the darkest fill" {
+test "every text colour and accent is readable on white and on the darkest fill" {
     let white = solstice.word.Color { r: 0xFF, g: 0xFF, b: 0xFF }
     for theme in THEMES {
         let b = built(theme, "en-GB", .None)?
-        let inks = [b.value(s, "w:val") for s in b.all("w:color")]
-        inks.push(slot_value(b, "a:dk1"))
-        inks.push(slot_value(b, "a:folHlink"))
+        let inks = [theme_color(b, b.value(s, "w:themeColor")) for s in b.all("w:color")]
+        for name in ["text1", "followedHyperlink"] { inks.push(theme_color(b, name)) }
+        for i in 1..=6 { inks.push(theme_color(b, "accent$i")) }
         for hex in inks {
             for fill in [white, solstice.word.DARKEST_FILL] {
                 std.r#test.assert_msg(solstice.word.contrast(color_from(hex), fill) >= solstice.word.MIN_CONTRAST, "$hex is too pale")
             }
         }
-        let light = color_from(slot_value(b, "a:lt2"))
+        let light = color_from(theme_color(b, "background2"))
         assert solstice.word.contrast(light, white) <= solstice.word.contrast(solstice.word.DARKEST_FILL, white)
     }
 }

@@ -40,8 +40,8 @@ priv fn look_of(theme: solstice.word.Theme) -> Look {
     match theme {
         .Clean => Look {
             name: "Clean", font: "Calibri", panose: "020F0502020204030204", family: "swiss",
-            scripts: [("Jpan", "Yu Gothic"), ("Hans", "Microsoft YaHei"), ("Hant", "Microsoft JhengHei"), ("Viet", "Arial")],
-            accent: rgb(0x1D5C9E), other_accents: [rgb(0xB4531A), rgb(0x4F7A28), rgb(0x6B4C9A), rgb(0x0F766E), rgb(0xA8324A)],
+            scripts: [("Jpan", "Yu Gothic"), ("Hans", "Microsoft YaHei"), ("Hant", "Microsoft JhengHei")],
+            accent: rgb(0x1D5C9E), other_accents: [rgb(0xA84C16), rgb(0x4F7A28), rgb(0x6B4C9A), rgb(0x0F766E), rgb(0xA8324A)],
             muted: rgb(0x595959), followed: rgb(0x6B4C9A),
             half_points: 22, line_240ths: 276,
             title: TextLook { half_points: 52, bold: true, points_after: 8 },
@@ -56,7 +56,7 @@ priv fn look_of(theme: solstice.word.Theme) -> Look {
         },
         .Classic => Look {
             name: "Classic", font: "Georgia", panose: "02040502050405020303", family: "roman",
-            scripts: [("Jpan", "Yu Mincho"), ("Hans", "SimSun"), ("Hant", "PMingLiU"), ("Viet", "Times New Roman")],
+            scripts: [("Jpan", "Yu Mincho"), ("Hans", "SimSun"), ("Hant", "PMingLiU")],
             accent: rgb(0x7B2D26), other_accents: [rgb(0x2F5D50), rgb(0x8A5A1F), rgb(0x3F4E7A), rgb(0x6B4E71), rgb(0x5E6B2F)],
             muted: rgb(0x595959), followed: rgb(0x5B4A7A),
             half_points: 21, line_240ths: 300,
@@ -103,10 +103,6 @@ priv fn write_color(mut x: XmlWriter, look: Look, ink: Ink) fails { Refused } {
     leaf(mut x, "w:color", [("w:val", hex_of(color)), ("w:themeColor", slot)])?
 }
 
-priv fn write_language(mut x: XmlWriter, name: str, language: str) fails { Refused } {
-    leaf(mut x, name, [("w:val", language.clone()), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
-}
-
 priv fn open_style(mut x: XmlWriter, kind: str, id: str, name: str) fails { Refused } {
     open_element(mut x, "w:style", [("w:type", kind.clone()), ("w:styleId", id.clone())])?
     leaf(mut x, "w:name", [("w:val", name.clone())])?
@@ -147,7 +143,7 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     open_element(mut x, "w:rPr", [])?
     write_fonts(mut x, "minor")?
     write_size(mut x, look.half_points)?
-    write_language(mut x, "w:lang", language)?
+    leaf(mut x, "w:lang", [("w:val", language.clone()), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
     close_element(mut x)
     close_element(mut x)
     open_element(mut x, "w:pPrDefault", [])?
@@ -170,7 +166,8 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
 
 priv fn themed_settings(language: str) -> Vec<u8> fails { Refused } {
     let x = open_settings()?
-    write_language(mut x, "w:themeFontLang", language)?
+    // `w:val` also picks the font for Latin text, so a language with its own script font would replace the theme's Latin font.
+    leaf(mut x, "w:themeFontLang", [("w:val", "en-US"), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
     let mapping: Vec<(str, str)> = [("w:bg1", "light1"), ("w:t1", "dark1"), ("w:bg2", "light2"), ("w:t2", "dark2")]
     for name in ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hyperlink", "followedHyperlink"] { mapping.push(("w:$name", name.clone())) }
     leaf(mut x, "w:clrSchemeMapping", mapping)?
