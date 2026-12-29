@@ -159,7 +159,6 @@ fn settings(inner: str) -> Part {
     Part { path: "word/settings.xml", text: "$XML<w:settings xmlns:w=\"$W\" xmlns:r=\"$OFFICE_RELS\">$inner</w:settings>" }
 }
 
-/// The .rels part of the settings, which links to this template.
 fn template_rels(target: str) -> Part {
     rels("word/_rels/settings.xml.rels", "<Relationship Id=\"rId1\" Type=\"$OFFICE_RELS/attachedTemplate\" Target=\"$target\" TargetMode=\"External\"/>")
 }
