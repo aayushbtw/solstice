@@ -1,0 +1,57 @@
+namespace solstice.excel
+
+/// A name that the workbook defines. `sheet` is set when the name belongs to one sheet, and `macro` when it is not a plain name.
+struct Name { name: str, sheet: Option<u64>, text: str = "", macro: bool = false }
+
+/// Everything in the workbook that a formula can name. `tables` holds the sheet of each table.
+struct World { book: Book, names: Vec<Name> = [], tables: Vec<(u64, Table)> = [] }
+
+fn World.read(opened: solstice.Opened, book: Book) -> World fails { solstice.Fault } {
+    let w = World { book: book.clone() }
+    let r = solstice.Reader.new(opened.main, opened.package.read_xml(opened.roots[0].index)?)?
+    while true {
+        let event = r.next()?
+        if event is .End { break }
+        let tag = r.tag()
+        if !tag.named(.Excel, "definedName") || !r.inside(1, .Excel, "definedNames") { continue }
+        match event {
+            .Open => w.names.push(Name { name: tag.attr(.None, "name").to_owned(), sheet: number_of(tag, "localSheetId"), macro: ["function", "vbProcedure", "xlm"].any({ a => is_true(tag.attr(.None, a)) }) }),
+            .Text { text } => w.names[w.names.len() - 1].text.push(text),
+            .Close | .End => {},
+        }
+    }
+    for i in 0..book.sheets.len() {
+        if book.sheets[i].part == "" { continue }
+        for t in Guards.read(opened.package, book.sheets[i].part)?.tables { w.tables.push((i, t.clone())) }
+    }
+    w
+}
+
+/// The name as a formula on `sheet` sees it. With `only`, the name must belong to that sheet.
+fn World.name(w: World, name: str, sheet: u64, only: bool) -> Option<Name> {
+    let whole: Option<Name> = .None
+    for n in w.names {
+        if !std.text.eq_fold(n.name, name) { continue }
+        if n.sheet == .Some(sheet) { return .Some(n.clone()) }
+        if n.sheet is .None && !only { whole = .Some(n.clone()) }
+    }
+    whole
+}
+
+fn World.table(w: World, name: str) -> Option<(u64, Table)> {
+    let i = w.tables.find_index({ t => std.text.eq_fold(t.1.name, name) })
+    if i is .Some(at) { .Some(w.tables[at].clone()) } else { .None }
+}
+
+/// What the name stands for, with the place when it is one.
+fn World.meaning(w: World, name: Name) -> (Kind, Option<(u64, Area)>) fails { Refusal } {
+    let text = name.text.trim().clone()
+    if !name.macro {
+        let p = Parser { text, sheet: 0, cell: .None }
+        if (try p.definition(w)) is .Ok(kind) && p.at == p.text.len() { return (kind, p.seen) }
+    }
+    fail Refusal { kind: "not_supported", message: "The name ${name.name} is not a cell, a range or a constant, which is not supported yet.", fix: "Write what the name stands for in the formula itself." }
+}
+
+/// The rows of a table that hold data, as the first and the last.
+fn Table.data(t: Table) -> (u64, u64) { (t.area.top + t.header, t.area.bottom - std.num.min(t.totals, t.area.bottom)) }

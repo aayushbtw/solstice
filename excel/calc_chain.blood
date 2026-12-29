@@ -1,11 +1,14 @@
 namespace solstice.excel
 
 /// The calculation chain without the entries of `gone`, each a sheetId and a cell. An entry without `i` is on the sheet of the entry before it.
-fn prune_chain(opened: solstice.Opened, gone: Vec<(u64, Cell)>) -> Option<solstice.Change> fails { solstice.Fault, solstice.Refused } {
+/// Excel makes a new chain when the file has none, so the part goes when it lacks an entry for one of the `formulas`.
+fn prune_chain(opened: solstice.Opened, gone: Vec<(u64, Cell)>, formulas: Vec<(u64, Cell)>) -> Option<solstice.Change> fails { solstice.Fault, solstice.Refused } {
     let .Some(part) = opened.package.related(opened.main, "calcChain")? else { return .None }
     let .Some(index) = opened.package.find(part) else { return .None }
     let doomed: std.BTreeSet<(u64, Cell)> = std.BTreeSet.new()
     for entry in gone { doomed.insert(entry) }
+    let missing: std.BTreeSet<(u64, Cell)> = std.BTreeSet.new()
+    for entry in formulas { missing.insert(entry) }
     let r = solstice.Reader.new(part, opened.package.read_xml(index)?)?
     let patch = solstice.Patch.new()
     let sheet: Option<u64> = .None
@@ -18,6 +21,7 @@ fn prune_chain(opened: solstice.Opened, gone: Vec<(u64, Cell)>) -> Option<solsti
         let own = number_of(el.tag, "i")
         if own is .Some(_) { sheet = own }
         let cell = parse_cell(el.tag.attr(.None, "r"))
+        if sheet is .Some(id) && cell is .Some(c) { missing.remove((id, c)) }
         // Without a sheet the entry could be any of them. Excel adds an entry back when it is missing.
         if cell is .Some(c) && (if sheet is .Some(id) { doomed.contains((id, c)) } else { gone.any({ g => g.1 == c }) }) {
             patch.replace(solstice.Span { start: el.open.start, end: el.close.end }, "")
@@ -28,6 +32,7 @@ fn prune_chain(opened: solstice.Opened, gone: Vec<(u64, Cell)>) -> Option<solsti
         if sheet is .Some(id) && own is .None && told != sheet { patch.set_attr(el, "i", "$id")? }
         told = sheet
     }
+    if !missing.is_empty() { return .Some(solstice.Change { part, data: .None }) }
     if !cut { return .None }
     .Some(solstice.Change { part, data: if kept == 0 { .None } else { patch.apply(r)? } })
 }

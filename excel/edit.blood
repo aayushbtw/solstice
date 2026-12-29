@@ -3,8 +3,8 @@ namespace solstice.excel
 /// One request that names a cell and holds a value. `number` counts from 1.
 struct Order { number: u64, sheet: u64, cell: Cell, value: Value }
 
-/// What the edits did to the workbook so far.
-struct Work { changes: Vec<solstice.Change> = [], gone: Vec<(u64, Cell)> = [], formulas: bool = false, styles: Option<Styles> = .None }
+/// What the edits did to the workbook so far. `formulas` is about the formulas that the edits did not write.
+struct Work { changes: Vec<solstice.Change> = [], gone: Vec<(u64, Cell)> = [], added: Vec<(u64, Cell)> = [], formulas: bool = false, styles: Option<Styles> = .None }
 
 fn refuse(mut report: solstice.EditReport, number: u64, r: Refusal) { report.problems.push(solstice.edit_problem(r.kind, .Some(number), r.message, r.fix)) }
 
@@ -14,12 +14,16 @@ fn refuse_part(mut report: solstice.EditReport, part: str, why: str) {
     report.problems.push(problem)
 }
 
-fn read_orders(book: Book, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<Order> {
+fn read_orders(opened: solstice.Opened, book: Book, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<Order> fails { solstice.Fault } {
     let out: Vec<Order> = []
+    let world = if requests.any({ q => q.value.starts_with("=") }) { World.read(opened, book)? } else { World { book: book.clone() } }
     for i in 0..requests.len() {
         let target = try book.resolve(requests[i].target)
-        let value = try parse_value(requests[i].value, book.date1904)
         if target is .Err(r) { refuse(mut report, i + 1, r) }
+        let value = if !requests[i].value.starts_with("=") { try parse_value(requests[i].value, book.date1904) } else {
+            let .Ok(place) = target else { continue }
+            try parse_formula(world, requests[i].value, place.0, place.1)
+        }
         if value is .Err(r) { refuse(mut report, i + 1, r) }
         if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v }) }
     }
@@ -62,11 +66,11 @@ fn edit_sheet(opened: solstice.Opened, sheet: Sheet, orders: Vec<Order>, mut wor
         let value = last.get_cloned(site.cell) ?? .Empty
         let style = scan.style(site)
         if value is .Date { .. } && work.styles is .Some(_) { style = work.date_style(style) }
+        if site.formula { scan.formulas -= 1 }
+        let entry = (sheet.id ?? 0, site.cell)
+        if value is .Formula { .. } { work.added.push(entry) } else if site.formula { work.gone.push(entry) }
         values.push(value)
         looks.push(style)
-        if !site.formula { continue }
-        scan.formulas -= 1
-        if sheet.id is .Some(id) { work.gone.push((id, site.cell)) }
     }
     if scan.formulas > 0 { work.formulas = true }
     if scan.patch(values, looks)?.apply(r)? is .Some(data) { work.changes.push(solstice.Change { part: sheet.part.clone(), data: .Some(data) }) }
@@ -93,8 +97,9 @@ fn note(mut report: solstice.EditReport, part: str, reason: str) {
 }
 
 /// Says which stored results may no longer match the new values.
-fn add_notes(opened: solstice.Opened, formulas: bool, mut report: solstice.EditReport) {
-    if formulas { note(mut report, opened.main, "Stored formula results may be out of date until Excel or another program recalculates the workbook.") }
+fn add_notes(opened: solstice.Opened, work: Work, mut report: solstice.EditReport) {
+    if !work.added.is_empty() { note(mut report, opened.main, "A cell with a new formula has no value until Excel or another program calculates the workbook.") }
+    if work.formulas { note(mut report, opened.main, "Stored formula results may be out of date until Excel or another program recalculates the workbook.") }
     for (local, reason) in [
         ("chartSpace", "The workbook has charts, and the values stored in them may be out of date until Excel redraws them."),
         ("pivotTableDefinition", "The workbook has pivot tables, which may be out of date until they are refreshed in Excel."),
@@ -105,7 +110,7 @@ fn add_notes(opened: solstice.Opened, formulas: bool, mut report: solstice.EditR
 
 pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
     let book = Book.read(opened)?
-    let orders = read_orders(book, requests, mut report)
+    let orders = read_orders(opened, book, requests, mut report)?
     let work = Work {}
     if orders.any({ o => o.value is .Date { .. } }) { work.styles = Styles.read(opened)? }
     let edited: Vec<str> = []
@@ -121,21 +126,21 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
     }
     let part = opened.main.clone()
     if report.problems.is_empty() && !work.changes.is_empty() {
-        let formulas = work.formulas || formula_elsewhere(opened, edited)?
+        if !work.formulas { work.formulas = formula_elsewhere(opened, edited)? }
         try {
             if work.styles is .Some(styles) {
                 part = styles.part.clone()
                 if styles.change()? is .Some(change) { work.changes.push(change) }
             }
             part = opened.package.related(opened.main, "calcChain")? ?? ""
-            if prune_chain(opened, work.gone)? is .Some(change) { work.changes.push(change) }
+            if prune_chain(opened, work.gone, work.added)? is .Some(change) { work.changes.push(change) }
             part = opened.main.clone()
-            if formulas { work.changes.push(solstice.Change { part: opened.main.clone(), data: recalculate(opened)? }) }
+            if work.formulas || !work.added.is_empty() { work.changes.push(solstice.Change { part: opened.main.clone(), data: recalculate(opened)? }) }
         } catch {
             solstice.Refused { why } => refuse_part(mut report, part, why),
             _ => ?,
         }
-        if report.problems.is_empty() { add_notes(opened, formulas, mut report) }
+        if report.problems.is_empty() { add_notes(opened, work, mut report) }
     }
     if !report.problems.is_empty() {
         report.problems.sort_by { a, b => (a.edit ?? std.u64.MAX).cmp(b.edit ?? std.u64.MAX) }

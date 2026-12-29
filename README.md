@@ -4,17 +4,17 @@ A CLI for creating, reading, editing, and checking Word, Excel, PowerPoint, and 
 
 If you build an agent that needs to make or edit Office docs, you usually end up writing a pile of custom Python scripts around `python-docx`, `openpyxl`, `python-pptx`, and PDF libraries, plus glue code to keep them from breaking existing files. Solstice is meant to replace that with one binary you can drop into the sandbox.
 
-> Early experimental. Editing Word text, setting Excel cell values, `diff`, and `check` on `.docx` files work right now, and the CLI output may still change. Written in Blood, which is pre-alpha and not for production use.
+> Early experimental. Editing Word text, setting Excel cell values and formulas, `diff`, and `check` on `.docx` files work right now, and the CLI output may still change. Written in Blood, which is pre-alpha and not for production use.
 
 ## What works right now
 
-- `edit` replaces text in `.docx` files while keeping surrounding formatting and untouched parts intact, and sets cell values (text, numbers, booleans, dates, blanks) in `.xlsx` and `.xlsm` files. PowerPoint edits and Excel formulas are next.
+- `edit` replaces text in `.docx` files while keeping surrounding formatting and untouched parts intact, and sets cell values (text, numbers, booleans, dates, blanks) and formulas in `.xlsx` and `.xlsm` files. PowerPoint edits are next.
 - `diff` compares two `.docx`, `.xlsx`, or `.pptx` files and lists any shapes, charts, pictures, comments, macros, pivot tables, or other parts that got dropped.
 - `check` inspects `.docx` files for broken archives or XML (`opens`) and leftover tracked changes, comments, hidden text, and author names (`leftovers`).
 
 ```sh
 ./solstice edit report.docx -o out.docx --replace "old title" "new title"
-./solstice edit plan.xlsx -o out.xlsx --set "Sheet1!B2" 12.5 --set "Sheet1!B3" 2026-01-05
+./solstice edit plan.xlsx -o out.xlsx --set "Sheet1!B2" 12.5 --set "Sheet1!B3" 2026-01-05 --set "Sheet1!B4" "=SUM(B1:B2)"
 ./solstice diff before.xlsx after.xlsx
 ./solstice check testdata/word/leftovers/comment_no_relationship.docx
 ```
@@ -23,7 +23,7 @@ All commands accept `--json` and exit `0` when clean or done, `1` when problems 
 
 ## What comes next
 
-- Finish `edit` with PowerPoint text replacement and Excel formulas ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
+- Finish `edit` with PowerPoint text replacement ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
 - `build` to generate new Word files from a structured input, followed by Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
 - `read` to pull out text, tables, and cells from Office and PDF files.
 - PDF pages, forms, checks, and direct rendering.

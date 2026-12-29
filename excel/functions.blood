@@ -1,0 +1,518 @@
+namespace solstice.excel
+
+const MAX_ARGUMENTS: u64 = 255
+
+/// One function on each line: its name, how many arguments it needs, and what each argument takes. The group in parentheses repeats, and - stands for no arguments.
+/// s: one value. r: a cell or a range. c: one cell. v: a value, a range or an array constant. p: like v, and the function returns it. a: also a calculation over ranges. l: a LAMBDA.
+const FUNCTIONS: str = """
+    ABS 1 s
+    ACCRINT 6 ssssssss
+    ACCRINTM 4 sssss
+    ACOS 1 s
+    ACOSH 1 s
+    ADDRESS 2 sssss
+    AMORDEGRC 6 sssssss
+    AMORLINC 6 sssssss
+    AND 1 v(v)
+    AREAS 1 r
+    ASIN 1 s
+    ASINH 1 s
+    ATAN 1 s
+    ATAN2 2 ss
+    ATANH 1 s
+    AVEDEV 1 v(v)
+    AVERAGE 1 v(v)
+    AVERAGEA 1 v(v)
+    AVERAGEIF 2 rsr
+    AVERAGEIFS 3 rrs(rs)
+    BESSELI 2 ss
+    BESSELJ 2 ss
+    BESSELK 2 ss
+    BESSELY 2 ss
+    BETADIST 3 sssss
+    BETAINV 3 sssss
+    BIN2DEC 1 s
+    BIN2HEX 1 ss
+    BIN2OCT 1 ss
+    BINOMDIST 4 ssss
+    CEILING 2 ss
+    CELL 1 sr
+    CHAR 1 s
+    CHIDIST 2 ss
+    CHIINV 2 ss
+    CHITEST 2 vv
+    CHOOSE 2 sp(p)
+    CLEAN 1 s
+    CODE 1 s
+    COLUMN 0 r
+    COLUMNS 1 v
+    COMBIN 2 ss
+    COMPLEX 2 sss
+    CONCATENATE 1 s(s)
+    CONFIDENCE 3 sss
+    CONVERT 3 sss
+    CORREL 2 vv
+    COS 1 s
+    COSH 1 s
+    COUNT 1 v(v)
+    COUNTA 1 v(v)
+    COUNTBLANK 1 r
+    COUNTIF 2 rs
+    COUNTIFS 2 rs(rs)
+    COUPDAYBS 3 ssss
+    COUPDAYS 3 ssss
+    COUPDAYSNC 3 ssss
+    COUPNCD 3 ssss
+    COUPNUM 3 ssss
+    COUPPCD 3 ssss
+    COVAR 2 vv
+    CRITBINOM 3 sss
+    CUMIPMT 6 ssssss
+    CUMPRINC 6 ssssss
+    DATE 3 sss
+    DATEDIF 3 sss
+    DATEVALUE 1 s
+    DAVERAGE 3 rsr
+    DAY 1 s
+    DAYS360 2 sss
+    DB 4 sssss
+    DCOUNT 3 rsr
+    DCOUNTA 3 rsr
+    DDB 4 sssss
+    DEC2BIN 1 ss
+    DEC2HEX 1 ss
+    DEC2OCT 1 ss
+    DEGREES 1 s
+    DELTA 1 ss
+    DEVSQ 1 v(v)
+    DGET 3 rsr
+    DISC 4 sssss
+    DMAX 3 rsr
+    DMIN 3 rsr
+    DOLLAR 1 ss
+    DOLLARDE 2 ss
+    DOLLARFR 2 ss
+    DPRODUCT 3 rsr
+    DSTDEV 3 rsr
+    DSTDEVP 3 rsr
+    DSUM 3 rsr
+    DURATION 5 ssssss
+    DVAR 3 rsr
+    DVARP 3 rsr
+    EDATE 2 ss
+    EFFECT 2 ss
+    EOMONTH 2 ss
+    ERF 1 ss
+    ERFC 1 s
+    ERROR.TYPE 1 s
+    EVEN 1 s
+    EXACT 2 ss
+    EXP 1 s
+    EXPONDIST 3 sss
+    FACT 1 s
+    FACTDOUBLE 1 s
+    FALSE 0 -
+    FDIST 3 sss
+    FIND 2 sss
+    FINV 3 sss
+    FISHER 1 s
+    FISHERINV 1 s
+    FIXED 1 sss
+    FLOOR 2 ss
+    FORECAST 3 svv
+    FREQUENCY 2 aa
+    FTEST 2 vv
+    FV 3 sssss
+    FVSCHEDULE 2 sv
+    GAMMADIST 4 ssss
+    GAMMAINV 3 sss
+    GAMMALN 1 s
+    GCD 1 v(v)
+    GEOMEAN 1 v(v)
+    GESTEP 1 ss
+    GETPIVOTDATA 2 sr(ss)
+    GROWTH 1 aaas
+    HARMEAN 1 v(v)
+    HEX2BIN 1 ss
+    HEX2DEC 1 s
+    HEX2OCT 1 ss
+    HLOOKUP 3 svss
+    HOUR 1 s
+    HYPERLINK 1 ss
+    HYPGEOMDIST 4 ssss
+    IF 2 spp
+    IFERROR 2 ss
+    IMABS 1 s
+    IMAGINARY 1 s
+    IMARGUMENT 1 s
+    IMCONJUGATE 1 s
+    IMCOS 1 s
+    IMDIV 2 ss
+    IMEXP 1 s
+    IMLN 1 s
+    IMLOG10 1 s
+    IMLOG2 1 s
+    IMPOWER 2 ss
+    IMPRODUCT 1 v(v)
+    IMREAL 1 s
+    IMSIN 1 s
+    IMSQRT 1 s
+    IMSUB 2 ss
+    IMSUM 1 v(v)
+    INDEX 2 asss
+    INDIRECT 1 ss
+    INFO 1 s
+    INT 1 s
+    INTERCEPT 2 vv
+    INTRATE 4 sssss
+    IPMT 4 ssssss
+    IRR 1 vs
+    ISBLANK 1 s
+    ISERR 1 s
+    ISERROR 1 s
+    ISEVEN 1 s
+    ISLOGICAL 1 s
+    ISNA 1 s
+    ISNONTEXT 1 s
+    ISNUMBER 1 s
+    ISO.CEILING 1 ss
+    ISODD 1 s
+    ISPMT 4 ssss
+    ISREF 1 v
+    ISTEXT 1 s
+    KURT 1 v(v)
+    LARGE 2 vs
+    LCM 1 v(v)
+    LEFT 1 ss
+    LEN 1 s
+    LINEST 1 aass
+    LN 1 s
+    LOG 1 ss
+    LOG10 1 s
+    LOGEST 1 aass
+    LOGINV 3 sss
+    LOGNORMDIST 3 sss
+    LOOKUP 2 saa
+    LOWER 1 s
+    MATCH 2 svs
+    MAX 1 v(v)
+    MAXA 1 v(v)
+    MDETERM 1 a
+    MDURATION 5 ssssss
+    MEDIAN 1 v(v)
+    MID 3 sss
+    MIN 1 v(v)
+    MINA 1 v(v)
+    MINUTE 1 s
+    MINVERSE 1 a
+    MIRR 3 vss
+    MMULT 2 aa
+    MOD 2 ss
+    MODE 1 v(v)
+    MONTH 1 s
+    MROUND 2 ss
+    MULTINOMIAL 1 v(v)
+    N 1 s
+    NA 0 -
+    NEGBINOMDIST 3 sss
+    NETWORKDAYS 2 ssv
+    NETWORKDAYS.INTL 2 sssv
+    NOMINAL 2 ss
+    NORMDIST 4 ssss
+    NORMINV 3 sss
+    NORMSDIST 1 s
+    NORMSINV 1 s
+    NOT 1 s
+    NOW 0 -
+    NPER 3 sssss
+    NPV 2 sv(v)
+    OCT2BIN 1 ss
+    OCT2DEC 1 s
+    OCT2HEX 1 ss
+    ODD 1 s
+    ODDFPRICE 8 sssssssss
+    ODDFYIELD 8 sssssssss
+    ODDLPRICE 7 ssssssss
+    ODDLYIELD 7 ssssssss
+    OFFSET 3 rssss
+    OR 1 v(v)
+    PEARSON 2 vv
+    PERCENTILE 2 vs
+    PERCENTRANK 2 vss
+    PERMUT 2 ss
+    PI 0 -
+    PMT 3 sssss
+    POISSON 3 sss
+    POWER 2 ss
+    PPMT 4 ssssss
+    PRICE 6 sssssss
+    PRICEDISC 4 sssss
+    PRICEMAT 5 ssssss
+    PROB 3 vvss
+    PRODUCT 1 v(v)
+    PROPER 1 s
+    PV 3 sssss
+    QUARTILE 2 vs
+    QUOTIENT 2 ss
+    RADIANS 1 s
+    RAND 0 -
+    RANDBETWEEN 2 ss
+    RANK 2 srs
+    RATE 3 ssssss
+    RECEIVED 4 sssss
+    REPLACE 4 ssss
+    REPT 2 ss
+    RIGHT 1 ss
+    ROMAN 1 ss
+    ROUND 2 ss
+    ROUNDDOWN 2 ss
+    ROUNDUP 2 ss
+    ROW 0 r
+    ROWS 1 v
+    RSQ 2 vv
+    SEARCH 2 sss
+    SECOND 1 s
+    SERIESSUM 4 sssv
+    SIGN 1 s
+    SIN 1 s
+    SINH 1 s
+    SKEW 1 v(v)
+    SLN 3 sss
+    SLOPE 2 vv
+    SMALL 2 vs
+    SQRT 1 s
+    SQRTPI 1 s
+    STANDARDIZE 3 sss
+    STDEV 1 v(v)
+    STDEVA 1 v(v)
+    STDEVP 1 v(v)
+    STDEVPA 1 v(v)
+    STEYX 2 vv
+    SUBSTITUTE 3 ssss
+    SUBTOTAL 2 sr(r)
+    SUM 1 v(v)
+    SUMIF 2 rsr
+    SUMIFS 3 rrs(rs)
+    SUMPRODUCT 1 a(a)
+    SUMSQ 1 v(v)
+    SUMX2MY2 2 aa
+    SUMX2PY2 2 aa
+    SUMXMY2 2 aa
+    SYD 4 ssss
+    T 1 s
+    TAN 1 s
+    TANH 1 s
+    TBILLEQ 3 sss
+    TBILLPRICE 3 sss
+    TBILLYIELD 3 sss
+    TDIST 3 sss
+    TEXT 2 ss
+    TIME 3 sss
+    TIMEVALUE 1 s
+    TINV 2 ss
+    TODAY 0 -
+    TREND 1 aaas
+    TRIM 1 s
+    TRIMMEAN 2 vs
+    TRUE 0 -
+    TRUNC 1 ss
+    TTEST 4 vvss
+    TYPE 1 s
+    UPPER 1 s
+    VALUE 1 s
+    VAR 1 v(v)
+    VARA 1 v(v)
+    VARP 1 v(v)
+    VARPA 1 v(v)
+    VDB 5 sssssss
+    VLOOKUP 3 svss
+    WEEKDAY 1 ss
+    WEEKNUM 1 ss
+    WEIBULL 4 ssss
+    WORKDAY 2 ssv
+    WORKDAY.INTL 2 sssv
+    XIRR 2 vvs
+    XNPV 3 svv
+    YEAR 1 s
+    YEARFRAC 2 sss
+    YIELD 6 sssssss
+    YIELDDISC 4 sssss
+    YIELDMAT 5 ssssss
+    ZTEST 2 vss
+    """
+
+/// Functions that are newer than the file format, which stores them with the prefix `_xlfn.`.
+const NEW_FUNCTIONS: str = """
+    ACOT 1 s
+    ACOTH 1 s
+    AGGREGATE 3 ssr(r)
+    ARABIC 1 s
+    ARRAYTOTEXT 1 vs
+    BASE 2 sss
+    BETA.DIST 4 ssssss
+    BETA.INV 3 sssss
+    BINOM.DIST 4 ssss
+    BINOM.DIST.RANGE 3 ssss
+    BINOM.INV 3 sss
+    BITAND 2 ss
+    BITLSHIFT 2 ss
+    BITOR 2 ss
+    BITRSHIFT 2 ss
+    BITXOR 2 ss
+    CEILING.MATH 1 sss
+    CEILING.PRECISE 1 ss
+    CHISQ.DIST 3 sss
+    CHISQ.DIST.RT 2 ss
+    CHISQ.INV 2 ss
+    CHISQ.INV.RT 2 ss
+    CHISQ.TEST 2 vv
+    COMBINA 2 ss
+    CONCAT 1 v(v)
+    CONFIDENCE.NORM 3 sss
+    CONFIDENCE.T 3 sss
+    COT 1 s
+    COTH 1 s
+    COVARIANCE.P 2 vv
+    COVARIANCE.S 2 vv
+    CSC 1 s
+    CSCH 1 s
+    DAYS 2 ss
+    DECIMAL 2 ss
+    ENCODEURL 1 s
+    ERF.PRECISE 1 s
+    ERFC.PRECISE 1 s
+    EXPON.DIST 3 sss
+    F.DIST 4 ssss
+    F.DIST.RT 3 sss
+    F.INV 3 sss
+    F.INV.RT 3 sss
+    F.TEST 2 vv
+    FLOOR.MATH 1 sss
+    FLOOR.PRECISE 1 ss
+    FORECAST.ETS 3 svvsss
+    FORECAST.ETS.CONFINT 3 svvssss
+    FORECAST.ETS.SEASONALITY 2 vvss
+    FORECAST.ETS.STAT 3 vvssss
+    FORECAST.LINEAR 3 svv
+    FORMULATEXT 1 c
+    GAMMA 1 s
+    GAMMA.DIST 4 ssss
+    GAMMA.INV 3 sss
+    GAMMALN.PRECISE 1 s
+    GAUSS 1 s
+    HYPGEOM.DIST 5 sssss
+    IFNA 2 ss
+    IFS 2 ss(ss)
+    IMCOSH 1 s
+    IMCOT 1 s
+    IMCSC 1 s
+    IMCSCH 1 s
+    IMSEC 1 s
+    IMSECH 1 s
+    IMSINH 1 s
+    IMTAN 1 s
+    ISFORMULA 1 c
+    ISOWEEKNUM 1 s
+    LAMBDA 1 -
+    LET 3 -
+    LOGNORM.DIST 4 ssss
+    LOGNORM.INV 3 sss
+    MAXIFS 3 rrs(rs)
+    MINIFS 3 rrs(rs)
+    MODE.SNGL 1 v(v)
+    MUNIT 1 s
+    NEGBINOM.DIST 4 ssss
+    NORM.DIST 4 ssss
+    NORM.INV 3 sss
+    NORM.S.DIST 2 ss
+    NORM.S.INV 1 s
+    NUMBERVALUE 1 sss
+    PDURATION 3 sss
+    PERCENTILE.EXC 2 vs
+    PERCENTILE.INC 2 vs
+    PERCENTRANK.EXC 2 vss
+    PERCENTRANK.INC 2 vss
+    PERMUTATIONA 2 ss
+    PHI 1 s
+    POISSON.DIST 3 sss
+    QUARTILE.EXC 2 vs
+    QUARTILE.INC 2 vs
+    RANK.AVG 2 srs
+    RANK.EQ 2 srs
+    REDUCE 3 svl
+    RRI 3 sss
+    SEC 1 s
+    SECH 1 s
+    SHEET 0 s
+    SHEETS 0 r
+    SKEW.P 1 v(v)
+    STDEV.P 1 v(v)
+    STDEV.S 1 v(v)
+    SWITCH 3 sss(s)
+    T.DIST 3 sss
+    T.DIST.2T 2 ss
+    T.DIST.RT 2 ss
+    T.INV 2 ss
+    T.INV.2T 2 ss
+    T.TEST 4 vvss
+    TEXTAFTER 2 ssssss
+    TEXTBEFORE 2 ssssss
+    TEXTJOIN 3 ssv(v)
+    UNICHAR 1 s
+    UNICODE 1 s
+    VALUETOTEXT 1 ss
+    VAR.P 1 v(v)
+    VAR.S 1 v(v)
+    WEIBULL.DIST 4 ssss
+    XLOOKUP 3 svvsss
+    XMATCH 2 svss
+    XOR 1 v(v)
+    Z.TEST 2 vss
+    """
+
+/// Functions that return an array, which Excel shows as one value unless the file has the parts that Solstice does not write yet.
+const ARRAY_FUNCTIONS: str = "ANCHORARRAY BYCOL BYROW CHOOSECOLS CHOOSEROWS DROP EXPAND FILTER FILTERXML GROUPBY HSTACK IMPORTCSV IMPORTTEXT MAKEARRAY MAP MODE.MULT PIVOTBY RANDARRAY REGEXEXTRACT SCAN SEQUENCE SINGLE SORT SORTBY STOCKHISTORY TAKE TEXTSPLIT TOCOL TOROW TRANSPOSE TRIMRANGE UNIQUE VSTACK WRAPCOLS WRAPROWS"
+
+/// Functions of one value that SUMPRODUCT and the like apply to each cell of a range without an array formula.
+const EACH_CELL: str = "ABS CHAR CODE DAY EXACT EXP FIND HOUR INT ISBLANK ISERR ISERROR ISLOGICAL ISNA ISNONTEXT ISNUMBER ISTEXT LEFT LEN LN LOG10 LOWER MID MINUTE MOD MONTH POWER RIGHT ROUND ROUNDDOWN ROUNDUP SEARCH SECOND SIGN SQRT SUBSTITUTE TEXT TRIM TRUNC UPPER VALUE WEEKDAY YEAR"
+
+/// `first` holds one letter for each argument, and `tail` the letters that repeat after them.
+struct Function { name: str, prefix: str, least: u64, first: str, tail: str }
+
+fn read_function(line: str, prefix: str) -> Function {
+    let words = line.split(" ")
+    let open = std.text.find(words[2], "(") ?? words[2].len()
+    let first = if words[2] == "-" { "" } else { words[2][0..open].clone() }
+    Function { name: words[0].clone(), prefix: prefix.clone(), least: std.num.parse_u64(words[1]) ?? 0, first, tail: words[2][open..].clone().replace("(", "").replace(")", "") }
+}
+
+/// `name` is in upper case.
+fn find_function(name: str) -> Option<Function> {
+    for (list, prefix) in [(FUNCTIONS, ""), (NEW_FUNCTIONS, "_xlfn.")] {
+        for line in list.lines() {
+            if line.starts_with("$name ") { return .Some(read_function(line, prefix)) }
+        }
+    }
+    .None
+}
+
+/// What argument `i` takes, or 0 when the function does not have that many.
+fn Function.takes(f: Function, i: u64) -> u8 {
+    if i < f.first.len() { return f.first.byte(i) }
+    if f.tail == "" || i >= MAX_ARGUMENTS { 0 } else { f.tail.byte((i - f.first.len()) % f.tail.len()) }
+}
+
+fn Function.takes_count(f: Function, count: u64) -> bool {
+    if count < f.least { return false }
+    count <= f.first.len() || f.tail != "" && count <= MAX_ARGUMENTS && (count - f.first.len()) % f.tail.len() == 0
+}
+
+/// How many arguments the function takes, in words.
+fn Function.counts(f: Function) -> str {
+    let most = f.first.len()
+    if f.tail.len() > 1 { return "$most arguments, and then ${f.tail.len()} more at a time" }
+    if f.tail != "" { return "${f.least} or more arguments" }
+    if most == 0 { return "no arguments" }
+    if most == f.least { return if most == 1 { "1 argument" } else { "$most arguments" } }
+    "${f.least} to $most arguments"
+}

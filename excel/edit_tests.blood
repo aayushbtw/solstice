@@ -20,7 +20,7 @@ fn workbook(pages: Vec<Page>, before: str, after: str, more: Vec<(str, str, str)
     let rels = ""
     let out = [solstice.types(""), solstice.links("_rels/.rels", solstice.link("rId1", "officeDocument", "xl/workbook.xml"))]
     for i in 0..pages.len() {
-        sheets.push("<sheet name=\"${pages[i].name}\" sheetId=\"${7 - 2 * i}\" r:id=\"s$i\"/>")
+        sheets.push("<sheet name=\"${pages[i].name}\" sheetId=\"${if i < 4 { 7 - 2 * i } else { 2 * i }}\" r:id=\"s$i\"/>")
         rels.push(solstice.link("s$i", "worksheet", "worksheets/s$i.xml"))
         out.push(solstice.part("xl/worksheets/s$i.xml", root("worksheet", pages[i].body)))
         if pages[i].extra != "" { out.push(solstice.links("xl/worksheets/_rels/s$i.xml.rels", pages[i].extra)) }
@@ -99,7 +99,7 @@ test "a value that Excel could read in another way is refused with a way out" {
         let done = set(workbook([page(rows(""))], "", "", []), [("A1", value.clone())])?
         if solstice.kinds(done.report) != ["bad_value"] || !done.report.problems[0].fix.contains("Put ' in front") || done.report.edits[0].wrote != "" { std.r#test.fail_msg("$value: ${done.report.text()}") }
     }
-    for (value, kind) in [("=A1", "not_supported"), ("a\u{1}", "bad_value"), (std.text.repeat("x", 32_768), "bad_value")] { std.r#test.assert_eq_str(kind, after(rows(""), [("A1", value.clone())])?, kind) }
+    for (value, kind) in [("a\u{1}", "bad_value"), (std.text.repeat("x", 32_768), "bad_value")] { std.r#test.assert_eq_str(kind, after(rows(""), [("A1", value.clone())])?, kind) }
 }
 
 test "a workbook with the 1904 date system counts from 1904" {
@@ -194,7 +194,7 @@ test "a date keeps a date format, replaces General and refuses any other format"
     std.r#test.assert_eq_str("styles", text_of(done, "styles.xml")?, root("styleSheet", STYLES.replace("cellXfs count=\"7\"", "cellXfs count=\"8\"").replace("</cellXfs>", "<xf numFmtId=\"14\" applyNumberFormat=\"1\" fontId=\"2\" applyFont=\"1\"><alignment wrapText=\"1\"/></xf></cellXfs>")))
     assert solstice.kinds(set(workbook([page(rows(""))], "", "", []), [("A1", "2026-01-05")])?.report) == ["number_format"]
     for (code, want) in [
-        ("yyyy", true), ("0.00", false), ("[$$-409]0", false), ("[ss]", false), ("[h]:mm:ss", false), ("mm:ss", false), ("h:mm AM/PM", false), ("d h:mm", true), ("0;yyyy", false), ("[]0", false), ("\"day\"0", false), ("0\\s", false), ("0_d", false), ("0*y", false), ("AM/PM", true), ("mmm-yy", true), ("#,##0;[Red]-#,##0", false), ("\"open", false), ("MMM", true),
+        ("yyyy", true), ("0.00", false), ("[$$-409]0", false), ("[ss]", false), ("[h]:mm:ss", false), ("mm:ss", false), ("h:mm AM/PM", false), ("d h:mm", true), ("0;yyyy", false), ("[]0", false), ("\"day\"0", false), ("0\\s", false), ("0_d", false), ("0*y", false), ("AM/PM", false), ("[<100]yyyy;0", false), ("[Red]yyyy", true), ("mmm-yy", true), ("#,##0;[Red]-#,##0", false), ("\"open", false), ("MMM", true),
     ] { std.r#test.assert_eq(code, shows_date(code), want) }
 }
 
