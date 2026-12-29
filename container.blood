@@ -166,6 +166,21 @@ pub fn Package.relationships(p: Package, source: str) -> Vec<Relationship> fails
     out
 }
 
+/// The ids of the relationships of `source` that link to no part, because they are external or stay in the same part.
+fn Package.outside_links(p: Package, source: str) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    let .Some(index) = p.find(rels_of(source)) else { return out }
+    let reader = Reader.new(p.name(index), p.read_xml(index)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if reader.tag().named(.Relationships, "Relationship") && linked(reader.tag(), "") is .None { out.push(reader.tag().attr(.None, "Id").to_owned()) },
+            .Close | .Text { .. } => {},
+        }
+    }
+    out
+}
+
 /// The names of all parts that `source` links to with this kind of relationship, in file order.
 pub fn Package.related_all(p: Package, source: str, kind: str) -> Vec<str> fails { Fault } {
     [r.target.clone() for r in p.relationships(source)? if r.kind.ends_with("/relationships/$kind")]

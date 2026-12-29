@@ -1,0 +1,223 @@
+namespace solstice
+
+/// `kind` is `part` for a part that is no item of its own, and then `name` is its relationship kind.
+@derive(std.Json) pub struct Lost {
+    pub kind: str
+    @std.Json(omit_empty) pub part: str = ""
+    @std.Json(omit_empty) pub id: str = ""
+    @std.Json(omit_empty) pub name: str = ""
+}
+
+@derive(std.Json) pub struct DiffReport {
+    pub schema: u64 = 1
+    pub before: str
+    pub after: str
+    pub exit: u8
+    pub lost: Vec<Lost> = []
+    pub not_checked: Vec<NotChecked> = []
+}
+
+pub fn DiffReport.json(r: DiffReport) -> str { "${std.json.encode_pretty(r)}\n" }
+
+pub fn DiffReport.text(r: DiffReport) -> str {
+    let lines: Vec<str> = []
+    for l in r.lost {
+        let name = if l.name == "" { "" } else { " \"${l.name}\"" }
+        let id = if l.id == "" { "" } else { " (id ${l.id})" }
+        lines.push("lost ${l.kind.replace("_", " ")}$name$id in ${l.part}")
+    }
+    for n in r.not_checked { lines.push(n.line()) }
+    let count = r.lost.len()
+    let result = if r.exit == 2 { "could not be compared" } else if count == 0 { "nothing lost" } else if count == 1 { "1 item lost" } else { "$count items lost" }
+    lines.push("${r.before} -> ${r.after}: $result.")
+    text_of_lines(lines)
+}
+
+/// Which old thing became which new thing. Each new one is taken once.
+struct Pairs { partner: Vec<Option<u64>>, taken: Vec<bool> }
+
+fn Pairs.new(old: u64, new: u64) -> Pairs { Pairs { partner: Vec.filled(old, .None), taken: Vec.filled(new, false) } }
+
+/// Pairs what is still free and has the same key, in order. An empty key pairs with nothing.
+fn Pairs.join(mut p: Pairs, old: Vec<str>, new: Vec<str>) {
+    let first: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let next: Vec<Option<u64>> = Vec.filled(new.len(), .None)
+    for back in 1..=new.len() {
+        let i = new.len() - back
+        if p.taken[i] || new[i] == "" { continue }
+        next[i] = first.replace(new[i].clone(), i)
+    }
+    for i in 0..old.len() {
+        if p.partner[i] is .Some(_) || old[i] == "" { continue }
+        let .Some(found) = first.get_cloned(old[i]) else { continue }
+        p.partner[i] = .Some(found)
+        p.taken[found] = true
+        if next[found] is .Some(n) { first.insert(old[i].clone(), n) } else { let _ = first.remove(old[i]) }
+    }
+}
+
+fn part_key(p: Piece, step: u64) -> str {
+    if !p.live { return "" }
+    match step {
+        0 => "${p.content} ${same_name(p.name)}",
+        1 => "${p.content} ${p.kind}",
+        _ => same_name(p.name),
+    }
+}
+
+fn pair_parts(old: Inventory, new: Inventory) -> Pairs {
+    let pairs = Pairs.new(old.pieces.len(), new.pieces.len())
+    pairs.partner[old.main] = .Some(new.main)
+    pairs.taken[new.main] = true
+    pairs.partner[old.pieces.len() - 1] = .Some(new.pieces.len() - 1)
+    pairs.taken[new.pieces.len() - 1] = true
+    for step in 0..3 { pairs.join([part_key(p, step) for p in old.pieces], [part_key(p, step) for p in new.pieces]) }
+    pairs
+}
+
+@derive(Copy)
+struct Spot { part: u64, item: u64 }
+
+fn Inventory.spots(inv: Inventory) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for part in 0..inv.pieces.len() {
+        if !inv.pieces[part].live { continue }
+        for item in 0..inv.pieces[part].items.len() { out.push(Spot { part, item }) }
+    }
+    out
+}
+
+fn Inventory.item(inv: Inventory, s: Spot) -> view Item { inv.pieces[s.part].items[s.item] }
+
+/// `scope` names the pair of parts that the item must stay in. Items of all parts without a partner share one.
+priv fn item_key(scope: str, item: Item, by_id: bool, by_name: bool) -> str {
+    if by_id != by_name && (if by_id { item.id } else { item.name }) == "" { return "" }
+    "$scope\0${item.kind}\0${if by_id { item.id } else { "" }}\0${if by_name { item.name } else { "" }}"
+}
+
+fn pair_items(old: Inventory, new: Inventory, parts: Pairs, olds: Vec<Spot>, news: Vec<Spot>) -> Pairs {
+    let pairs = Pairs.new(olds.len(), news.len())
+    let old_scopes = [if parts.partner[s.part] is .Some(i) { "$i" } else { "" } for s in olds]
+    let new_scopes = [if parts.taken[s.part] { "${s.part}" } else { "" } for s in news]
+    for (by_id, by_name) in [(true, true), (false, true), (true, false)] {
+        let old_keys = [item_key(old_scopes[i], old.item(olds[i]), by_id, by_name) for i in 0..olds.len()]
+        let new_keys = [item_key(new_scopes[i], new.item(news[i]), by_id, by_name) for i in 0..news.len()]
+        for (old_whole, new_whole) in [(true, true), (false, false), (false, true)] {
+            pairs.join(
+                [if old.item(olds[i]).whole == old_whole { old_keys[i].clone() } else { "" } for i in 0..olds.len()],
+                [if new.item(news[i]).whole == new_whole { new_keys[i].clone() } else { "" } for i in 0..news.len()],
+            )
+        }
+    }
+    pairs
+}
+
+/// The parts that lost items use, which are not listed again on their own.
+fn used_by_lost(old: Inventory, spots: Vec<Spot>, items: Pairs) -> Vec<bool> {
+    let used = Vec.filled(old.pieces.len(), false)
+    let diagrams = Vec.filled(old.pieces.len(), false)
+    let done: u64 = 0
+    for i in 0..spots.len() {
+        let part = spots[i].part
+        if i == 0 || spots[i - 1].part != part { done = 0 }
+        if items.partner[i] is .Some(_) { continue }
+        let item = old.item(spots[i])
+        for at in std.num.max(done, item.from)..std.num.max(done, item.to) {
+            let target = old.pieces[part].refs[at]
+            used[target] = true
+            if old.pieces[target].kind == "diagramData" { diagrams[part] = true }
+        }
+        done = std.num.max(done, item.to)
+    }
+    // The drawing of a diagram is named by its data part, in an attribute that is no relationship id.
+    for i in 0..old.pieces.len() {
+        if old.pieces[i].kind == "diagramDrawing" && old.pieces[i].sources.any({ s => diagrams[s] }) { used[i] = true }
+    }
+    used
+}
+
+fn compare_inventories(before: str, old: Inventory, after: str, new: Inventory) -> DiffReport {
+    let parts = pair_parts(old, new)
+    let spots = old.spots()
+    let items = pair_items(old, new, parts, spots, new.spots())
+    let used = used_by_lost(old, spots, items)
+    let lost: Vec<Lost> = []
+    let not_checked: Vec<NotChecked> = [NotChecked { check: "diff", reason: "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to." }]
+    let next: u64 = 0
+    for i in 0..old.pieces.len() {
+        if !old.pieces[i].live { continue }
+        let piece = Lost { kind: "part", part: old.pieces[i].name.clone(), name: old.pieces[i].kind.clone() }
+        if parts.partner[i] is .Some(j) {
+            if piece.part.ends_with(".vml") && same_name(piece.part) == same_name(new.pieces[j].name) && old.pieces[i].content != new.pieces[j].content {
+                not_checked.push(NotChecked { check: "diff", part: piece.part, reason: "This part changed, and Solstice does not read VML parts. A form control or comment box that only this part holds is not compared." })
+            }
+        } else {
+            match piece.name {
+                "calcChain" => not_checked.push(NotChecked { check: "diff", part: piece.part, reason: "This part is gone. Excel rebuilds it when it opens the file, so it does not count as lost." }),
+                "vbaProject" => lost.push(Lost { kind: "macros", part: piece.part }),
+                "printerSettings" => lost.push(Lost { kind: "printer_settings", part: piece.part }),
+                "chartStyle" | "chartColorStyle" => lost.push(Lost { kind: "chart_style", part: piece.part }),
+                "comments" | "threadedComment" | "slicer" | "timeline" | "pivotTable" | "drawing" if !old.pieces[i].items.is_empty() => {},
+                _ => if !used[i] && old.pieces[i].sources.any({ s => parts.partner[s] is .Some(_) }) { lost.push(piece) },
+            }
+        }
+        while next < spots.len() && spots[next].part == i {
+            let item = old.item(spots[next])
+            if items.partner[next] is .None { lost.push(Lost { kind: item.kind.clone(), part: old.pieces[i].name.clone(), id: item.id.clone(), name: item.name.clone() }) }
+            next += 1
+        }
+    }
+    DiffReport { before: before.clone(), after: after.clone(), exit: if lost.is_empty() { 0 } else { 1 }, lost, not_checked }
+}
+
+fn unreadable(file: str, part: str, why: str) -> NotChecked {
+    NotChecked { check: "diff", part: part.clone(), reason: "$file cannot be read. $why" }
+}
+
+/// The inventory of a file, or why there is none.
+fn take_inventory(file: str, data: [u8]) -> Result<Inventory, NotChecked> {
+    try {
+        let opened = open(data)?
+        let .Some(format) = format_of(opened.roots[0]) else {
+            return .Err(unreadable(file, opened.main, "This part is not a Word document, an Excel workbook or a PowerPoint presentation."))
+        }
+        .Ok(Inventory.read(opened, format)?)
+    } catch { Fault { part, why, .. } => .Err(unreadable(file, part, why)) }
+}
+
+fn compare(before: str, move old: Result<Inventory, NotChecked>, after: str, move new: Result<Inventory, NotChecked>) -> DiffReport {
+    let not_checked: Vec<NotChecked> = []
+    if old is .Err(reason) { not_checked.push(reason.clone()) }
+    if new is .Err(reason) { not_checked.push(reason.clone()) }
+    if old is .Ok(a) && new is .Ok(b) {
+        if a.format == b.format {
+            let named = a.named_kinds()
+            a.mark_live(named)
+            b.mark_live(named)
+            return compare_inventories(before, a, after, b)
+        }
+        not_checked.push(NotChecked { check: "diff", reason: "$before is ${a.format.document()} and $after is ${b.format.document()}, so they cannot be compared." })
+    }
+    DiffReport { before: before.clone(), after: after.clone(), exit: 2, not_checked }
+}
+
+/// What `before` holds that `after` does not.
+priv fn diff(before: str, old: [u8], after: str, new: [u8]) -> DiffReport {
+    compare(before, take_inventory(before, old), after, take_inventory(after, new))
+}
+
+fn read_inventory(file: str) -> Result<Inventory, NotChecked> needs { std.sys.Fs } {
+    try { take_inventory(file, read_file(file)?) } catch { Unreadable { why } => .Err(unreadable(file, "", why)) }
+}
+
+const DIFF_USAGE: str = "usage: solstice diff BEFORE AFTER [--json]"
+
+fn diff_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let words = [arg.clone() for arg in args if arg != "--json"]
+    for word in words {
+        if word.starts_with("-") { fail BadArguments { why: "There is no option $word.", usage: DIFF_USAGE } }
+    }
+    if words.len() != 2 { fail BadArguments { why: "diff needs two files, not ${words.len()}.", usage: DIFF_USAGE } }
+    let report = compare(words[0], read_inventory(words[0]), words[1], read_inventory(words[1]))
+    Output { text: if args.contains("--json") { report.json() } else { report.text() }, exit: report.exit }
+}
