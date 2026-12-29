@@ -383,9 +383,11 @@ test "a part that exists and an id that is used are refused" {
 
 test "names that no part can have are refused" {
     let p = empty_package()?
-    for name in ["/", "/word/x.xml", "word//x.xml", "word/", "../x.xml", "word/../x.xml", "./x.xml", "word/%2E%2e/x.xml", "word./x.xml", "a\\b.xml", "a%5Cb.xml", "a\tb.xml", "a\rb.xml", "a\nb.xml", "a%0Ab.xml", "a\0b.xml", "a\u{7F}b.xml"] {
+    for name in ["/", "/word/x.xml", "word//x.xml", "word/", "../x.xml", "word/../x.xml", "./x.xml", "word/%2E%2e/x.xml", "word./x.xml", "word%2Fx.xml", "word%2fx.xml", "a\\b.xml", "a%5Cb.xml", "a\tb.xml", "a\rb.xml", "a\nb.xml", "a%0Ab.xml", "a\0b.xml", "a\u{7F}b.xml"] {
         std.r#test.assert_msg(refused_change(p, name, "application/xml", "", []).contains("is not a part name"), name)
     }
+    add_part(mut p, "word/a.xml", "application/xml", b"<a/>")?
+    for name in ["word", "Word/A.xml/b.xml"] { assert refused_change(p, name, "application/xml", "", []).contains("cannot act as a folder") }
     // The zip refuses this one, after the new content types are made.
     assert refused_change(p, std.text.repeat("a", 70_000), "application/xml", "", []) != "none"
 }

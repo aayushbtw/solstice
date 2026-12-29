@@ -234,11 +234,14 @@ fn bookmarks_in(instruction: str) -> Vec<str> {
     for i in 0..pieces.len() {
         if i % 2 == 1 { words.push(pieces[i].clone()) } else { words.append_move(std.text.split_whitespace(pieces[i])) }
     }
-    let address = words.get_cloned(1) ?? ""
     let after: Option<u64> = match std.text.ascii_lower_str(words.get_cloned(0) ?? "") {
         "noteref" | "pageref" | "ref" => .Some(0),
-        // With an address, \l names a place in the target.
-        "hyperlink" => if address == "" || address.starts_with("\\") { words.find_index({ w => w == "\\l" || w == "\\L" }) } else { .None },
+        // With an address, \l names a place in the target. \l, \o and \t take the next word.
+        "hyperlink" => {
+            let takes_next: Vec<str> = ["\\l", "\\o", "\\t"]
+            let addresses = [i for i in 1..words.len() if !words[i].starts_with("\\") && !takes_next.contains(std.text.ascii_lower_str(words[i - 1]))]
+            if addresses.is_empty() { words.find_index({ w => w == "\\l" || w == "\\L" }) } else { .None }
+        },
         "toc" => words.find_index({ w => w == "\\b" || w == "\\B" }),
         _ => .None,
     }
@@ -323,7 +326,7 @@ fn reference_faults(b: Built) -> Vec<str> fails { Fault } {
 test "field instructions name their bookmarks" {
     for (text, want) in [
         (" PAGEREF _Toc1 \\h ", "_Toc1"), ("ref \"a b\"", "a b"), (" HYPERLINK \"https://example.com\" \\l \"part\" ", ""), (" HYPERLINK \\l part", "part"), ("hyperlink \\o \"a tip\" \\L \"part\"", "part"),
-        (" HYPERLINK \"https://example.com\"", ""), (" PAGE ", ""), ("", ""), (" TOC \\o \"1-3\" \\h", ""), ("PAGEREF", ""),
+        (" HYPERLINK \"https://example.com\"", ""), ("HYPERLINK \\t \"_blank\" \"https://example.com\" \\l \"part\"", ""), ("HYPERLINK \\h \\t \"_blank\" \\l part", "part"), (" PAGE ", ""), ("", ""), (" TOC \\o \"1-3\" \\h", ""), ("PAGEREF", ""),
         ("\tPAGEREF\n_Toc1\r\n\\h", "_Toc1"), ("NOTEREF note \\f", "note"), ("TOC \\o \"1-3\" \\b part", "part"),
     ] { std.r#test.assert_eq_str(text, std.text.join(bookmarks_in(text), ","), want) }
 }
