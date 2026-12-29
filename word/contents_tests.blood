@@ -1,0 +1,159 @@
+namespace solstice
+
+const HARBOUR_CONTENTS: str = r#"{"type": "contents", "title": "Contents"}"#
+const FOUR_LEVELS: str = r#"
+    {"type": "heading", "level": 1, "text": "Harbour"}, {"type": "heading", "level": 2, "text": "Walls"},
+    {"type": "heading", "level": 3, "text": "North"}, {"type": "heading", "level": 4, "text": "Gate"}, {"type": "heading", "level": 1, "text": "Tides"}"#
+
+fn plain_run(text: str) -> str { "<w:r><w:t>$text</w:t></w:r>" }
+
+fn heading_xml(level: u64, bookmark: u64, runs: str) -> str {
+    let marked = if bookmark == 0 { runs.clone() } else { "<w:bookmarkStart w:id=\"$bookmark\" w:name=\"_Heading$bookmark\"/>$runs<w:bookmarkEnd w:id=\"$bookmark\"/>" }
+    "<w:p><w:pPr><w:pStyle w:val=\"Heading$level\"/></w:pPr>$marked</w:p>"
+}
+
+fn contents_xml(before: str, levels: u64, entries: Vec<(u64, u64, str)>, after: u64) -> str {
+    let out = "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val=\"TOCHeading\"/>$before</w:pPr>${plain_run("Contents")}</w:p>"
+    let field = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o &quot;1-$levels&quot; \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+    for (level, number, runs) in entries {
+        out.push("<w:p><w:pPr><w:pStyle w:val=\"TOC$level\"/></w:pPr>$field<w:hyperlink w:anchor=\"_Heading$number\" w:history=\"1\">$runs</w:hyperlink></w:p>")
+        field = ""
+    }
+    "$out<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"$after\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p></w:sdtContent></w:sdt>"
+}
+
+fn checked_contents(content: str) -> BuiltWord needs { std.test.Asserts } fails { Fault, Refused, std.NotFound } {
+    let last: Option<BuiltWord> = .None
+    for theme in ["clean", "classic"] {
+        let word = build_text(describe("\"show_title\": false, \"theme\": \"$theme\", ", content))?
+        assert_checks(content, word.package, "")
+        std.r#test.assert_eq(content, check("built.docx", word.package.archive.to_bytes()).exit, 0)
+        last = .Some(word)
+    }
+    let .Some(word) = last else { fail std.NotFound {} }
+    word
+}
+
+fn contents_problems(content: str) -> str fails { Mistake } {
+    let d = Description.parse(describe("", content))?
+    let images: Vec<solstice.word.ImageRequest> = []
+    let is_read = solstice.word.read_document(mut d, mut images) is .Some(_)
+    let all = std.text.join(["${m.kind.name()} ${m.at} ${m.message} | ${m.fix}" for m in d.mistakes()], "\n")
+    if is_read == (all == "") { all } else { "read: $is_read, but: $all" }
+}
+
+test "a table of contents lists the headings down to its levels, and only those get a bookmark" {
+    let all: Vec<(u64, u64, str)> = [(1, 1, plain_run("Harbour")), (2, 2, plain_run("Walls")), (3, 3, plain_run("North")), (4, 4, plain_run("Gate")), (1, 5, plain_run("Tides"))]
+    for (field, levels) in [("", 3u64), (", \"levels\": 1", 1), (", \"levels\": 2", 2), (", \"levels\": 3", 3), (", \"levels\": 4", 4)] {
+        let word = checked_contents("{\"type\": \"contents\", \"title\": \"Contents\"$field}, $FOUR_LEVELS")?
+        let headings = std.text.join([heading_xml(e.0, if e.0 <= levels { e.1 } else { 0 }, e.2) for e in all], "")
+        std.r#test.assert_eq_str(field, body_in(word.package)?, "${contents_xml("", levels, [e.clone() for e in all if e.0 <= levels], 160)}$headings")
+    }
+}
+
+test "entries keep the characters and styles of their headings" {
+    for (text, runs) in [
+        (r#""Salt & <sand> \"dry\" 'wet'""#, "<w:r><w:t>Salt &amp; &lt;sand&gt; &quot;dry&quot; &apos;wet&apos;</w:t></w:r>"),
+        (r#""港の壁 Größe Причал 🪁""#, plain_run("港の壁 Größe Причал 🪁")),
+        (r#"["The ", {"text": "north ", "bold": true}, {"text": " wall", "italic": true}]"#, "<w:r><w:t xml:space=\"preserve\">The </w:t></w:r><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t xml:space=\"preserve\">north </w:t></w:r><w:r><w:rPr><w:i/><w:iCs/></w:rPr><w:t xml:space=\"preserve\"> wall</w:t></w:r>"),
+        (r#"["H", {"text": "2", "subscript": true}, "O in m", {"text": "3", "superscript": true}, {"text": "drain", "code": true}]"#, "${plain_run("H")}<w:r><w:rPr><w:vertAlign w:val=\"subscript\"/></w:rPr><w:t>2</w:t></w:r>${plain_run("O in m")}<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>3</w:t></w:r><w:r><w:rPr><w:rStyle w:val=\"HTMLCode\"/></w:rPr><w:t>drain</w:t></w:r>"),
+    ] {
+        let word = checked_contents("$HARBOUR_CONTENTS, {\"type\": \"heading\", \"level\": 1, \"text\": $text}")?
+        std.r#test.assert_eq_str(text, body_in(word.package)?, "${contents_xml("", 3, [(1, 1, runs.clone())], 160)}${heading_xml(1, 1, runs)}")
+    }
+}
+
+test "headings before the table are listed too, page breaks leave no empty page, and links keep their count" {
+    let word = checked_contents(r##"
+        {"type": "heading", "level": 1, "text": "Welcome", "id": "welcome"}, {"type": "page_break"}, {"type": "contents", "title": "Contents", "levels": 1}, {"type": "page_break"},
+        {"type": "paragraph", "text": [{"text": "a", "link": "#gate"}, {"text": "b", "link": "https://example.com"}]},
+        {"type": "heading", "level": 2, "text": "Gate", "id": "gate"}, {"type": "heading", "level": 1, "text": "Tides"}"##)?
+    let link = "<w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>"
+    let paragraph = "<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:hyperlink w:anchor=\"_Heading2\" w:history=\"1\">${link}a</w:t></w:r></w:hyperlink><w:hyperlink r:id=\"link1\" w:history=\"1\">${link}b</w:t></w:r></w:hyperlink></w:p>"
+    let table = contents_xml("<w:pageBreakBefore/>", 1, [(1, 1, plain_run("Welcome")), (1, 3, plain_run("Tides"))], 0)
+    std.r#test.assert_eq_str("body", body_in(word.package)?, "${heading_xml(1, 1, plain_run("Welcome"))}$table$paragraph${heading_xml(2, 2, plain_run("Gate"))}${heading_xml(1, 3, plain_run("Tides"))}")
+    std.r#test.assert_eq_str("counts", word.counts.line(), "A4 portrait, 3 headings, 1 paragraph, 0 lists, 0 tables, 0 quotes, 0 code blocks, 0 images, 2 links, 0 footnotes.")
+    std.r#test.assert_eq_str("not checked", std.text.join([n.check.clone() for n in word.not_checked], " "), "layout fonts contents links")
+    std.r#test.assert_eq_str("reason", word.not_checked[2].reason, "The table of contents has no page numbers yet, because Word lays out the pages. To add them, open the file in Word, click the table, choose Update Table, and then Update entire table.")
+}
+
+test "a table at the end of the document keeps the space after it" {
+    let word = checked_contents("{\"type\": \"heading\", \"level\": 1, \"text\": \"Tides\"}, $HARBOUR_CONTENTS")?
+    std.r#test.assert_eq_str("body", body_in(word.package)?, "${heading_xml(1, 1, plain_run("Tides"))}${contents_xml("", 3, [(1, 1, plain_run("Tides"))], 160)}")
+}
+
+test "a file with a table of contents never asks Word to update it" {
+    let p = checked_contents("$HARBOUR_CONTENTS, $FOUR_LEVELS")?.package
+    assert !part_text(p, "word/settings.xml")?.contains("updateFields") && !part_text(p, "word/document.xml")?.contains("w:dirty")
+}
+
+test "the title has the size of a main heading, and each level of entries stands further in, in the size of the body text" {
+    for (theme, size) in [(solstice.word.Theme.Clean, "22"), (solstice.word.Theme.Classic, "21")] {
+        let b = built(theme, "en-GB", .None)?
+        let .Some(title) = style_with_id(b, "TOCHeading", "paragraph") else { fail std.NotFound {} }
+        let .Some(heading) = style_with_id(b, "Heading1", "paragraph") else { fail std.NotFound {} }
+        let title_size = value_under(b, title, ["w:rPr", "w:sz"], "w:val")
+        assert title_size != "" && title_size == value_under(b, heading, ["w:rPr", "w:sz"], "w:val")
+        for (id, left) in [("TOC1", ""), ("TOC2", "220"), ("TOC3", "440"), ("TOC4", "660")] {
+            let .Some(style) = style_with_id(b, id, "paragraph") else { fail std.NotFound {} }
+            let got = "${value_under(b, style, ["w:pPr", "w:ind"], "w:left")} ${value_under(b, style, ["w:pPr", "w:ind"], "w:right")} ${value_under(b, style, ["w:pPr", "w:spacing"], "w:after")} ${value_under(b, style, ["w:rPr", "w:sz"], "w:val")}"
+            std.r#test.assert_eq_str(id, got, "$left  80 $size")
+        }
+    }
+}
+
+const HEADING_AFTER: str = r#", {"type": "heading", "level": 1, "text": "Tides"}"#
+const NO_HEADINGS: str = r#"bad_value content[0] This table of contents has nothing to list, because the document has no headings. | Write a heading block where each part of the document starts, such as {"type": "heading", "level": 1, "text": "Findings"}."#
+
+test "each mistake in a contents block has a place, a message and a fix" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"type": "contents"}"#, r#"missing_field content[0] This contents needs the field "title". | Add "title": "Contents" with your own value."#),
+        (r#"{"type": "contents", "title": " "}"#, r#"bad_text content[0].title "title" holds no text. | Write the words that stand above the table, such as "Contents"."#),
+        (r#"{"type": "contents", "title": ["Contents"]}"#, r#"wrong_type content[0].title "title" must be text in quotes, not a list. | Write all its words as one text in quotes, such as "Contents". A title has no styles, links or footnotes."#),
+        (r#"{"type": "contents", "title": "**Contents**"}"#, r#"markdown content[0].title "title" holds Markdown, which would print with its marks: "**Contents**". | Write it without the marks: "Contents"."#),
+        (r#"{"type": "contents", "title": "In this\nsurvey"}"#, r#"bad_text content[0].title "title" has a line break, but a title is one line. | Write a space in its place: "In this survey"."#),
+        (r#"{"type": "contents", "title": "a", "levels": 0}"#, r#"bad_value content[0].levels "levels" must be from 1 to 4, not 0. | Write a whole number from 1 to 4, such as "levels": 3 here."#),
+        (r#"{"type": "contents", "title": "a", "levels": 5}"#, r#"bad_value content[0].levels "levels" must be from 1 to 4, not 5. | Write a whole number from 1 to 4, such as "levels": 3 here."#),
+        (r#"{"type": "contents", "title": "a", "levels": "3"}"#, r#"wrong_type content[0].levels "levels" must be a whole number, not text. | Write "levels": 3 instead."#),
+        (r#"{"type": "contents", "title": "a", "levels": 2.0}"#, r#"bad_value content[0].levels "levels" must be a whole number in plain digits, not 2.0. | Write "levels": 2 instead."#),
+    ]
+    for (json, want) in cases { std.r#test.assert_eq_str(json, contents_problems("$json$HEADING_AFTER")?, want) }
+}
+
+test "a second table of contents is refused, also after one with a mistake" {
+    let second = r#"bad_value content[1] This is a second table of contents, and the one at content[0] already lists every heading. | Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its "levels", such as "levels": 2."#
+    std.r#test.assert_eq_str("two", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS$HEADING_AFTER")?, second)
+    std.r#test.assert_eq_str("no headings", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS")?, "$NO_HEADINGS\n$second")
+    let bad = r#"{"type": "contents", "title": ""}"#
+    std.r#test.assert_eq_str("bad first", contents_problems("$bad, $HARBOUR_CONTENTS$HEADING_AFTER")?, "bad_text content[0].title \"title\" holds no text. | Write the words that stand above the table, such as \"Contents\".\n$second")
+}
+
+test "a table without headings is refused, but not when another mistake may hide one" {
+    for (after, is_reported) in [
+        (r#"{"type": "paragraph", "text": "Dry."}"#, true),
+        (r#"{"type": "paragraph"}"#, true),
+        (r##"{"type": "code", "text": "# Findings"}"##, true),
+        (r##"{"type": "paragraph", "text": [{"text": "# Findings"}]}"##, true),
+        (r#"{"type": "table", "heading": ["Wall"], "rows": [["North"]]}"#, true),
+        (r#"{"type": "heading", "level": 2, "text": "Findings"}"#, false),
+        (r#"{"type": "heading", "level": 7, "text": "Findings"}"#, false),
+        (r#"{"type": "heading", "level": "1", "text": "Findings"}"#, false),
+        (r#"{"type": "heading", "text": "Findings"}"#, false),
+        (r#"{"type": "heading", "level": 1}"#, false),
+        (r#"{"type": "headline", "level": 1, "text": "Findings"}"#, false),
+        (r#"{"level": 1, "text": "Findings"}"#, false),
+        (r##"{"type": "paragraph", "text": "# Findings"}"##, false),
+        (r##""# Findings""##, false),
+        (r#"[{"type": "heading", "level": 1, "text": "Findings"}]"#, false),
+        (r#"{"type": "paragraph", "style": "Heading 1", "text": "Findings"}"#, false),
+        (r#"{"type": "paragraph", "id": "findings", "text": "Findings"}"#, false),
+        (r##"{"type": "paragraph", "text": [{"text": "Findings", "link": "#findings"}]}"##, false),
+        (r##"{"type": "list", "style": "bullet", "items": ["# Findings"]}"##, true),
+        (r#"{"type": "list", "style": "bullet", "title": "Findings", "items": ["North"]}"#, true),
+    ] {
+        let got = contents_problems("$HARBOUR_CONTENTS, $after")?
+        std.r#test.assert_msg(got.contains(NO_HEADINGS) == is_reported && got != "", "$after gives:\n$got")
+    }
+    let own = contents_problems(r#"{"type": "contents", "title": "a", "items": ["Findings"]}"#)?
+    std.r#test.assert_eq_str("own entries", own, r#"unknown_field content[0].items This contents has no field "items". | Solstice takes the entries from the headings by itself. For each one that is missing, write a heading block at its place in the document, such as {"type": "heading", "level": 1, "text": "Findings"}."#)
+}

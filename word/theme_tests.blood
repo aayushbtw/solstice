@@ -12,6 +12,11 @@ const EVERY_STYLE: str = """
     <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>The north wall in May</w:t></w:r></w:p>
     <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>The wall was dry all winter.</w:t></w:r></w:p>
     <w:p><w:pPr><w:pStyle w:val="HTMLPreformatted"/></w:pPr><w:r><w:t>open_gate()</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>Contents</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>Findings</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:r><w:t>North wall</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC3"/></w:pPr><w:r><w:t>The gate</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC4"/></w:pPr><w:r><w:t>Hinges</w:t></w:r></w:p>
     """
 
 const THEMES: [solstice.word.Theme; 2] = [.Clean, .Classic]
@@ -57,7 +62,9 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Caption|caption|Normal|Normal|35||", "paragraph ListBullet|List Bullet|Normal|ListBullet|36||",
         "paragraph ListNumber|List Number|Normal|ListNumber|36||", "paragraph Quote|Quote|Normal|Normal|29||",
         "paragraph HTMLPreformatted|HTML Preformatted|Normal|Normal|99||", "paragraph FootnoteText|footnote text|Normal||99||",
-        "paragraph Header|header|Normal||99||", "paragraph Footer|footer|Normal||99||", "table SolsticeTable|Solstice Table|TableNormal||99||",
+        "paragraph Header|header|Normal||99||", "paragraph Footer|footer|Normal||99||",
+        "paragraph TOCHeading|TOC Heading|Normal|Normal|39||next", "paragraph TOC1|toc 1|Normal||39||", "paragraph TOC2|toc 2|Normal||39||",
+        "paragraph TOC3|toc 3|Normal||39||", "paragraph TOC4|toc 4|Normal||39||", "table SolsticeTable|Solstice Table|TableNormal||99||",
         "character FootnoteReference|footnote reference|DefaultParagraphFont||99||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
         "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]
@@ -83,7 +90,7 @@ test "an accent colour reaches every heading and link, and the theme's own is go
         let b = read_built(p.archive.to_bytes())?
         assert slot_value(b, "a:accent1") == "0A5C36" && slot_value(b, "a:hlink") == "0A5C36"
         let changed = [b.value(s, "w:styleId") for s in b.all("w:style") if value_under(b, s, ["w:rPr", "w:color"], "w:val") == "0A5C36"]
-        assert changed == ["Heading1", "Heading2", "Heading3", "Heading4", "Hyperlink"]
+        assert changed == ["Heading1", "Heading2", "Heading3", "Heading4", "TOCHeading", "Hyperlink"]
         for part in b.parts { std.r#test.assert_msg(!part_text(p, part.name)?.contains(own), "${part.name} holds $own") }
     }
 }
@@ -104,7 +111,7 @@ test "titles and headings use the major fonts, other text the minor ones, and ea
                 std.r#test.assert_eq_str(b.fault(s, name), b.value(s, name), "$set$script")
             }
         }
-        assert users == ["", "Title", "Heading1", "Heading2", "Heading3", "Heading4"]
+        assert users == ["", "Title", "Heading1", "Heading2", "Heading3", "Heading4", "TOCHeading"]
     }
 }
 
@@ -143,7 +150,7 @@ test "colours come from the theme part, each name from its own slot" {
         for i in 1..=6 { slots.push(("accent$i", "a:accent$i")) }
         for (name, element) in slots { std.r#test.assert_eq_str(name, theme_color(b, name), slot_value(b, element)) }
         let colors = b.all("w:color")
-        assert colors.len() == 10
+        assert colors.len() == 11
         for s in colors { std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), theme_color(b, b.value(s, "w:themeColor"))) }
     }
 }

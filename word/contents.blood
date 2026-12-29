@@ -1,0 +1,62 @@
+namespace solstice
+
+const ENTRY_INDENT: u64 = 220
+
+priv fn contents_levels(blocks: Vec<solstice.word.Block>) -> u64 {
+    for block in blocks { if block.body is .Contents(contents) { return contents.levels } }
+    0
+}
+
+priv fn contents_styles(look: Look) -> Vec<StyleRow> {
+    let rows: Vec<StyleRow> = [StyleRow { id: "TOCHeading", name: "TOC Heading", priority: 39, look: look.headings[0], major_font: true, single_line: true, keep_next: true }]
+    let entry = TextLook { half_points: look.half_points, points_after: 4 }
+    for i in 0..look.headings.len() { rows.push(StyleRow { id: "TOC${i + 1}", name: "toc ${i + 1}", priority: 39, look: entry, is_note: true, indent: ENTRY_INDENT * i }) }
+    rows
+}
+
+priv fn write_field_mark(mut x: XmlWriter, kind: str) fails { Refused } {
+    open_element(mut x, "w:r", [])?
+    leaf(mut x, "w:fldChar", [("w:fldCharType", kind.clone())])?
+    close_element(mut x)
+}
+
+priv fn open_contents_field(mut x: XmlWriter, levels: u64) fails { Refused } {
+    write_field_mark(mut x, "begin")?
+    open_element(mut x, "w:r", [])?
+    open_element(mut x, "w:instrText", [("xml:space", "preserve")])?
+    write_text(mut x, " TOC \\o \"1-$levels\" \\h \\z \\u ")?
+    close_element(mut x)
+    close_element(mut x)
+    write_field_mark(mut x, "separate")?
+}
+
+priv fn write_contents(mut w: WordWriter, block: solstice.word.ContentsBlock, document_blocks: Vec<solstice.word.Block>, ends_page: bool) fails { Refused } {
+    open_element(mut w.x, "w:sdt", [])?
+    open_element(mut w.x, "w:sdtPr", [])?
+    open_element(mut w.x, "w:docPartObj", [])?
+    leaf(mut w.x, "w:docPartGallery", [("w:val", "Table of Contents")])?
+    leaf(mut w.x, "w:docPartUnique", [])?
+    close_element(mut w.x)
+    close_element(mut w.x)
+    open_element(mut w.x, "w:sdtContent", [])?
+    open_paragraph(mut w, .Some("TOCHeading"))?
+    write_runs(mut w, [.Span(solstice.word.Span { text: block.title.clone() })])?
+    close_element(mut w.x)
+    let number: u64 = 0
+    let is_open = false
+    for other in document_blocks {
+        let .Heading(heading) = other.body else { continue }
+        number += 1
+        if heading.level > block.levels { continue }
+        open_paragraph(mut w, .Some("TOC${heading.level}"))?
+        if !is_open { open_contents_field(mut w.x, block.levels)? }
+        is_open = true
+        open_element(mut w.x, "w:hyperlink", [("w:anchor", bookmark_name(number)), ("w:history", "1")])?
+        write_runs(mut w, heading.text)?
+        close_element(mut w.x)
+        close_element(mut w.x)
+    }
+    open_gap(mut w, if ends_page { 0 } else { 160 })?
+    write_field_mark(mut w.x, "end")?
+    for _ in 0..3 { close_element(mut w.x) }
+}
