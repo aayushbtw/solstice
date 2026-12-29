@@ -78,7 +78,7 @@ pub struct Element { pub tag: Tag, pub open: Span, pub close: Span, leaf: bool }
 priv fn Element.whole(e: Element) -> Span { Span { start: e.open.start, end: e.close.end } }
 
 @derive(Copy)
-struct Frame { bindings: u64, branches: u64 = 0, repeats: bool, open: Span, leaf: bool = true }
+struct Frame { bindings: u64, branches: u64 = 0, repeats: bool, keeps_space: bool, open: Span, leaf: bool = true }
 
 struct Binding { prefix: str, uri: str, space: Space }
 
@@ -162,6 +162,9 @@ pub fn Reader.inside(r: Reader, up: u64, space: Space, local: str) -> bool {
 
 /// True in every branch of `mc:AlternateContent` but the first. Each branch stores the same content again.
 pub fn Reader.repeats(r: Reader) -> bool { r.frames[r.frames.len() - 1].repeats }
+
+/// Whether the white space around the text of the current element counts, by `xml:space` on it or around it.
+pub fn Reader.keeps_space(r: Reader) -> bool { r.frames[r.frames.len() - 1].keeps_space }
 
 fn Reader.bad(r: Reader, why: str) -> Fault {
     Fault { kind: .BadXml, part: r.part.clone(), why: "The XML is not well formed near byte ${r.scanner.offset()}: $why." }
@@ -286,17 +289,20 @@ fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
     let space = r.space(token.prefix(r.scanner.buffer()))?
     let local = std.text.from_utf8_lossy(token.local(r.scanner.buffer()))
     let repeats = false
+    let keeps_space = false
     if !r.frames.is_empty() {
         let up = r.frames.len() - 1
         repeats = r.frames[up].repeats
+        keeps_space = r.frames[up].keeps_space
         r.frames[up].leaf = false
         if space is .Compatibility && (local == "Choice" || local == "Fallback") && r.tag().named(.Compatibility, "AlternateContent") {
             repeats = repeats || r.frames[up].branches > 0
             r.frames[up].branches += 1
         }
     }
+    if attributes.find_index({ a => a.prefix == "xml" && a.local == "space" }) is .Some(i) { keeps_space = attributes[i].value == "preserve" }
     r.names.push(token.qualified(r.scanner.buffer()).to_vec())
-    r.frames.push(Frame { bindings, repeats, open: Span { start: token.start, end: token.end } })
+    r.frames.push(Frame { bindings, repeats, keeps_space, open: Span { start: token.start, end: token.end } })
     r.tags.push(Tag { space, prefix: std.text.from_utf8_lossy(token.prefix(r.scanner.buffer())), local, attributes })
 }
 
@@ -818,6 +824,19 @@ test "each Office namespace is known by both of its addresses" {
         let _ = r.next()?
         if !r.tag().named(space, "a") || r.tag().attr(space, "id") != "1" { std.r#test.fail_msg(uri) }
     }
+}
+
+test "an element keeps its white space when the nearest xml:space says so" {
+    let r = reader("<r><a xml:space=\"preserve\"><b/><c xml:space=\"default\"><d/></c><e/></a><f/></r>")?
+    let kept: Vec<str> = []
+    while true {
+        match r.next()? {
+            .End => break,
+            .Close => if r.keeps_space() { kept.push(r.tag().local.clone()) },
+            .Open | .Text { .. } => {},
+        }
+    }
+    assert kept == ["b", "e", "a"]
 }
 
 test "raw line ends and tabs in an attribute are spaces, and escaped ones stay" {

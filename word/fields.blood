@@ -5,21 +5,22 @@ const MAX_WRAPS: u64 = 8
 
 const CODE_REASON: str = "Solstice prints the name and the stored result of a field, not its whole code."
 
-/// The marks of one field as byte offsets of their tags. A field without an end only has the code that `edit` skips, and `end` is where that stops.
+/// The longest link address and field name that are printed, because they repeat in each paragraph.
+const MAX_LINK_BYTES: u64 = 4_096
+const LONG_REASON: str = "Solstice does not print a link address of more than 4,096 bytes."
+const MAX_NAME_BYTES: u64 = 40
+
+/// The marks of one field as byte offsets of their tags. A field without an end has the `end` 0 and counts as absent.
 struct Field {
     scope: u64
     begin: u64
     separate: Option<u64> = .None
-    end: u64 = std.u64.MAX
-    is_closed: bool = false
+    end: u64 = 0
     code: str = ""
     parent: Option<u64> = .None
     /// The nearest field whose code holds this one.
     code_of: Option<u64> = .None
-    /// The nearest closed field around this one.
-    outer: Option<u64> = .None
     in_code: bool = false
-    is_unsearched: bool = false
 }
 
 fn Field.is_code(f: Field, at: u64) -> bool { if f.separate is .Some(s) { at < s } else { true } }
@@ -56,15 +57,8 @@ fn FieldScan.mark(mut s: FieldScan, kind: str, at: u64) {
     if kind == "separate" && s.map.fields[field].separate is .None { s.map.fields[field].separate = .Some(at) }
     if kind == "end" {
         s.map.fields[field].end = at
-        s.map.fields[field].is_closed = true
         s.scopes[scope].open.truncate(s.scopes[scope].open.len() - 1)
     }
-}
-
-fn FieldScan.close_scope(mut s: FieldScan, at: u64) {
-    let scope = s.scopes.len() - 1
-    for i in s.scopes[scope].open { s.map.fields[i].end = s.map.fields[i].separate ?? at }
-    s.scopes.truncate(scope)
 }
 
 /// A bookmark between two paragraphs belongs to the next one.
@@ -91,30 +85,36 @@ fn FieldScan.open(mut s: FieldScan, r: solstice.Reader) {
         .Field => s.mark(tag.attr(.Word, "fldCharType"), at),
         .SimpleField => s.simple.push(at),
         .Text => s.text = "",
+        .Character => if !r.inside(1, .Word, "tabs") { s.add_code(character_of(tag.local)) },
         _ => {},
     }
 }
 
-/// The code of a field is its own text and the stored text of the fields inside the code.
+/// The code of a field is its own text and characters, and the stored text of the fields inside the code.
+fn FieldScan.add_code(mut s: FieldScan, text: str) {
+    let .Some(top) = s.top() else { return }
+    let field = if s.map.fields[top].separate is .None { s.top() } else { s.map.fields[top].code_of }
+    if field is .Some(f) { s.map.fields[f].code.push(text) }
+}
+
 fn FieldScan.read(mut s: FieldScan, r: solstice.Reader, text: str) {
     if s.deleted > 0 || r.repeats() { return }
     let meaning = meaning_of(r.tag())
     if meaning is .Text { s.text.push(text) }
-    if meaning is .Code && s.top() is .Some(top) && s.map.fields[top].separate is .None { s.map.fields[top].code.push(text) }
+    if meaning is .Code && s.top() is .Some(top) && s.map.fields[top].separate is .None { s.add_code(text) }
 }
 
 fn FieldScan.add_stored(mut s: FieldScan, r: solstice.Reader) {
     let .Some(top) = s.top() else { return }
     let in_simple = !s.simple.is_empty() && s.simple[s.simple.len() - 1] > s.map.fields[top].begin
-    let target: Option<u64> = if s.map.fields[top].separate is .Some(_) { s.map.fields[top].code_of } else if in_simple { .Some(top) } else { .None }
-    if target is .Some(field) { s.map.fields[field].code.push(if keeps_space(r) { s.text.clone() } else { trimmed(s.text) }) }
+    if in_simple || s.map.fields[top].separate is .Some(_) { s.add_code(if r.keeps_space() { s.text.clone() } else { trimmed(s.text) }) }
 }
 
 fn FieldScan.close(mut s: FieldScan, r: solstice.Reader) {
     let meaning = meaning_of(r.tag())
     let scope = s.scopes.len() - 1
     if meaning is .Paragraph { s.scopes[scope].paragraphs.truncate(s.scopes[scope].paragraphs.len() - 1) }
-    if meaning is .Scope { s.close_scope(r.span().start) }
+    if meaning is .Scope { s.scopes.truncate(scope) }
     if s.deleted > 0 {
         if r.depth() == s.deleted { s.deleted = 0 }
         return
@@ -135,21 +135,20 @@ fn FieldMap.read(part: str, move data: Vec<u8>) -> FieldMap fails { solstice.Fau
             .Text { text } => scan.read(reader, text),
         }
     }
-    scan.close_scope(std.u64.MAX)
     let map = std.mem.replace(mut scan.map, FieldMap {})
     map.settle()
     map
 }
 
-/// Gives each field what it takes from the fields around it, which come first.
+/// Gives each field what it takes from the one around it, which comes first.
 fn FieldMap.settle(mut m: FieldMap) {
     for i in 0..m.fields.len() {
         let .Some(up) = m.fields[i].parent else { continue }
-        let in_code = m.fields[up].is_code(m.fields[i].begin)
-        let is_closed = m.fields[up].is_closed
-        m.fields[i].outer = if is_closed { .Some(up) } else { m.fields[up].outer }
-        m.fields[i].in_code = m.fields[up].in_code || in_code && is_closed
-        m.fields[i].is_unsearched = m.fields[up].is_unsearched || in_code && !is_closed
+        if m.fields[up].end == 0 {
+            m.fields[i].parent = .None
+        } else {
+            m.fields[i].in_code = m.fields[up].in_code || m.fields[up].is_code(m.fields[i].begin)
+        }
     }
 }
 
@@ -171,12 +170,7 @@ fn FieldMap.advance_to(mut m: FieldMap, at: u64, scope: u64) -> Option<u64> {
 }
 
 fn FieldMap.is_code(m: FieldMap, field: Option<u64>, at: u64) -> bool {
-    if field is .Some(f) { m.fields[f].in_code || m.fields[f].is_closed && m.fields[f].is_code(at) } else { false }
-}
-
-/// Whether `edit` skips the text because a field without an end holds it in its code.
-fn FieldMap.is_unsearched(m: FieldMap, field: Option<u64>) -> bool {
-    if field is .Some(f) { m.fields[f].is_unsearched || !m.fields[f].is_closed } else { false }
+    if field is .Some(f) { m.fields[f].in_code || m.fields[f].is_code(at) } else { false }
 }
 
 /// The name in a field code, such as `PAGE`.
@@ -222,14 +216,14 @@ fn field_address(code: str) -> Address {
         }
         if b == '\\' && at + 1 < text.len() && text.byte(at + 1) != '\\' {
             switch = std.text.ascii_lower(text.byte(at + 1))
-            at += 2
+            at += 1 + std.text.decode_char(text, at + 1).len
             continue
         }
         let (word, end) = field_argument(text, at)
         at = end
         match switch {
             'l' => out.spot = word,
-            'o' | 't' => {},
+            'o' | 't' | '*' | '#' | '@' => {},
             _ => if out.file == "" { out.file = word },
         }
         switch = 0
@@ -256,13 +250,15 @@ fn ReadStory.bookmark_place(s: ReadStory, name: str) -> str {
 
 fn ReadStory.link_wrap(s: ReadStory, at: u64, address: Address) -> Wrap {
     let to = if address.spot == "" { address.file.clone() } else if address.file == "" { s.bookmark_place(address.spot) } else { "${address.file}#${address.spot}" }
+    if to.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
     let why = if to != "" { "Solstice printed no text of this link, so its address is missing." } else if address.spot == "" { "The file does not have the address of this link." } else { "The file does not have the place that this link goes to." }
     Wrap { at, to, why }
 }
 
 fn ReadStory.code_wrap(s: ReadStory, at: u64, code: str) -> Wrap {
     let name = field_name(code)
-    if name == "HYPERLINK" { s.link_wrap(at, field_address(code)) } else { Wrap { at, code: name, why: CODE_REASON } }
+    if name == "HYPERLINK" { return s.link_wrap(at, field_address(code)) }
+    Wrap { at, code: if name.len() > MAX_NAME_BYTES { "" } else { name }, why: CODE_REASON }
 }
 
 fn ReadStory.element_wrap(s: ReadStory, at: u64) -> Wrap {
@@ -271,20 +267,21 @@ fn ReadStory.element_wrap(s: ReadStory, at: u64) -> Wrap {
     let anchor = tag.attr(.Word, "anchor").to_owned()
     let spot = if anchor == "" { tag.attr(.Word, "docLocation").to_owned() } else { anchor }
     if id == "" { return s.link_wrap(at, Address { spot }) }
+    if s.targets.get_view(id.to_owned()) is .Some(file) && file.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
     if s.targets.get_cloned(id) is .Some(file) { s.link_wrap(at, Address { file, spot }) } else { s.link_wrap(at, Address {}) }
 }
 
 /// The fields and links around the text at `at`, from the outside in. Of the links only the innermost counts.
 fn ReadStory.wraps_at(s: ReadStory, at: u64, field: Option<u64>) -> Vec<u64> {
     let found: Vec<u64> = []
-    let next = if field is .Some(f) && !s.map.fields[f].is_closed { s.map.fields[f].outer } else { field }
+    let next = field
     let left = s.draft.open.len()
     let has_link = false
     for _ in 0..MAX_WRAPS {
         let is_field = next is .Some(f) && (left == 0 || s.wraps[f].at > s.wraps[s.draft.open[left - 1]].at)
         if !is_field && left == 0 { break }
         let wrap = if is_field { next ?? 0 } else { s.draft.open[left - 1] }
-        if is_field { next = s.map.fields[wrap].outer } else { left -= 1 }
+        if is_field { next = s.map.fields[wrap].parent } else { left -= 1 }
         let is_link = s.wraps[wrap].to != ""
         if s.wraps[wrap].code == "" && !is_link || is_link && has_link { continue }
         has_link = has_link || is_link
@@ -294,16 +291,25 @@ fn ReadStory.wraps_at(s: ReadStory, at: u64, field: Option<u64>) -> Vec<u64> {
     found
 }
 
-/// Reads w:instrText. Its own field decides later whether its text is left out.
+/// Reads w:instrText. Its own field decides later whether its text is left out. What opens inside is read as anywhere else.
 fn ReadStory.read_code(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
     let element = s.element()
     let field = s.map.advance_to(at, s.scope)
-    let characters = s.skip()?
-    if field is .Some(f) && s.map.fields[f].is_closed && s.map.fields[f].is_code(at) {
-        s.wrapped.push(Wrapped { wrap: f, element, characters })
+    let count = solstice.TextCount.new(true)
+    while true {
+        let event = s.next()?
+        count.add(event)
+        if event is .Close | .End { break }
+        if event is .Open {
+            s.read_inline()?
+            count.add(.Close)
+        }
+    }
+    if field is .Some(f) && s.map.fields[f].is_code(at) {
+        s.wrapped.push(Wrapped { wrap: f, element, characters: count.characters })
     } else {
-        s.survey.name(s.part, element, characters, CODE_REASON)
+        s.survey.name(s.part, element, count.characters, CODE_REASON)
     }
 }
 

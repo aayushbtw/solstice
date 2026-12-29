@@ -2,6 +2,7 @@ namespace solstice.word
 
 const UNKNOWN_REASON: str = "Solstice does not know this element."
 const PLACE_REASON: str = "Solstice does not read this element in this place."
+const INNER_REASON: str = "Solstice reads only the outer one of two reading aids for the same text."
 const LOOSE_REASON: str = "Solstice does not print text that stands directly in this element."
 
 /// `wraps` are the fields and links around it, from the outside in.
@@ -10,6 +11,10 @@ struct Fragment { wraps: Vec<u64>, inline: solstice.Inline }
 /// `vanish` is what the run itself says about hidden text.
 struct RunLook { style: str = "", vanish: Option<bool> = .None, has_text: bool = false }
 
+/// A w:t that `edit` searches, by the offset of its tag. `stretch` counts from 1.
+@derive(Copy)
+struct Searched { at: u64, stretch: u64 }
+
 /// The paragraph that is read. Marks between two paragraphs belong to the next one.
 struct Draft {
     number: u64 = 0
@@ -17,6 +22,9 @@ struct Draft {
     level: Option<u64> = .None
     is_numbered: bool = false
     is_searched: bool = true
+    /// The stretch of the last text, 0 when `edit` does not search it, and None after a character that has its own element.
+    stretch: Option<u64> = .None
+    in_ruby: bool = false
     run: RunLook = RunLook {}
     fragments: Vec<Fragment> = []
     /// Text that still grows, and what is around it.
@@ -53,6 +61,8 @@ struct ReadStory {
     styles: Styles
     targets: std.BTreeMap<str, str>
     map: FieldMap
+    searched: Vec<Searched>
+    next_searched: u64 = 0
     /// The first ones are those of `map.fields`.
     wraps: Vec<Wrap> = []
     wrapped: Vec<Wrapped> = []
@@ -63,9 +73,15 @@ struct ReadStory {
     survey: solstice.Survey
     queue: std.VecDeque<solstice.Passage>
     draft: Draft = Draft {}
-    /// The depth of a content control with a data binding, and of the outermost content that such a control holds.
-    binding: u64 = 0
-    bound: u64 = 0
+}
+
+priv fn searched_in(part: str, move data: Vec<u8>) -> Vec<Searched> fails { solstice.Fault } {
+    let stretches = EditStory.read(part, move data)?.stretches
+    let out: Vec<Searched> = []
+    for i in 0..stretches.len() {
+        for piece in stretches[i].pieces { out.push(Searched { at: piece.el.open.start, stretch: i + 1 }) }
+    }
+    out
 }
 
 fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -> ReadStory fails { solstice.Fault } {
@@ -74,9 +90,10 @@ fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -
     let styles = Styles {}
     if file.package.related(file.main, "styles")? is .Some(name) && file.package.find(name) is .Some(i) { styles = Styles.read(name, file.package.read_xml(i)?)? }
     let map = FieldMap.read(part, data.clone())?
+    let searched = searched_in(part, data.clone())?
     let reader = solstice.Reader.new(part, move data)?
     let targets = file.package.targets(part)?
-    let s = ReadStory { part, section: section.clone(), reader, styles, targets, map, survey: solstice.Survey.new(), queue: std.VecDeque.new() }
+    let s = ReadStory { part, section: section.clone(), reader, styles, targets, map, searched, survey: solstice.Survey.new(), queue: std.VecDeque.new() }
     for i in 0..s.map.fields.len() { s.wraps.push(s.code_wrap(s.map.fields[i].begin, s.map.fields[i].code)) }
     s
 }
@@ -92,7 +109,6 @@ fn ReadStory.next(mut s: ReadStory) -> solstice.Event fails { solstice.Fault } {
         if s.reader.tag().named(.Word, "p") { s.paragraphs += 1 }
         if s.reader.tag().named(.Word, "tbl") && !s.reader.repeats() { s.tables += 1 }
     }
-    if event is .Close && s.reader.depth() == s.bound { s.bound = 0 }
     event
 }
 
@@ -154,20 +170,9 @@ fn ReadStory.read_block(mut s: ReadStory, depth: u64) -> bool fails { solstice.F
 /// Reads an element that can stand between paragraphs and in them. Returns true when the caller goes on with what it holds.
 fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.Fault } {
     match meaning {
-        .Through => return true,
+        .Through | .Control | .Content => return true,
         .Insertion => {
             s.name_insertion()
-            return true
-        },
-        .Control => {
-            s.binding = 0
-            return true
-        },
-        .Content => {
-            if s.bound == 0 && s.binding > 0 && s.binding + 1 == s.reader.depth() {
-                s.bound = s.reader.depth()
-                s.draft.end_text()
-            }
             return true
         },
         .Branch => {
@@ -256,59 +261,54 @@ fn ReadStory.read_run(mut s: ReadStory) fails { solstice.Fault } {
 
 fn trimmed(text: str) -> str { std.text.trim_bytes(text, is_space) }
 
-/// Whether Word shows the white space around the text of the current element.
-fn keeps_space(r: solstice.Reader) -> bool {
-    let up: u64 = 0
-    while r.parent(up) is .Some(tag) {
-        for a in tag.attributes {
-            if a.prefix == "xml" && a.local == "space" { return a.value == "preserve" }
-        }
-        up += 1
-    }
-    false
-}
-
-/// Whether the current w:t is where `edit` looks for text.
-fn is_in_run(r: solstice.Reader) -> bool {
-    r.inside(1, .Word, "r") || (r.inside(1, .Compatibility, "Choice") || r.inside(1, .Compatibility, "Fallback")) && r.inside(3, .Word, "r")
+/// The stretch of the w:t at the offset `at`, or 0 when `edit` does not search it. A later call can ask only for a later place.
+fn ReadStory.stretch_at(mut s: ReadStory, at: u64) -> u64 {
+    while s.next_searched < s.searched.len() && s.searched[s.next_searched].at < at { s.next_searched += 1 }
+    if s.next_searched == s.searched.len() || s.searched[s.next_searched].at > at { return 0 }
+    s.searched[s.next_searched].stretch
 }
 
 fn ReadStory.read_text(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
     let field = s.map.advance_to(at, s.scope)
     if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
-    let keeps = keeps_space(s.reader)
-    let is_plain = is_in_run(s.reader)
-    if !is_plain { s.draft.end_text() }
+    let stretch = s.stretch_at(at)
+    let keeps = s.reader.keeps_space()
     let text = ""
     while true {
         match s.next()? {
             .Text { text: more } => text.push(more),
             .Open => {
                 keeps = true
-                is_plain = false
-                s.write(text, false)
+                s.write_text(text, stretch)
                 text = ""
                 s.read_inline()?
             },
             .Close | .End => break,
         }
     }
-    s.write(if keeps { text } else { trimmed(text) }, is_plain)
+    s.write_text(if keeps { text } else { trimmed(text) }, stretch)
+}
+
+fn ReadStory.write_text(mut s: ReadStory, text: str, stretch: u64) {
+    if text == "" { return }
+    if s.draft.stretch is .Some(last) && last != stretch { s.draft.end_text() }
+    s.draft.stretch = .Some(stretch)
+    if stretch == 0 { s.draft.is_searched = false }
+    s.write(text)
 }
 
 fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
     let field = s.map.advance_to(at, s.scope)
     if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
-    s.write(character_of(s.reader.tag().local), true)
+    s.write(character_of(s.reader.tag().local))
+    s.draft.stretch = .None
     let depth = s.reader.depth()
     while s.next_open(depth)? { s.read_property()? }
 }
 
-/// Adds text to the paragraph. `is_searched` is whether `edit` looks for it.
-fn ReadStory.write(mut s: ReadStory, text: str, is_searched: bool) {
-    if text == "" { return }
+fn ReadStory.write(mut s: ReadStory, text: str) {
     let at = s.reader.span().start
     let field = s.map.advance_to(at, s.scope)
     let wraps = s.wraps_at(at, field)
@@ -318,20 +318,26 @@ fn ReadStory.write(mut s: ReadStory, text: str, is_searched: bool) {
     }
     s.draft.text.push(text)
     s.draft.run.has_text = true
-    if !is_searched || s.bound > 0 || s.map.is_unsearched(field) { s.draft.is_searched = false }
 }
 
-/// Reads a w:ruby. Its base is ordinary text, and its reading is a look of that text.
+/// Reads a w:ruby. Its base is ordinary text, and its reading is a look of that text. One inside another gives only its base.
 fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
     let depth = s.reader.depth()
     let from = s.draft.fragments.len()
+    let is_inner = s.draft.in_ruby
+    s.draft.in_ruby = true
     let reading = ""
     while s.next_open(depth)? {
         if s.reader.tag().named(.Word, "rt") {
-            let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone() })
+            if is_inner {
+                s.leave_out(INNER_REASON)?
+                continue
+            }
+            let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone(), in_ruby: true })
             s.read_inside()?
             s.draft.end_text()
             reading.push(s.draft.words(0))
+            outer.is_searched = outer.is_searched && s.draft.is_searched
             s.draft = outer
         } else if s.reader.tag().named(.Word, "rubyBase") {
             s.read_inside()?
@@ -340,12 +346,12 @@ fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
         }
     }
     s.draft.end_text()
+    s.draft.in_ruby = is_inner
     if reading != "" { s.draft.looks.push(solstice.NamedLook { kind: .Reading, text: s.draft.words(from), with: reading }) }
 }
 
 fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
-    if tag.local == "dataBinding" && s.reader.inside(1, .Word, "sdtPr") { s.binding = s.reader.depth() - 2 }
     match meaning_of(tag) {
         .Numbering => return s.read_numbering()?,
         .Look | .Change | .Insertion | .Deletion => return s.read_look()?,

@@ -15,6 +15,7 @@ const BODY_LEVEL: u64 = 9
 pub struct Styles {
     hidden_by_default: bool = false
     styles: Vec<Style> = []
+    /// By type and id, such as `paragraph Title`.
     ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
     pub table_hides: bool = false
     default_paragraph: str = ""
@@ -54,7 +55,7 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                             if kind == "paragraph" { out.default_paragraph = id.to_owned() }
                             if kind == "character" { out.default_character = id.to_owned() }
                         }
-                        out.ids.insert(id.to_owned(), out.styles.len())
+                        out.ids.insert("$kind $id", out.styles.len())
                         out.styles.push(Style { paragraph: kind == "paragraph" })
                     },
                     "basedOn" => if reader.inside(1, .Word, "style") { out.styles[out.styles.len() - 1].based_on = value.to_owned() },
@@ -80,8 +81,7 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
 }
 
 fn Styles.find(s: Styles, id: str, paragraph: bool) -> Option<u64> {
-    let .Some(i) = s.ids.get_cloned(id) else { return .None }
-    if s.styles[i].paragraph == paragraph { .Some(i) } else { .None }
+    s.ids.get_cloned("${if paragraph { "paragraph" } else { "character" }} $id")
 }
 
 /// The value that each style has itself or inherits through basedOn. A loop of styles without a value gives none.

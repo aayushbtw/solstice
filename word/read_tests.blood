@@ -96,10 +96,23 @@ test "outer white space is lost where Word hides it" {
 test "text that edit does not search is printed and marked" {
     let bound: fn(str) -> str = { inner => "<w:sdt><w:sdtPr><w15:dataBinding/></w:sdtPr><w:sdtContent>$inner</w:sdtContent></w:sdt>" }
     assert_reads([
-        (p("${bound(r("a"))}${r("b")}"), "p1 ab (not searched)", ""), ("${bound(p(r("a")))}${p(r("b"))}", "p1 a (not searched)\np2 b", ""),
+        (p("${bound(r("a"))}${r("b")}"), "p1 a|b (not searched)", ""), ("${bound(p(r("a")))}${p(r("b"))}", "p1 a (not searched)\np2 b", ""),
         (p("${r("a")}${bound("")}${r("b")}"), "p1 a|b", ""),
         (p("${r("a")}<w:t>b</w:t>"), "p1 a|b (not searched)", ""), (p("<w:r><w:t>a<w:tab/>b</w:t></w:r>"), "p1 a\tb (not searched)", ""),
         (p("<w:r><w:t>a<n:odd/>b</w:t></w:r>"), "p1 a|b (not searched)", "n:odd 1 0"),
+        (p("<w:sdt><w:sdtPr><w:placeholder><w:dataBinding/></w:placeholder></w:sdtPr><w:sdtContent>${r("a")}</w:sdtContent></w:sdt>"), "p1 a (not searched)", ""),
+        (p("<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdt/><w:sdtContent>${r("a")}</w:sdtContent></w:sdt>"), "p1 a (not searched)", ""),
+    ])?
+}
+
+test "a field that begins where read does not look hides the later text from edit" {
+    let copy = "<mc:AlternateContent><mc:Choice Requires=\"wps\">${r("b")}</mc:Choice><mc:Fallback>$BEGIN</mc:Fallback></mc:AlternateContent>"
+    let bound = "<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>$BEGIN${code("PAGE")}</w:sdtContent></w:sdt>"
+    assert_reads([
+        (p("${r("a")}$copy${r("c")}"), "p1 a|b|c (not searched)", "mc:Fallback 1 0"),
+        (p("$bound${r("a")}"), "p1 a", "w:instrText 1 4"), (p("<m:oMath>$BEGIN</m:oMath>${r("a")}"), "p1 a", "m:oMath 1 0"),
+        (p("<w14:conflictDel>$BEGIN</w14:conflictDel>${r("a")}"), "p1 a (not searched)", "w14:conflictDel 1 0"),
+        ("${p(r("a"))}${p("$BEGIN<w:r><w:tab/></w:r>")}", "p1 a\np2 \t", ""),
     ])?
 }
 
@@ -112,6 +125,16 @@ test "headings come from the outline level of the paragraph, its style or the st
     let own = "${p("${level("8")}${r("own")}")}${p("<w:pPr><w:pStyle w:val=\"One\"/><w:outlineLvl w:val=\"9\"/></w:pPr>${r("off")}")}${p("<w:pPr><w:pPrChange>${level("1")}</w:pPrChange></w:pPr>${r("old")}")}"
     let got = read_file(word_file("$body$own", [styles_of(styles)])?)?
     std.r#test.assert_eq_str("levels", std.text.join(got.lines, "\n"), "p1 h1 One\np2 h1 Child\np3 Body\np4 h1 TITLE\np5 h1 Sub\np6 Heading1\np7 LoopA\np8 LoopB\np9 h1 Bad\np10 Table\np11 h5 Letter\np12 h5 Gone\np13 h9 own\np14 off\np15 h5 old")
+}
+
+test "styles of two types can share an id" {
+    let style: fn(str, str) -> str = { kind, inner => "<w:style w:type=\"$kind\" w:styleId=\"One\">$inner</w:style>" }
+    let heading = style("paragraph", "<w:pPr><w:outlineLvl w:val=\"1\"/></w:pPr>")
+    let hidden = style("character", "<w:rPr><w:vanish/></w:rPr>")
+    for styles in ["$heading$hidden${style("table", "")}", "${style("table", "")}$hidden$heading"] {
+        let got = read_file(word_file(p("<w:pPr><w:pStyle w:val=\"One\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"One\"/></w:rPr><w:t>a</w:t></w:r>"), [styles_of(styles)])?)?
+        assert got.lines == ["p1 h2 a"] && got.named == ["w:r 1 0"]
+    }
 }
 
 test "every paragraph of the file counts, also in text boxes that are stored twice, tables and deletions" {
@@ -135,7 +158,18 @@ test "the stored result of a field is printed with its name, and its code is nam
         (p("$BEGIN${code("IF ")}${field_with("PAGE", r("2"))}${r("stray")}<w:r><w:tab/></w:r>$SEPARATE${r("a")}$END"), "p1 {IF a}", "w:t 2 6, w:tab 1 0, w:instrText 2 7"),
         (p("$BEGIN${code("PAGE")}$END${r("a")}"), "p1 a", "w:instrText 1 4"),
         (p("${code("XE a")}${r("a")}"), "p1 a", "w:instrText 1 4"),
+        (p(field_with(std.text.repeat("x", 40), r("a"))), "p1 {${std.text.repeat("X", 40)} a}", "w:instrText 1 40"), (p(field_with(std.text.repeat("x", 41), r("a"))), "p1 a", "w:instrText 1 41"),
         (p("${r("a")}<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"x\"/></w:ffData></w:fldChar></w:r>$END"), "p1 a", "w:ffData 1 0"),
+    ])?
+}
+
+test "what stands in a field code beside its text is named, and its characters are part of the code" {
+    let run: fn(str) -> str = { inner => "<w:r>$inner</w:r>" }
+    assert_reads([
+        (p("$BEGIN${run("<w:instrText>HYPER<n:odd>sea</n:odd>LINK <w:p>${r("in")}</w:p>a.txt</w:instrText>")}$SEPARATE${r("a")}$END"), "p1 [a](a.txt)", "n:odd 1 3, w:p 1 2"),
+        ("${p("$BEGIN${run("<w:instrText>PA<w:p/>GE</w:instrText>")}$SEPARATE${r("a")}$END")}${p("")}", "p1 {PAGE a}\np3 ", "w:p 1 0, w:instrText 1 4"),
+        (p("$BEGIN${run("<w:instrText>HYPERLINK a</w:instrText><w:noBreakHyphen/><w:instrText>b.txt</w:instrText>")}$SEPARATE${r("a")}$END"), "p1 [a](a\u{2011}b.txt)", "w:noBreakHyphen 1 0"),
+        ("${p("$BEGIN${code("HYPERLINK \"a")}")}${p("<w:pPr><w:tabs><w:tab/></w:tabs></w:pPr>${code("b\"")}$SEPARATE${r("a")}$END")}", "p1 \np2 [a](ab)", ""),
     ])?
 }
 
@@ -162,6 +196,7 @@ test "links go to an address or to a paragraph of the file" {
         (field_with("HYPERLINK \"C:\\\\tide\\\\a b.txt\" \\l \"x\" \\t \"_blank\"", r("a")), "[a](C:\\tide\\a b.txt#x)", ""), (field_with("HYPERLINK https://example.com/a\\n", r("a")), "[a](https://example.com/a\\n)", ""),
         (field_with("HYPERLINK \\n \\m a.txt", r("a")), "[a](a.txt)", ""), (field_with("HYPERLINK \\l \"gone\"", r("a")), "a", "w:instrText 1 19"), (field_with("HYPERLINK", r("a")), "a", "w:instrText 1 9"),
         ("$BEGIN${code("HYPERLINK \"")}${field_with("REF x", r("b.txt"))}${code("\"")}$SEPARATE${r("a")}$END", "[a](b.txt)", "w:t 1 5, w:instrText 1 5"),
+        (field_with("HYPERLINK \\l \"tide\" \\* MERGEFORMAT", r("a")), "[a](#p3)", ""), (field_with("HYPERLINK \\# 0 \\@ \"d M\" \\é a.txt", r("a")), "[a](a.txt)", ""),
         ("<w:fldSimple w:instr=\"HYPERLINK a.txt\">${r("a")}</w:fldSimple>", "[a](a.txt)", ""),
         (field_with("HYPERLINK a.txt", ""), "", "w:instrText 1 15"),
         (link_to("r:id=\"web\"", "${r("a")}${field_with("HYPERLINK b.txt", r("b"))}"), "[a](https://example.com/tide)[b](b.txt)", ""),
@@ -172,6 +207,21 @@ test "links go to an address or to a paragraph of the file" {
         std.r#test.assert_eq_str(inner, got.lines[1], "p2 $want")
         std.r#test.assert_eq_str("named in $inner", std.text.join(got.named, ", "), named)
     }
+}
+
+test "a link address over 4,096 bytes is not printed" {
+    let fits = std.text.repeat("x", 4_096)
+    let long = "${fits}x"
+    assert_reads([
+        (p(field_with("HYPERLINK $fits", r("a"))), "p1 [a]($fits)", ""), (p(field_with("HYPERLINK $long", r("a"))), "p1 a", "w:instrText 1 4107"),
+        (p(link_to("r:id=\"near\" w:anchor=\"$fits\"", r("a"))), "p1 a", "w:hyperlink 1 0"),
+    ])?
+    let links = solstice.links("word/_rels/document.xml.rels", "<Relationship Id=\"far\" Type=\"urn:hyperlink\" Target=\"$long\" TargetMode=\"External\"/>")
+    let got = read_file(solstice.zipped([
+        solstice.types(solstice.override_for("word/document.xml", "wordprocessingml.document.main")), solstice.links("_rels/.rels", solstice.link("d", "officeDocument", "word/document.xml")), links,
+        document_of(p(link_to("r:id=\"far\"", r("a")))),
+    ])?)?
+    assert got.lines == ["p1 a"] && got.named == ["w:hyperlink 1 0"] && got.survey.not_checked[0].reason == LONG_REASON
 }
 
 test "fields and links that overlap keep all text, and at most 8 are printed" {
@@ -193,12 +243,20 @@ test "a bookmark belongs to its paragraph or to the next one" {
     std.r#test.assert_eq_str("places", got.lines[2], "p6 [a](#p1)[b](#p2)[c](#p3)[d](#p5)[e](#p6)")
 }
 
+priv fn ruby(reading: str, base: str) -> str { "<w:r><w:ruby><w:rubyPr><w:lid w:val=\"ja-JP\"/></w:rubyPr><w:rt>$reading</w:rt><w:rubyBase>$base</w:rubyBase></w:ruby></w:r>" }
+
 test "a reading aid is named with the text below it" {
-    let ruby = "<w:r><w:ruby><w:rubyPr><w:lid w:val=\"ja-JP\"/></w:rubyPr><w:rt>${r("umi")}</w:rt><w:rubyBase>${r("海")}</w:rubyBase></w:ruby></w:r>"
-    let got = read_body(p("${r("a")}$ruby${r("b")}"))?
-    assert got.lines == ["p1 a|海|b"] && got.named.is_empty()
-    let .Paragraph(paragraph) = got.blocks[0].body else { std.r#test.fail_msg("no paragraph"); return }
-    assert ["${l.kind is .Reading} ${l.text} ${l.with}" for l in paragraph.looks] == ["true 海 umi"]
+    let sea = ruby(r("umi"), r("海"))
+    for (inner, text, look, named) in [
+        (sea.clone(), "海", "true 海 umi", ""), (ruby(r("wide"), "${r("大")}${ruby(sea, r("洋"))}$sea"), "大|洋|海", "true 大洋海 wide", "w:rt 2 7"),
+        (ruby("${r("x")}$sea", r("洋")), "洋", "true 洋 x海", "w:rt 1 3"),
+    ] {
+        let got = read_body(p("${r("a")}$inner${r("b")}"))?
+        assert got.lines == ["p1 a|$text|b"]
+        std.r#test.assert_eq_str("named", std.text.join(got.named, ", "), named)
+        let .Paragraph(paragraph) = got.blocks[0].body else { std.r#test.fail_msg("no paragraph"); return }
+        assert ["${l.kind is .Reading} ${l.text} ${l.with}" for l in paragraph.looks] == [look.clone()]
+    }
 }
 
 test "each kind of content that is not read yet is named with its reason" {

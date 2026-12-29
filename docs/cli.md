@@ -57,7 +57,7 @@ Today, the second line counts only tables in Word files, hidden sheets in Excel 
 For Word files, `read` prints:
 
 - Paragraphs and headings. The heading level comes from the outline level of the paragraph or its styles, and the Title style is level 1.
-- Links with their address, or a place in the document such as `#p33`.
+- Links with their address, or a place in the document such as `#p33`. An address of more than 4,096 bytes is named under `not_checked` instead.
 - The stored result of fields, with the field named in the paragraph's comment.
 - Tabs, `<br>` for any break, no-break and soft characters, and readings over East Asian text. No-break characters, soft hyphens, and readings are also named in the comment.
 
