@@ -45,6 +45,50 @@ test "text keeps its spaces, line breaks and XML characters" {
     }
 }
 
+test "code is kept exactly, with tabs and line breaks as elements" {
+    let cases: Vec<(str, str)> = [
+        ("  a  b ", "<w:t xml:space=\"preserve\">  a  b </w:t>"),
+        ("\ta\tb\t", "<w:tab/><w:t>a</w:t><w:tab/><w:t>b</w:t><w:tab/>"),
+        ("\n\na\n\n b\n", "<w:br/><w:br/><w:t>a</w:t><w:br/><w:br/><w:t xml:space=\"preserve\"> b</w:t><w:br/>"),
+        ("a\r\nb", "<w:t>a</w:t><w:br/><w:t>b</w:t>"),
+        ("<&>", "<w:t>&lt;&amp;&gt;</w:t>"),
+        ("**a**\n# b\n- c\n```", "<w:t>**a**</w:t><w:br/><w:t># b</w:t><w:br/><w:t>- c</w:t><w:br/><w:t>```</w:t>"),
+    ]
+    for (code, want) in cases {
+        let json = describe("\"show_title\": false, ", "{\"type\": \"code\", \"text\": ${std.json.encode(code)}}")
+        std.r#test.assert_eq_str(code, body_of(json)?, "<w:p><w:pPr><w:pStyle w:val=\"HTMLPreformatted\"/></w:pPr><w:r>$want</w:r></w:p>")
+        let b = read_built(build_text(json)?.package.archive.to_bytes())?
+        let back = ""
+        for node in b.node(b.all("w:r")[0]).children {
+            let part = b.all("w:r")[0].part
+            match b.parts[part].nodes[node].name {
+                "w:br" => back.push("\n"),
+                "w:tab" => back.push("\t"),
+                _ => back.push(b.parts[part].nodes[node].text),
+            }
+        }
+        std.r#test.assert_eq_str(code, back, code.replace("\r\n", "\n"))
+    }
+}
+
+test "a quote keeps its spans and line breaks" {
+    let got = body_of(describe("\"show_title\": false, ", r#"{"type": "quote", "text": ["a\n", {"text": "b", "italic": true}]}"#))?
+    std.r#test.assert_eq_str("quote", got, "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>a</w:t><w:br/></w:r><w:r><w:rPr><w:i/><w:iCs/></w:rPr><w:t>b</w:t></w:r></w:p>")
+}
+
+test "quotes and code blocks pass the file checks in both themes, also after a page break" {
+    let blocks = r#"{"type": "quote", "text": "a"}, {"type": "code", "text": "\tb\n"}, {"type": "page_break"}, {"type": "quote", "text": "c"}, {"type": "page_break"}, {"type": "code", "text": "d"}"#
+    for theme in ["clean", "classic"] {
+        let json = describe("\"show_title\": false, \"theme\": \"$theme\", ", blocks)
+        let word = build_text(json)?
+        let data = word.package.archive.to_bytes()
+        std.r#test.assert_eq_str(theme, std.text.join(file_checks(data), "\n"), "")
+        assert check("built.docx", data).exit == 0
+        assert word.counts.quotes == 2 && word.counts.code_blocks == 2 && word.not_checked[1].reason.contains(" and Consolas. ")
+        assert body_of(json)?.ends_with("<w:p><w:pPr><w:pStyle w:val=\"Quote\"/><w:pageBreakBefore/></w:pPr><w:r><w:t>c</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"HTMLPreformatted\"/><w:pageBreakBefore/></w:pPr><w:r><w:t>d</w:t></w:r></w:p>")
+    }
+}
+
 test "a page break is a setting of the next paragraph, whatever its style" {
     let got = body_of(describe("", r#"{"type": "page_break"}, {"type": "heading", "level": 1, "text": "a"}, {"type": "paragraph", "text": "b"}, {"type": "page_break"}, {"type": "paragraph", "text": "c"}"#))?
     let title = "<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>Kite club</w:t></w:r></w:p>"

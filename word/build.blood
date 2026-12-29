@@ -8,6 +8,8 @@ namespace solstice
     pub paragraphs: u64 = 0
     pub lists: u64 = 0
     pub tables: u64 = 0
+    pub quotes: u64 = 0
+    pub code_blocks: u64 = 0
 }
 
 fn BuildCounts.line(c: BuildCounts) -> str {
@@ -17,6 +19,8 @@ fn BuildCounts.line(c: BuildCounts) -> str {
         counted(c.paragraphs, "paragraph", "paragraphs"),
         counted(c.lists, "list", "lists"),
         counted(c.tables, "table", "tables"),
+        counted(c.quotes, "quote", "quotes"),
+        counted(c.code_blocks, "code block", "code blocks"),
     ]
     "${std.text.join(parts, ", ")}."
 }
@@ -43,6 +47,8 @@ priv fn write_blocks(mut w: WordWriter, blocks: Vec<solstice.word.Block>) fails 
             .Paragraph(b) => write_paragraph(mut w, b)?,
             .List(b) => write_list(mut w, b)?,
             .Table(b) => write_table(mut w, b, i + 1 < blocks.len() && blocks[i + 1].starts_page)?,
+            .Quote(b) => write_quote(mut w, b)?,
+            .Code(b) => write_code(mut w, b)?,
         }
         if w.pending_page_break { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A block took no notice of the page break before it." } }
     }
