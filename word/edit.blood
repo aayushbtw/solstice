@@ -392,13 +392,14 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
             report.problems.push(problem)
             continue
         }
-        let repeated: u64 = 0
+        let parts: Vec<solstice.PartCount> = []
         for s in mut stories {
             let (count, copies) = s.replace(requests[i].target, requests[i].value)
-            repeated += copies
-            if count > 0 { report.edits[i].parts.push(solstice.PartCount { part: s.part.clone(), count }) }
+            if count + copies > 0 { parts.push(solstice.PartCount { part: s.part.clone(), count }) }
         }
-        if repeated > 0 && report.edits[i].parts.is_empty() {
+        if parts.any({ c => c.count > 0 }) {
+            report.edits[i].parts = parts
+        } else if !parts.is_empty() {
             report.problems.push(solstice.edit_problem("not_found", .Some(i + 1), "\"${requests[i].target}\" is only in a fallback copy (mc:Fallback), which Word shows when it cannot read the first copy.", "Change it in Word."))
         }
     }
