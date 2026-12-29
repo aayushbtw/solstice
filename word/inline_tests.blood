@@ -56,6 +56,20 @@ priv fn printed_items(list: ListBlock) -> str {
     out
 }
 
+priv fn has_typed_mark(list: ListBlock) -> bool {
+    list.items.any({ item => {
+        let text = ""
+        let is_code = false
+        for inline in item.text {
+            if inline is .Span(span) {
+                is_code = is_code || text == "" && span.code
+                text.push(span.text)
+            }
+        }
+        !is_code && mark_length(text.trim_start(), true) > 0 || item.inner is .Some(inner) && has_typed_mark(inner)
+    } })
+}
+
 priv fn shown_after(fix: str, lead: str) -> Option<str> {
     let from = (try fix.find(lead)).ok()? + lead.len()
     let end = from
@@ -83,6 +97,10 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
             let doc = read_document(mut again)
             std.r#test.assert_eq_str(corrected, std.text.join([left.message.clone() for left in again.mistakes()], " "), "")
             if doc is .Some(read) && same { std.r#test.assert_eq_str(corrected, printed(read), before) }
+            // With `same`, a list may keep a number that a paragraph has after its bullet.
+            if doc is .Some(read) && !same && lead != "as they are, write " {
+                for block in read.content { if block.body is .List(list) { std.r#test.assert_msg(!has_typed_mark(list), corrected) } }
+            }
             count += 1
         }
     }
@@ -213,6 +231,8 @@ markdown content[0].text "text" holds Markdown, which would print with its marks
         Row { json: r##""Do this:\n- Close\n\n* - Drain\nThen go.\n# End\n- 2. Shut""##, want: r##"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Do this:"}, {"type": "list", "style": "bullet", "items": ["Close", "Drain"]}, {"type": "paragraph", "text": "Then go."}, {"type": "heading", "level": 1, "text": "End"}, {"type": "list", "style": "bullet", "items": [[{"text": "2. Shut"}]]}.
 markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Do this:"}, {"type": "list", "style": "bullet", "items": ["Close", "Drain"]}, {"type": "paragraph", "text": "Then go."}, {"type": "heading", "level": 1, "text": "End"}, {"type": "list", "style": "bullet", "items": [[{"text": "2. Shut"}]]}. To print the marks as they are, split the text and write that part as {"text": "- Close"}."## },
         Row { json: r#""- Close\n  - Drain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close". | Write the lines with marks as a list block, with the indented ones in "items" of the item above them, such as {"type": "list", "style": "bullet", "items": [{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}, "Drain the quay"]}. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write [{"text": "- Close\n  - Drain"}]."# },
+        Row { json: r#""- Close the gate\n  and lock it.\n- Drain\nThen go.""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close the gate". | Write a block for each part, in place of this one: {"type": "list", "style": "bullet", "items": ["Close the gate\n  and lock it.", "Drain"]}, {"type": "paragraph", "text": "Then go."}. To print the marks as they are, write [{"text": "- Close the gate\n  and lock it.\n- Drain\nThen go."}]."# },
+        Row { json: r#""- a\n  more\n  - b""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- a". | Write the lines with marks as a list block, with the indented ones in "items" of the item above them, such as {"type": "list", "style": "bullet", "items": [{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}, "Drain the quay"]}. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write [{"text": "- a\n  more\n  - b"}]."# },
         Row { json: r#""> Close\n- Drain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "> Close"}]}, {"type": "list", "style": "bullet", "items": ["Drain"]}. To print the marks as they are, write [{"text": "> Close\n- Drain"}]."# },
         Row { json: r#"["- close\n", "Then go."]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "- close". | Write this line as an item of a list block: {"type": "list", "style": "bullet", "items": ["close"]}. The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write {"text": "- close\n"}."# },
         Row { json: r#""> Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | To print it with this mark, write [{"text": "> Close"}]."# },
@@ -315,7 +335,7 @@ markdown content[0].text "text" holds Markdown, which would print with its marks
 test "following a fix word for word is accepted and keeps the words" {
     let texts = [
         r#""The **north** wall""#, r#""**Run `a*b` now**""#, r#""请**注意**安全""#, r#""See the [standard](https://example.com/a_(b)).""#, r##""# Findings\nThe **wall** is wet\n- drain it\n\n### Gate""##,
-        r#""The wall.\n \nThe gate.""#, r#""The wall.\n""#, r#""**Findings**\n\nThe wall.""#, r#""- Close the gate""#, r##""Do this:\n- Close\n\n* **Drain** 2\n- 3. Shut\nThen go.\n> now\n# End""##, r#""> Close\n**it**""#, r#""North\twall""#, r#""North\u0001wall""#,
+        r#""The wall.\n \nThe gate.""#, r#""The wall.\n""#, r#""**Findings**\n\nThe wall.""#, r#""- Close the gate""#, r#""- Close\n  and **lock\n  it**\n- Drain""#, r##""Do this:\n- Close\n\n* **Drain** 2\n- 3. Shut\nThen go.\n> now\n# End""##, r#""> Close\n**it**""#, r#""North\twall""#, r#""North\u0001wall""#,
         r#"["The ", "**north** wall"]"#, r#"["Do this:\n", "* close"]"#, r#"["a\tb", " wall"]"#, r#"{"text": "wet", "bold": true}"#, r#""**\"wet\" \\ dry\u200b**""#,
         r#""**wet**\u200b""#, r#""**a\n\u200b\nb** and **c**""#, r#"["Run ", {"code": "drain --all"}]"#,
         r#"["Run ", {"text": "x", "code": "drain"}, " now"]"#, r#"[{"code": "drain", "text": " it", "bold": true}]"#, r#"[{"code": "drain", "bold": " now", "italic": true}]"#,

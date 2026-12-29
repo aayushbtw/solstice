@@ -37,10 +37,12 @@ priv fn list_hints() -> Vec<solstice.Hint> {
     ])
 }
 
+priv fn start_field() -> solstice.Field { solstice.Field { goes_with: .Some(("style", "\"number\"")), ..field("start", "1", false) } }
+
 priv fn list_shape() -> solstice.Shape {
     solstice.Shape {
         name: "list",
-        fields: [field("type", "\"list\"", true), field("style", "\"bullet\"", true), field("items", LIST_ITEMS, true), field("start", "1", false)],
+        fields: [field("type", "\"list\"", true), field("style", "\"bullet\"", true), field("items", LIST_ITEMS, true), start_field()],
         whole: r#"{"type": "list", "style": "number", "start": 1, "items": ["Close the gate", "Drain the quay"]}"#,
         hints: all_hints([
             list_hints(), renamed(["content"], "items"), advised(["level", "indent"], NEST),
@@ -52,7 +54,7 @@ priv fn list_shape() -> solstice.Shape {
 priv fn item_shape() -> solstice.Shape {
     solstice.Shape {
         name: "list item",
-        fields: [field("text", "\"Close the gate\"", true), field("items", r#"["Lock the hatch", "Check the seal"]"#, true), field("style", "\"bullet\"", false), field("start", "1", false)],
+        fields: [field("text", "\"Close the gate\"", true), field("items", r#"["Lock the hatch", "Check the seal"]"#, true), field("style", "\"bullet\"", false), start_field()],
         whole: r#"{"text": "Close the gate", "style": "number", "start": 1, "items": ["Lock the hatch", "Check the seal"]}"#,
         hints: all_hints([
             list_hints(), renamed(["content", "title", "label", "name", "value"], "text"), renamed(["list", "sublist", "sub_items", "nested"], "items"),
@@ -134,8 +136,22 @@ priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<
         }
         let shape = item_shape()
         if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level) }
+        let texts = [field for field in d.children(v) if known_name(d, field, shape.hints) == "text"]
+        if texts.len() == 1 && d.kind(texts[0]) is .Array | .Object {
+            report_wrapped_text(mut d, v, texts[0], style, level)
+            return .None
+        }
     }
     .Some(ListItem { text: read_inline(mut d, v, item_rule()) })
+}
+
+/// An item written as an object whose text is a list or a span, but without an inner list.
+priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text: solstice.Value, style: Option<ListStyle>, level: u64) {
+    let shown = accepted(if d.kind(text) is .Array { d.raw(text).to_owned() } else { "[${d.raw(text)}]" }, style, level)
+    if shown is .None { read_inline(mut d, text, item_rule()) }
+    let advice = "Write what ${d.subject(text)} holds as the item itself"
+    let styles = if d.children(v).any({ field => STYLES.contains(known_name(d, field, [])) }) { " Put the styles that stand beside it on the spans in that list." } else { "" }
+    d.wrong_type(v, "text in quotes or a list in [ ]", "${if shown is .Some(json) { "$advice, like this: $json." } else { "$advice." }}$styles An item with an inner list needs \"items\", such as $INNER_LIST.")
 }
 
 /// An item with an inner list, which has the style of the list around it unless it names one.
@@ -153,7 +169,7 @@ priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solst
         return .None
     }
     let hints = o.shape.hints.clone()
-    let is_styled = d.children(v).any({ field => known_name(d, field, hints) == "style" })
+    let is_styled = d.children(v).any({ field => known_name(d, field, hints) == "style" || known_name(d, field, hints) == "ordered" })
     let style = if is_styled || o.get("style") is .Some(_) { read_style(mut d, o) } else { outer }
     let inner = read_block_list(mut d, o, style, level + 1)
     .Some(ListItem { text, inner: .Some(inner?) })

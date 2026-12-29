@@ -99,6 +99,7 @@ priv fn span_shape() -> solstice.Shape {
 
 priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool = false }
 
+/// `first` is true until the item holds words.
 @derive(Copy)
 priv struct Line { blank: bool = true, start: bool = true, first: bool = false }
 
@@ -193,14 +194,12 @@ priv fn mark_length(line: str, numbers: bool) -> u64 {
     if signs > 0 { signs + 1 } else if line.starts_with("> ") { 2 } else if numbers && number_mark(line) > 0 { number_mark(line) } else { bullet_mark(line) }
 }
 
-/// `text` without the marks at its start. With `numbers`, a typed number counts when it is the first one. A number after a bullet is kept, because the list would not print it.
+/// `text` without the marks at its start.
 priv fn unmarked(text: str, numbers: bool) -> str {
     let at: u64 = 0
-    let counts = numbers
-    while mark_length(text[at..], counts) > 0 {
-        at += mark_length(text[at..], counts)
+    while mark_length(text[at..], numbers) > 0 {
+        at += mark_length(text[at..], numbers)
         while at < text.len() && text.byte(at) == ' ' { at += 1 }
-        counts = false
     }
     text[at..].clone()
 }
@@ -214,9 +213,11 @@ priv fn has_bullets(text: str, started: bool) -> bool {
     false
 }
 
+priv fn is_indented(line: str) -> bool { line.trim_start().len() < line.len() }
+
 priv fn is_inner_mark(line: str) -> bool {
     let words = line.trim_start()
-    words.len() < line.len() && (bullet_mark(words) > 0 || number_mark(words) > 0)
+    is_indented(line) && (bullet_mark(words) > 0 || number_mark(words) > 0)
 }
 
 /// Whether an indented mark stands under a line with a mark, as an inner list does in Markdown.
@@ -224,21 +225,29 @@ priv fn has_inner_marks(text: str) -> bool {
     let is_open = false
     for line in text.split("\n") {
         if is_open && is_inner_mark(line) { return true }
-        if has_words(line) { is_open = bullet_mark(line) > 0 }
+        if has_words(line) { is_open = bullet_mark(line) > 0 || is_open && is_indented(line) }
     }
     false
+}
+
+priv fn without_empty_start(text: str) -> str {
+    let at: u64 = 0
+    while std.bytes.find_byte_opt(text[at..], '\n') is .Some(n) && !has_words(text[at..at + n]) { at += n + 1 }
+    text[at..].clone()
 }
 
 /// The items that the lines of one item stand for, or `.None` when some of them belong to an inner list.
 priv fn item_lines(text: str) -> Option<Vec<str>> {
     let items: Vec<str> = []
-    let is_numbered = number_mark(text) > 0
+    let is_numbered = false
     let is_open = false
-    for line in text.split("\n") {
-        if !has_words(line) { continue }
+    for written in text.split("\n") {
+        if !has_words(written) { continue }
+        let line = if items.is_empty() { written.trim_start() } else { written.clone() }
+        is_numbered = is_numbered || items.is_empty() && number_mark(line) > 0
         if mark_length(line, is_numbered) > 0 {
             is_open = true
-            let words = unmarked(line, is_numbered)
+            let words = unmarked(line, true)
             if has_words(words) { items.push(words.trim()) }
         } else if is_open && is_inner_mark(line) {
             return .None
@@ -266,7 +275,7 @@ priv fn line_mark(text: str, start: u64, at: Line) -> Option<Mark> {
         if to == text.len() { break }
         from = to + 1
         is_start = true
-        is_first = false
+        is_first = is_first && !has_words(line)
     }
     .None
 }
@@ -437,12 +446,14 @@ priv fn flaws(text: str, plain: bool, rule: TextRule, mut line: Line, last: bool
             breaks = true
             holds = true
             empty_line = empty_line || line.blank
-            line = Line {}
+            line = Line { first: line.first }
             continue
         }
         line.start = false
-        line.first = false
-        if is_shown(char) { line.blank = false }
+        if is_shown(char) {
+            line.blank = false
+            line.first = false
+        }
         if is_banned(c) && !banned.contains(c) { banned.push(c) }
         if is_shown(char) || std.text.is_whitespace(char) { holds = true }
     }
@@ -492,7 +503,7 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
 
 priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line) -> Vec<Chunk> {
     let spans: Vec<Span> = []
-    unmark(text, find_links(text), 0, text.len(), Span { text: "" }, mut spans)
+    unmark(text, find_links(text), 0, text.len(), Span { text: "", ..p.span.clone() }, mut spans)
     let pieces: Vec<Chunk> = []
     let now = line
     for span in spans {
@@ -553,13 +564,27 @@ priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { .Heading(level,
 
 priv fn item_pieces(p: Chunk, words: str) -> Vec<Chunk> { corrected(p, words, item_rule(), Line { first: true }) }
 
+/// `pieces` without the marks that stood inside Markdown, as in `**1.** Close`. Code keeps its text.
+priv fn unmarked_pieces(pieces: Vec<Chunk>) -> Vec<Chunk> {
+    if pieces.is_empty() || pieces[0].span.code { return pieces.clone() }
+    let text = std.text.join([p.span.text.clone() for p in pieces], "")
+    let extra = text.len() - unmarked(text, true).len()
+    let all: Vec<Chunk> = []
+    for p in pieces {
+        let cut = std.num.min(extra, p.span.text.len())
+        extra -= cut
+        if cut < p.span.text.len() { all.push(Chunk { span: Span { text: p.span.text[cut..].clone(), ..p.span.clone() }, ..p.clone() }) }
+    }
+    all
+}
+
 priv fn add_lines(mut parts: Vec<Part>, p: Chunk, mut lines: Vec<str>, rule: TextRule) {
     if !lines.is_empty() { parts.push(.Paragraph(corrected(p, std.text.join(lines, "\n"), rule, Line {}))) }
     lines.clear()
 }
 
-priv fn add_list(mut parts: Vec<Part>, mut items: Vec<Vec<Chunk>>) {
-    if !items.is_empty() { parts.push(.List(items.clone())) }
+priv fn add_list(mut parts: Vec<Part>, p: Chunk, mut items: Vec<str>) {
+    if !items.is_empty() { parts.push(.List([item_pieces(p, item) for item in items])) }
     items.clear()
 }
 
@@ -567,29 +592,33 @@ priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
     if text.len() > 4 * MAX_FIXED || has_inner_marks(text) { return .None }
     let parts: Vec<Part> = []
     let lines: Vec<str> = []
-    let items: Vec<Vec<Chunk>> = []
+    let items: Vec<str> = []
     let ranks = rule.after.clone()
     for line in text.split("\n") {
         let level = marked_level(line, mut ranks)
         if bullet_mark(line) > 0 {
             add_lines(mut parts, p, mut lines, rule)
             let words = unmarked(line, false)
-            if has_words(words) { items.push(item_pieces(p, words.trim())) }
+            if has_words(words) { items.push(words.trim()) }
             continue
         }
         if level == 0 && has_words(line) {
-            add_list(mut parts, mut items)
+            if !items.is_empty() && is_indented(line) {
+                items[items.len() - 1].push("\n$line")
+                continue
+            }
+            add_list(mut parts, p, mut items)
             lines.push(line.clone())
             continue
         }
         add_lines(mut parts, p, mut lines, rule)
         if level > 0 {
-            add_list(mut parts, mut items)
+            add_list(mut parts, p, mut items)
             parts.push(heading_part(p, line[heading_signs(line)..], level))
         }
     }
     add_lines(mut parts, p, mut lines, rule)
-    add_list(mut parts, mut items)
+    add_list(mut parts, p, mut items)
     if parts.all({ part => part.passes(rule) }) { .Some(parts) } else { .None }
 }
 
@@ -634,13 +663,17 @@ priv fn Spot.fix_item(s: Spot, rule: TextRule) -> Option<str> {
     let text = s.piece.span.text.clone()
     if text.len() > 4 * MAX_FIXED { return .None }
     if !s.alone {
-        let words = if s.line.first { unmarked(text, true) } else { text.clone() }
-        if !has_words(words) || line_mark(words, 0, s.line) is .Some(_) { return .None }
-        return .Some("Write this in its place: ${s.fitting(corrected(s.piece, words, rule, s.line), rule, MAX_FIXED)?}.")
+        let is_start = s.line.first && s.line.start
+        let written = if is_start { without_empty_start(text) } else { text.clone() }
+        let words = if is_start { unmarked(written, true) } else { written.clone() }
+        let has_more_numbers = is_start && number_mark(written) > 0 && words.split("\n").any({ line => number_mark(line) > 0 })
+        if !has_words(words) || has_more_numbers || line_mark(words, 0, s.line) is .Some(_) { return .None }
+        let pieces = corrected(s.piece, words, rule, s.line)
+        return .Some("Write this in its place: ${s.fitting(if is_start { unmarked_pieces(pieces) } else { pieces }, rule, MAX_FIXED)?}.")
     }
     let lines = item_lines(text)?
     if lines.is_empty() || lines.len() > 1 && !s.is_item { return .None }
-    let items = [item_pieces(s.piece, line) for line in lines]
+    let items = [unmarked_pieces(item_pieces(s.piece, line)) for line in lines]
     if !items.all({ item => passes(item, rule, Line { first: true }, true) }) { return .None }
     let json = fitting(std.text.join([text_json(item) for item in items], ", "), MAX_FIXED)?
     .Some(if items.len() == 1 { "Write it like this: $json." } else { "Write these items in its place: $json." })
@@ -950,7 +983,9 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     read_pieces(mut d, v, rule, mut pieces)
     if pieces.any({ p => has_words(p.span.text) }) {
         let line = Line { first: rule.item }
-        let is_alone = !(kind is .Array | .Object)
+        let is_one_string = rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
+        if is_one_string { pieces[0].at = v }
+        let is_alone = is_one_string || !(kind is .Array | .Object)
         for i in 0..pieces.len() {
             let spot = Spot { piece: pieces[i].clone(), line, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v) }
             let found = flaws(spot.piece.span.text, spot.piece.plain, rule, mut line, spot.last)
@@ -964,6 +999,12 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         d.mistake(v, .BadText, "${d.subject(v)} holds no text.", rule.empty)
     }
     if kind is .Object {
+        let first = Line { first: true }
+        if rule.item && d.count() == count && pieces.len() == 1 && line_mark(pieces[0].span.text, 0, first) is .Some(m) {
+            let spot = Spot { piece: pieces[0].clone(), line: first, alone: true, last: true, after: [], is_item: d.is_item(v) }
+            d.wrong_type(v, "text in quotes or a list in [ ]", "Its text holds the mark ${solstice.quoted(pieces[0].span.text[m.from..m.inner])}. ${spot.fix_mark(m, 0, rule, true)}")
+            return []
+        }
         let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
         let inner = if rule.item && d.is_item(v) { " An item with an inner list needs \"items\", such as $INNER_LIST." } else { "" }
         d.wrong_type(v, "text in quotes or a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json.$inner" } else { "Put [ ] around it.$inner" })
