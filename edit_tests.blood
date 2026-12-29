@@ -173,6 +173,15 @@ test "changed and removed parts reach OUT, and the rest stays" {
     }
 }
 
+test "a count on a slide shows the number of the slide" {
+    let report = new_report(replace_job("out", ["a"]))
+    report.edits[0].count = 1
+    report.edits[0].parts = [PartCount { part: "ppt/slides/slide2.xml", slide: .Some(1), count: 1 }]
+    assert report.text().starts_with("edit 1: replace \"a\" with \"new\": 1 match (ppt/slides/slide2.xml [slide 1] 1)\n")
+    assert std.json.encode(report.edits[0].parts[0]) == "{\"part\":\"ppt/slides/slide2.xml\",\"slide\":1,\"count\":1}"
+    assert std.json.encode(PartCount { part: "x", count: 1 }) == "{\"part\":\"x\",\"count\":1}"
+}
+
 test "an edit that did not work leaves OUT as it was" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("out", b"old".to_vec())?

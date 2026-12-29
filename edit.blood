@@ -36,7 +36,13 @@ fn Format.document(f: Format) -> str {
 
 fn Format.verb(f: Format) -> Verb { if f is .Excel { .Set } else { .Replace } }
 
-@derive(std.Json) pub struct PartCount { pub part: str, pub count: u64 }
+/// `slide` is the place of a slide in its presentation, from 1.
+@derive(std.Json) pub struct PartCount { pub part: str, @std.Json(omit_empty) pub slide: Option<u64> = .None, pub count: u64 }
+
+fn PartCount.line(p: PartCount) -> str {
+    let slide = if p.slide is .Some(n) { " [slide $n]" } else { "" }
+    "${p.part}$slide ${p.count}"
+}
 
 @derive(std.Json) pub struct EditCount {
     pub edit: str
@@ -64,7 +70,7 @@ fn EditCount.line(e: EditCount, number: u64) -> str {
     let link = if e.edit == "set" { "to" } else { "with" }
     let unit = if e.edit == "set" { "cell" } else if e.count == 1 { "match" } else { "matches" }
     let total = if e.count == 0 { "not made" } else { "${e.count} $unit" }
-    let parts = if e.parts.is_empty() { "" } else { " (${std.text.join(["${p.part} ${p.count}" for p in e.parts], ", ")})" }
+    let parts = if e.parts.is_empty() { "" } else { " (${std.text.join([p.line() for p in e.parts], ", ")})" }
     let wrote = if e.wrote == "" { "" } else { ", wrote ${e.wrote}" }
     "edit $number: ${e.edit} \"${e.target}\" $link \"${e.value}\": $total$parts$wrote"
 }
