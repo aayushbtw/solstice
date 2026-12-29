@@ -59,7 +59,7 @@ fn role_of(tag: solstice.Tag) -> Role {
         .Word => word_role(tag.local),
         .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
         .Drawing if tag.local == "t" => .Drawn,
-        .Other if tag.local == "textpath" && tag.attr(.None, "string") != "" => .Art,
+        .Vml if tag.local == "textpath" && tag.attr(.None, "string") != "" => .Art,
         _ => .Barrier,
     }
 }
