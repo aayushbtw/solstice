@@ -1,0 +1,410 @@
+namespace solstice.word
+
+const MIN_CONTRAST: f64 = 4.5
+/// The darkest fill that a theme may put behind text.
+const DARKEST_FILL: Color = Color { r: 0xf2, g: 0xf2, b: 0xf2 }
+const PARAGRAPH: str = "{\"type\": \"paragraph\", \"text\": \"The north wall is dry.\"}"
+const PICK_THEME: str = "The theme sets the fonts and sizes. Write \"theme\": \"clean\" or \"theme\": \"classic\"."
+const PUT_ON_PAGE: str = "Put it inside \"page\", such as \"page\": {\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}."
+const PUT_IN_SUBTITLE: str = "Write it in the subtitle, such as \"subtitle\": \"Harbour office, May 2026\"."
+const PUT_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"The north wall is \", {\"text\": \"unsafe\", \"bold\": true}, \".\"]."
+const RTL_SCRIPTS: str = " adlm arab aran armi avst chrs cprt elym gara hatr hebr hung khar lydi mand mani mend merc mero narb nbat nkoo orkh ougr palm phli phlp phnx prti rohg samr sarb sidt sogd sogo syrc syre syrj syrn thaa yezi "
+const RTL_LANGUAGES: str = " aao abh abv acm acq acw acx acy adf aeb aec afb aii apc apd ar ara arb arc arq ars ary arz auz avl ayh ayl ayn ayp azb bal bcc bgn bgp bqi ckb div dv fa fas glk haz he heb hno iw ji jpr jrb kas khw ks lki lrc luz mzn nqo pes pga pnb prd prs ps pus rhg sam sd sdh shu skr snd ssh syr trw ug uig ur urd yi yid ydd "
+
+@derive(Copy, Eq)
+pub enum Theme { Clean, Classic }
+
+@derive(Copy, Eq)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Copy, Eq)
+pub enum PageSize { A4, Letter }
+
+@derive(Copy, Eq)
+pub enum Orientation { Portrait, Landscape }
+
+@derive(Copy, Eq)
+pub enum Margins { Normal, Narrow, Wide }
+
+@derive(Copy, Eq)
+pub struct Page { pub size: PageSize = .A4, pub orientation: Orientation = .Portrait, pub margins: Margins = .Normal }
+
+@derive(Eq)
+pub struct HeadingBlock { pub level: u64, pub text: Vec<Inline> }
+
+@derive(Eq)
+pub struct ParagraphBlock { pub text: Vec<Inline> }
+
+@derive(Eq)
+pub enum Body {
+    Heading(HeadingBlock)
+    Paragraph(ParagraphBlock)
+}
+
+@derive(Eq)
+pub struct Block { pub starts_page: bool, pub body: Body }
+
+/// `accent` is `.None` for the theme's own colour.
+@derive(Eq)
+pub struct Document {
+    pub title: str
+    pub show_title: bool
+    pub subtitle: Vec<Inline>
+    pub language: str
+    pub theme: Theme
+    pub accent: Option<Color>
+    pub page: Page
+    pub content: Vec<Block>
+}
+
+priv fn page_shape() -> solstice.Shape {
+    solstice.Shape { name: "page", fields: [field("size", "\"A4\"", false), field("orientation", "\"portrait\"", false), field("margins", "\"normal\"", false)] }
+}
+
+priv fn document_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "document",
+        fields: [
+            field("format", "\"word/1\"", true), field("title", "\"Harbour survey\"", true), field("show_title", "true", false),
+            field("subtitle", "\"The state of the walls\"", false), field("language", "\"en-GB\"", true), field("theme", "\"clean\"", false),
+            field("accent", "\"#1F4E79\"", false), field("page", "{\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}", false),
+            field("content", "[$PARAGRAPH]", true),
+        ],
+        hints: all_hints([
+            renamed(["name", "heading"], "title"), renamed(["lang", "locale"], "language"),
+            renamed(["body", "blocks", "sections", "children", "elements"], "content"), renamed(["color", "accent_color", "primary_color"], "accent"),
+            advised(["page_size", "size", "orientation", "margins"], PUT_ON_PAGE), advised(["font", "fonts", "style", "styles"], PICK_THEME),
+            advised(["author", "date"], PUT_IN_SUBTITLE),
+        ]),
+    }
+}
+
+/// Wrong names in every block whose content is `text`.
+priv fn text_hints() -> Vec<solstice.Hint> {
+    all_hints([
+        renamed(["content", "runs", "children", "spans", "value", "body"], "text"),
+        advised(["bold", "italic", "strike", "superscript", "subscript", "code", "b", "i", "em", "strong"], PUT_ON_SPAN),
+        advised(["underline"], "There is no underline. To stress words, put \"bold\": true or \"italic\": true on a span inside \"text\"."),
+        advised(["align", "alignment", "color", "font", "size", "font_size", "style"], LOOKS),
+    ])
+}
+
+priv fn block_shapes() -> Vec<solstice.Shape> {
+    [
+        solstice.Shape { name: "heading", fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true)], hints: all_hints([renamed(["depth", "heading_level"], "level"), text_hints()]) },
+        solstice.Shape { name: "paragraph", fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)], hints: text_hints() },
+        solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: advised(["text", "content"], "Put the text in a paragraph block after the page break.") },
+    ]
+}
+
+/// Headings from a refused one on. A heading of `level` in it becomes level `to`, and deeper ones move with it.
+/// It ends at a heading of level `limit` or less. `owner` is the index of the refused heading.
+@derive(Copy)
+priv struct Group { level: u64, to: u64, limit: u64, owner: u64 }
+
+/// A heading, and the level `to` that it gets when every fix is applied. `before` is the level of the one before it.
+@derive(Copy)
+priv struct Step { block: solstice.Value, at: solstice.Value, level: u64, to: u64, before: u64, is_wrong: bool, owner: Option<u64> }
+
+/// `before` and `now` are the last level as written and as corrected. `sure` is false when a heading may have been missed.
+priv struct Outline { steps: Vec<Step> = [], groups: Vec<Group> = [], before: u64 = 0, now: u64 = 0, sure: bool = true }
+
+priv fn Outline.add(mut s: Outline, block: solstice.Value, at: solstice.Value, level: u64) {
+    while !s.groups.is_empty() && level <= s.groups[s.groups.len() - 1].limit { s.groups.truncate(s.groups.len() - 1) }
+    let is_wrong = s.sure && level > s.before + 1
+    if is_wrong { s.groups.push(Group { level, to: s.now + 1, limit: s.before + 1, owner: s.steps.len() }) }
+    let to = level
+    let owner: Option<u64> = .None
+    if !s.groups.is_empty() {
+        let top = s.groups.len() - 1
+        // Fewer levels fit under a corrected heading, so one between it and its parent joins it.
+        s.groups[top].level = std.num.min(s.groups[top].level, level)
+        to = s.groups[top].to + level - s.groups[top].level
+        owner = .Some(s.groups[top].owner)
+    }
+    s.steps.push(Step { block, at, level, to, before: s.before, is_wrong, owner })
+    s.before = level
+    s.now = to
+    s.sure = true
+}
+
+/// Counts the Markdown headings in `text`, because following their fix makes them real ones.
+priv fn Outline.add_marked(mut s: Outline, text: str) {
+    for line in text.split("\n") {
+        let level = marked_level(line, s.now)
+        if level == 0 { continue }
+        s.now = level
+        s.sure = false
+    }
+}
+
+/// Reports each heading that skips a level. The fix also moves the headings that would otherwise lose their place under it.
+priv fn Outline.report(s: Outline, mut d: solstice.Description) {
+    for i in 0..s.steps.len() {
+        let step = s.steps[i]
+        if !step.is_wrong { continue }
+        let fix = "Write \"level\": ${step.to} instead."
+        let at = i + 1
+        while at < s.steps.len() && s.steps[at].owner is .Some(owner) && owner >= i {
+            let from = at
+            let less = s.steps[at].level - s.steps[at].to
+            while at < s.steps.len() && s.steps[at].owner == .Some(i) && s.steps[at].level - s.steps[at].to == less { at += 1 }
+            if at == from {
+                at += 1
+                continue
+            }
+            let first = d.place(s.steps[from].block)
+            fix.push(if at == from + 1 { " Also take $less off the level of $first." } else { " Also take $less off the level of each heading from $first to ${d.place(s.steps[at - 1].block)}." })
+        }
+        let message = if step.before == 0 { "The first heading must be level 1, not ${step.level}." } else { "A heading of level ${step.level} cannot come right after one of level ${step.before}, because that skips a level." }
+        d.mistake(step.at, .HeadingOrder, message, fix)
+    }
+}
+
+priv fn read_heading(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, mut outline: Outline) -> Option<Body> {
+    let level = d.whole(o, "level", 1, 4)
+    let text = if o.get("text") is .Some(at) { read_inline(mut d, at, heading_rule()) } else { [] }
+    if level is .Some(n) && o.get("level") is .Some(at) { outline.add(v, at, n) } else { outline.sure = false }
+    .Some(.Heading(HeadingBlock { level: level?, text }))
+}
+
+priv fn read_paragraph(mut d: solstice.Description, o: solstice.Object, mut outline: Outline) -> Option<Body> {
+    let at = o.get("text")?
+    let text = read_inline(mut d, at, paragraph_rule(outline.now))
+    outline.add_marked(d.string(at) ?? "")
+    .Some(.Paragraph(ParagraphBlock { text }))
+}
+
+/// Reports a list item that is no object, with how to turn it into a block.
+priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after: u64) {
+    let fix = match d.kind(v) {
+        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else { "Put it in a paragraph block, such as $PARAGRAPH." },
+        .Array => "Put its blocks in the outer list, in its place.",
+        _ => "Write a block in its place, such as $PARAGRAPH.",
+    }
+    d.wrong_type(v, "an object in { }", fix)
+}
+
+priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool) -> Vec<Block> {
+    let shapes = block_shapes()
+    let blocks: Vec<Block> = []
+    let outline = Outline {}
+    let page_break: Option<solstice.Value> = .None
+    let is_page_empty = !show_title
+    for v in items {
+        let o: Option<solstice.Object> = if d.kind(v) is .Object { d.block(v, shapes) } else { .None }
+        if o is .Some(found) && found.shape.name == "page_break" {
+            if page_break is .Some(_) {
+                d.mistake(v, .BadValue, "This page break comes right after another one, which would leave an empty page.", "Keep one of the two, or put the blocks of the page between them.")
+            } else if is_page_empty {
+                d.mistake(v, .BadValue, "This page break has nothing before it, which would leave an empty first page.", "Start with the first block, because the document starts on a new page anyway. To have the title on a page of its own, leave out \"show_title\".")
+            } else {
+                page_break = .Some(v)
+            }
+            continue
+        }
+        let body: Option<Body> = if o is .Some(found) {
+            match found.shape.name {
+                "heading" => read_heading(mut d, v, found, mut outline),
+                _ => read_paragraph(mut d, found, mut outline),
+            }
+        } else {
+            if !(d.kind(v) is .Object) { refuse_loose_item(mut d, v, outline.now) }
+            outline.add_marked(d.string(v) ?? "")
+            outline.sure = false
+            .None
+        }
+        if body is .Some(it) { blocks.push(Block { starts_page: page_break is .Some(_), body: it.clone() }) }
+        page_break = .None
+        is_page_empty = false
+    }
+    if page_break is .Some(v) {
+        d.mistake(v, .BadValue, "This page break has nothing after it, which would leave an empty last page.", "Put the blocks of the next page after it. If there are none, the document ends without a page break.")
+    }
+    outline.report(mut d)
+    blocks
+}
+
+priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool) -> Vec<Block> {
+    let example = "[$PARAGRAPH]"
+    let count = d.count()
+    match d.kind(v) {
+        .Array => {
+            let items = d.children(v)
+            if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no blocks.", "Write at least one block, such as $example.") }
+            read_blocks(mut d, items, show_title)
+        },
+        .Object => {
+            let blocks = read_blocks(mut d, [v], show_title)
+            let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
+            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Put [ ] around it." })
+            blocks
+        },
+        _ => {
+            let shown: Option<str> = if d.string(v) is .Some(text) { blocks_for(v, text, 0) } else { .None }
+            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Write a list of blocks: [$json]." } else { "Write a list of blocks, such as $example." })
+            []
+        },
+    }
+}
+
+priv fn all_bytes(text: str, is_right: u8 -> bool) -> bool { std.text.find_byte_from(text, 0, { c => !is_right(c) }) is .None }
+
+/// The language and the script, or "", of a tag with the shape that BCP 47 gives it, both in small letters.
+priv fn language_parts(tag: str) -> Option<(str, str)> {
+    let parts = tag.lower().split("-")
+    if !parts.all({ p => p != "" && p.len() <= 8 && all_bytes(p, { c => std.text.is_ascii_alnum(c) }) }) { return .None }
+    let is_alpha = [all_bytes(p, { c => std.text.is_ascii_alpha(c) }) for p in parts]
+    if !is_alpha[0] || parts[0].len() < 2 || parts[0].len() > 3 { return .None }
+    let at: u64 = 1
+    while at < parts.len() && at <= 3 && is_alpha[at] && parts[at].len() == 3 { at += 1 }
+    let script = ""
+    if at < parts.len() && is_alpha[at] && parts[at].len() == 4 {
+        script = parts[at].clone()
+        at += 1
+    }
+    if at < parts.len() && (is_alpha[at] && parts[at].len() == 2 || parts[at].len() == 3 && all_bytes(parts[at], { c => std.text.is_ascii_digit(c) })) { at += 1 }
+    while at < parts.len() && (parts[at].len() >= 5 || parts[at].len() == 4 && std.text.is_ascii_digit(parts[at].byte(0))) { at += 1 }
+    while at < parts.len() && parts[at].len() == 1 {
+        let is_private = parts[at] == "x"
+        let from = at + 1
+        at = from
+        while at < parts.len() && (is_private || parts[at].len() > 1) { at += 1 }
+        if at == from { return .None }
+    }
+    if at == parts.len() { .Some((parts[0].clone(), script)) } else { .None }
+}
+
+priv fn read_language(mut d: solstice.Description, o: solstice.Object) -> Option<str> {
+    let v = o.get("language")?
+    let such_as = "Write a language tag, such as \"language\": \"en-GB\" for British English or \"language\": \"de\" for German."
+    let .Some(text) = d.string(v) else {
+        d.wrong_type(v, "text in quotes", such_as)
+        return .None
+    }
+    let tag = text.trim().replace("_", "-")
+    let written = solstice.quoted(text)
+    let .Some((language, script)) = language_parts(tag) else {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be a language tag, not $written.", such_as)
+        return .None
+    }
+    let runs_left = if script == "" { RTL_LANGUAGES.contains(" $language ") } else { RTL_SCRIPTS.contains(" $script ") }
+    if runs_left {
+        d.mistake(v, .BadValue, "Solstice cannot set text that runs from right to left yet, and $written does.", "Write the document in a language that runs from left to right. If its text is in Latin letters already, write \"language\": \"$language-Latn\".")
+        return .None
+    }
+    if tag == text { return .Some(text) }
+    d.mistake(v, .BadValue, "${d.subject(v)} must be a language tag, not $written.", "Write \"language\": \"$tag\" instead.")
+    .None
+}
+
+priv fn color_text(c: Color) -> str {
+    let out = "#"
+    for part in [c.r, c.g, c.b] { out.push_hex_u64_upper(part.to_u64(), 2) }
+    out
+}
+
+/// The colour that three or six hex digits stand for, with or without a number sign.
+priv fn color_of(text: str) -> Option<Color> {
+    let start: u64 = if text.starts_with("#") { 1 } else { 0 }
+    let digits = [std.enc.hex_nibble(text.byte(i)) ?? 16 for i in start..text.len()]
+    if digits.contains(16) { return .None }
+    match digits.len() {
+        3 => .Some(Color { r: digits[0] * 17, g: digits[1] * 17, b: digits[2] * 17 }),
+        6 => .Some(Color { r: digits[0] * 16 + digits[1], g: digits[2] * 16 + digits[3], b: digits[4] * 16 + digits[5] }),
+        _ => .None,
+    }
+}
+
+priv fn luminance(c: Color) -> f64 {
+    let parts: Vec<f64> = []
+    for part in [c.r, c.g, c.b] {
+        let x = part.to_f64() / 255.0
+        parts.push(if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) })
+    }
+    0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+}
+
+/// The contrast ratio of WCAG between two colours, from 1 to 21.
+priv fn contrast(a: Color, b: Color) -> f64 {
+    let x = luminance(a)
+    let y = luminance(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+priv fn is_readable(c: Color) -> bool { contrast(c, DARKEST_FILL) >= MIN_CONTRAST }
+
+/// The lightest darker shade of `c` that is readable.
+priv fn darker(c: Color) -> Color {
+    let percent: u64 = 100
+    let shade = c
+    while !is_readable(shade) {
+        percent -= 1
+        shade = Color { r: (c.r.to_u64() * percent / 100).to_u8(), g: (c.g.to_u64() * percent / 100).to_u8(), b: (c.b.to_u64() * percent / 100).to_u8() }
+    }
+    shade
+}
+
+priv fn read_accent(mut d: solstice.Description, o: solstice.Object) -> Option<Color> {
+    let v = o.get("accent")?
+    let such_as = "Write a colour as a number sign and six hex digits, such as \"accent\": \"#1F4E79\"."
+    let .Some(text) = d.string(v) else {
+        d.wrong_type(v, "text in quotes", such_as)
+        return .None
+    }
+    let written = solstice.quoted(text)
+    let .Some(color) = color_of(text.trim()) else {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be a colour such as \"#1F4E79\", not $written.", such_as)
+        return .None
+    }
+    let is_exact = text.len() == 7 && text.starts_with("#")
+    if is_exact && is_readable(color) { return .Some(color) }
+    let fix = "Write \"accent\": \"${color_text(darker(color))}\" instead."
+    if is_readable(color) {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be a colour such as \"#1F4E79\", not $written.", fix)
+    } else {
+        // Cut, not rounded, so that a contrast just below the limit never prints as the limit.
+        let tenths = (contrast(color, DARKEST_FILL) * 10.0).to_u64()
+        d.mistake(v, .BadValue, "$written is too pale to read. Its contrast on light grey is ${tenths / 10}.${tenths % 10}, and text needs at least 4.5.", "$fix It is a darker shade of the same colour.")
+    }
+    .None
+}
+
+/// The value that goes with the text of a field.
+priv fn pick<T: std.Copy>(mut d: solstice.Description, o: solstice.Object, name: str, options: Vec<(str, T)>) -> Option<T> {
+    let text = d.choice(o, name, [option.0.clone() for option in options])?
+    for option in options { if option.0 == text { return .Some(option.1) } }
+    .None
+}
+
+priv fn read_page(mut d: solstice.Description, v: solstice.Value) -> Page {
+    let .Some(o) = d.object(v, page_shape()) else { return Page {} }
+    Page {
+        size: pick(mut d, o, "size", [("A4", PageSize.A4), ("Letter", PageSize.Letter)]) ?? .A4,
+        orientation: pick(mut d, o, "orientation", [("portrait", Orientation.Portrait), ("landscape", Orientation.Landscape)]) ?? .Portrait,
+        margins: pick(mut d, o, "margins", [("normal", Margins.Normal), ("narrow", Margins.Narrow), ("wide", Margins.Wide)]) ?? .Normal,
+    }
+}
+
+/// `.None` when anything was reported.
+pub fn read_document(mut d: solstice.Description) -> Option<Document> {
+    let o = d.object(d.root(), document_shape())?
+    d.choice(o, "format", ["word/1"])
+    let title_rule = TextRule { noun: "title", example: o.example("title").to_owned(), empty: "Write the title of the document, such as ${o.example("title")}.", spans: false }
+    let title = if o.get("title") is .Some(v) { read_inline(mut d, v, title_rule) } else { [] }
+    let show_title = d.flag(o, "show_title") ?? true
+    let subtitle: Vec<Inline> = []
+    if o.get("subtitle") is .Some(v) {
+        let rule = TextRule { noun: "subtitle", example: o.example("subtitle").to_owned(), empty: "Leave out \"subtitle\", or write its text." }
+        subtitle = read_inline(mut d, v, rule)
+        if !show_title { d.mistake(v, .BadValue, "A subtitle stands under the title, but \"show_title\" is false.", "Leave out \"show_title\", or move the text of the subtitle to a paragraph block at the start of \"content\".") }
+    }
+    let language = read_language(mut d, o)
+    let theme = pick(mut d, o, "theme", [("clean", Theme.Clean), ("classic", Theme.Classic)]) ?? .Clean
+    let accent = read_accent(mut d, o)
+    let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
+    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title) } else { [] }
+    if d.count() > 0 { return .None }
+    let .Span(name) = title[0]
+    .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, content })
+}
