@@ -32,7 +32,7 @@ test "a blank package holds exactly the parts, types and relationships of a new 
         "rId1 $REL/styles word/styles.xml", "rId2 $REL/settings word/settings.xml", "rId3 $REL/fontTable word/fontTable.xml",
     ]
     let report = check("blank.docx", data)
-    std.r#test.assert_eq_str("report", report.text(), "blank.docx: no problems. Checked: opens, leftovers.\n")
+    std.r#test.assert_eq_str("report", report.text(), "not checked: leftovers: $REST\nblank.docx: no problems. Checked: opens, leftovers.\n")
     assert report.exit == 0
 }
 
