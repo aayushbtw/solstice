@@ -1,0 +1,14 @@
+namespace solstice
+
+test "a check that did not run never reports a clean file" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["check", "report.docx"]) == 2
+    }
+}
+
+test "bad arguments exit 2" {
+    provide { std.sys.Stdio.Capture } {
+        assert run([]) == 2
+        assert run(["report.docx"]) == 2
+    }
+}

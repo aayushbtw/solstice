@@ -1,0 +1,6 @@
+Package {
+    name: "solstice"
+    version: "0.0.0"
+    entry: "solstice.main"
+    toolchain: "0.0.26"
+}
