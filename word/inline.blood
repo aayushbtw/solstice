@@ -43,7 +43,8 @@ pub struct TextRule {
     pub after: Vec<Rank> = []
 }
 
-/// A heading written at `signs` that stands at `level`.@derive(Copy)
+/// A heading written at `signs` that stands at `level`.
+@derive(Copy)
 pub struct Rank { pub signs: u64 = 0, pub level: u64 = 0, pub may_hide_heading: bool = false }
 
 priv fn heading_rule() -> TextRule {
@@ -140,12 +141,15 @@ priv fn last_rank(ranks: Vec<Rank>) -> Rank { if ranks.is_empty() { Rank {} } el
 
 /// The level that a heading written at `signs` gets under `ranks`. Headings written at one depth beside each other stay beside each other.
 priv fn ranked(signs: u64, mut ranks: Vec<Rank>) -> u64 {
-    let last = last_rank(ranks)
-    while last_rank(ranks).signs >= signs { ranks.truncate(ranks.len() - 1) }
+    let near = last_rank(ranks)
+    while last_rank(ranks).signs >= signs {
+        near = last_rank(ranks)
+        ranks.truncate(ranks.len() - 1)
+    }
     let above = last_rank(ranks)
     let level = above.level + 1
-    // A heading that was missed may be the parent of this one, so keep the distance to the last one.
-    if above.may_hide_heading && signs > above.signs + 1 { level = std.num.max(level, signs - std.num.min(signs, last.signs - last.level)) }
+    // A heading that was missed may be the parent of this one, so keep the distance to the closest one that was read.
+    if above.may_hide_heading && signs > above.signs + 1 { level = std.num.max(level, signs - std.num.min(signs, near.signs - near.level)) }
     level = std.num.min(4, level)
     ranks.push(Rank { signs, level })
     level
@@ -239,8 +243,9 @@ priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
     let first = char_at(text, from)
     let is_sentence_end = is_one_of(first, ",;.:)!?") && std.text.is_whitespace(char_at(text, from + 1))
     let is_quote_end = is_one_of(first, "\"'") && (std.text.is_whitespace(char_at(text, from + 1)) || is_one_of(char_at(text, from + 1), ",;:)]}|") || char_at(text, from + 1) == '.' && std.text.is_whitespace(char_at(text, from + 2)))
-    if !is_free(char_before(text, open)) && (is_one_of(first, ",;:)]}>|") || is_quote_end) { return false }
-    !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(char_before(text, open)) || std.text.is_alphabetic(first) && first >= 0xe00)
+    let before = char_before(text, open)
+    if before == '/' && is_one_of(first, ",;:.)]}>|”’") || is_quote_end && !is_free(before) { return false }
+    !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(before) || std.text.is_alphabetic(first) && first >= 0xe00)
 }
 
 priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
@@ -251,7 +256,7 @@ priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
     let is_glob = words.starts_with("/") && (words.ends_with("/") || next == '/')
     let last = char_before(text, at)
     // The stars of `g(**kwargs)` or "**/*.js" open, so they cannot close.
-    if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next)) && !has_quote_pairs(words, last) { return false }
+    if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next) || next == '.' && is_spaced(char_at(text, after + 1))) && !has_quote_pairs(words, last) { return false }
     is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free(char_before(text, open)) && std.text.is_alphabetic(next))
 }
 
@@ -626,22 +631,19 @@ priv fn Span.styled(s: Span, name: str) -> Option<Span> {
 
 priv struct Words { at: solstice.Value, name: str, text: str }
 
-priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words>, text: Option<solstice.Value>, is_split: bool }
+priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words>, text: Option<solstice.Value>, places: u64 }
 
-priv fn only_place(text: str, words: str, whole: bool) -> Option<u64> {
-    if words.len() > 4 * MAX_FIXED { return .None }
-    let place: Option<u64> = .None
+priv fn places(text: str, words: str, whole_word: bool) -> Vec<u64> {
+    let all: Vec<u64> = []
+    if words.len() > MAX_FIXED_PART && text.len() > 4 * MAX_FIXED { return all }
     let from: u64 = 0
     while (try text.find_from(words, from)).ok() is .Some(at) {
         let end = at + words.len()
-        let is_inside = whole && (is_spaced(char_before(text, at)) && is_spaced(char_at(text, at)) || is_spaced(char_before(text, end)) && is_spaced(char_at(text, end)))
-        if !is_inside {
-            if place is .Some(_) { return .None }
-            place = .Some(at)
-        }
-        from = at + text.decode_char(at).len
+        let is_inside = whole_word && (is_spaced(char_before(text, at)) && is_spaced(char_at(text, at)) || is_spaced(char_before(text, end)) && is_spaced(char_at(text, end)))
+        if !is_inside { all.push(at) }
+        from = if is_inside { at + text.decode_char(at).len } else { end }
     }
-    place
+    all
 }
 
 priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Misplaced> {
@@ -678,8 +680,9 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
     let styles = [p.clone() for p in parts if p.name != "text"]
     if styles.is_empty() || text is .None && !wrong.is_empty() || is_repeated && (text is .Some(_) || styles.len() > 1) { return .None }
     let chunks: Vec<Chunk> = []
-    let place: Option<u64> = if text is .Some(i) && styles.len() == 1 { only_place(parts[i].text, styles[0].text, !is_script(styles[0].name)) } else { .None }
-    if text is .Some(i) && place is .Some(from) {
+    let found: Vec<u64> = if text is .Some(i) && styles.len() == 1 { places(parts[i].text, styles[0].text, !is_script(styles[0].name)) } else { [] }
+    if text is .Some(i) && found.len() == 1 {
+        let from = found[0]
         let whole = parts[i].text.clone()
         let to = from + styles[0].text.len()
         for piece in [(whole[..from].clone(), flags.clone()), (whole[from..to].clone(), flags.styled(styles[0].name)?), (whole[to..].clone(), flags.clone())] {
@@ -691,7 +694,7 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
             chunks.push(Chunk { at: part.at, span: Span { text: part.text.clone(), ..span }, plain: false })
         }
     }
-    .Some(Misplaced { chunks, styles, wrong, text: text.map({ move i => parts[i].at }), is_split: place is .Some(_) })
+    .Some(Misplaced { chunks, styles, wrong, text: text.map({ move i => parts[i].at }), places: found.len() })
 }
 
 priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misplaced, rule: TextRule, hints: [solstice.Hint]) {
@@ -701,7 +704,7 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
         for hint in hints { if hint.name == name { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hint.fix) } }
     }
     for style in m.wrong { d.true_at(style.at, style.name) }
-    let shown: Option<str> = if d.count() == count && passes(m.chunks, rule, Line { blank: false, start: false }, false) { fitting(items_json(m.chunks), MAX_FIXED) } else { .None }
+    let shown: Option<str> = if d.count() == count && m.places < 2 && passes(m.chunks, rule, Line { blank: false, start: false }, false) { fitting(items_json(m.chunks), MAX_FIXED) } else { .None }
     let names = std.text.join([d.subject(style.at) for style in m.styles], " and ")
     let .Some(text) = m.text else {
         let is_one = m.styles.len() == 1
@@ -719,7 +722,7 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
             {
                 let words = solstice.quoted(style.text)
                 let side = if style.at.index < text.index { "before" } else { "after" }
-                let steps = if m.is_split { ", split its text around $words, and write that part as a span of its own" } else { " and put $words in a span of its own right $side it" }
+                let steps = if m.places > 0 { ", split its text around ${if m.places == 1 { words.clone() } else { "each $words that you mean" }}, and write that part as a span of its own" } else { " and put $words in a span of its own right $side it" }
                 "If $words is text to print, take ${d.subject(style.at)} out of this span$steps, with \"${style.name}\": true. If not, write \"${style.name}\": true."
             } for style in m.styles
         ], " ")

@@ -177,6 +177,8 @@ bad_value content[2].level "level" must be a whole number in plain digits, not 2
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": "4", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead. Also take 2 off the level of content[2]."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"missing_field content[1] This paragraph needs the field "text". | Add "text": "The north wall is dry." with your own value.
 heading_order content[2].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break".
+heading_order content[2].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
     ], BEFORE, "]}")?
 }
 
@@ -281,6 +283,11 @@ test "headings keep their order next to misread levels and blocks that cannot be
             let is_right = kept.len() == old.len() && kept.all({ n => n <= 4 })
             for i in 1..old.len() {
                 is_right = is_right && if old[i] > old[i - 1] { kept[i] > kept[i - 1] } else if old[i] == old[i - 1] { kept[i] == kept[i - 1] } else { kept[i] <= kept[i - 1] }
+            }
+            for i in 0..old.len() {
+                let next = i + 1
+                while next < old.len() && old[next] > old[i] { next += 1 }
+                is_right = is_right && (next == old.len() || old[next] != old[i] || kept[next] == kept[i])
             }
             if !levels.contains(0) {
                 is_right = is_right && followed(new)? == new
