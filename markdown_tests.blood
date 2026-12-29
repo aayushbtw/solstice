@@ -178,19 +178,107 @@ test "a slide prints as in the design" {
 
 test "only text that would be a mark gets a backslash" {
     for (text, want) in [
-        ("<!-- p9 -->", "\\<!-- p9 -->"), ("a<br>b", "a\\<br>b"), ("<BR/>", "\\<BR/>"), ("<br />", "\\<br />"), ("<br\tx>", "\\<br\tx>"), ("<br", "\\<br"), ("`a`", "\\`a\\`"), ("a [^1]", "a \\[^1]"), ("[a](b)", "\\[a](b)"),
-        ("[a [b] c](d)", "\\[a [b] c](d)"), ("[a [b](c)", "\\[a \\[b](c)"), ("![a](b)", "!\\[a](b)"), ("�", "\\�"), ("a\nb\r\nc\rd", "a<br>b<br>c<br>d"),
+        ("<!-- p9 -->", "\\<!-- p9 -->"), ("a<br>b", "a\\<br>b"), ("<BR/>", "\\<BR/>"), ("<br />", "\\<br />"), ("<br\tx>", "\\<br\tx>"), ("<br", "\\<br"), ("`a`", "\\`a\\`"), ("a [^1]", "a \\[^1]"), ("[a](b)", "[a\\](b)"), ("a](b)", "a\\](b)"),
+        ("[a [b] c](d)", "[a [b] c\\](d)"), ("[a [b](c)", "[a [b\\](c)"), ("![a](b)", "![a\\](b)"), ("[a](b)]: c", "\\[a\\](b)]: c"), ("�", "\\�"), ("a\nb\r\nc\rd", "a<br>b<br>c<br>d"),
         ("C:\\Users", "C:\\Users"), ("\\", "\\"), ("\\(", "\\\\("), ("\\\\", "\\\\\\"), ("\\�", "\\\\\\�"), ("\\\n", "\\\\<br>"), ("\\<!--", "\\\\\\<!--"), ("\\1.", "\\1."),
-        ("# a", "\\# a"), ("###### a", "\\###### a"), ("####### a", "####### a"), ("#", "\\#"), ("#\ta", "\\#\ta"), ("  - a", "  \\- a"), ("\t* a", "\t\\* a"), ("+ a", "\\+ a"), ("-", "\\-"), ("1. a", "1\\. a"), ("123456789) a", "123456789\\) a"),
+        ("# a", "\\# a"), ("###### a", "\\###### a"), ("####### a", "####### a"), ("#", "\\#"), ("#\ta", "\\#\ta"), ("  - a", "  \\- a"), ("\t* a", "\\\t* a"), ("+ a", "\\+ a"), ("-", "\\-"), ("1. a", "1\\. a"), ("123456789) a", "123456789\\) a"),
         ("1234567890. a", "1234567890. a"), ("1.", "1\\."), ("> a", "\\> a"), (">a", "\\>a"), ("| a |", "\\| a |"), ("~~~", "\\~~~"), ("[a]: b", "\\[a]: b"), ("a [b]: c", "a [b]: c"), ("[a] b", "[a] b"),
-        ("#1 priority", "#1 priority"), ("-5", "-5"), ("a [b] c", "a [b] c"), ("2 > 1", "2 > 1"), ("a | b", "a | b"), ("*bold*", "*bold*"), ("a # b - c 1. d", "a # b - c 1. d"), ("1.5", "1.5"), ("-\na", "-<br>a"), ("<bread>", "<bread>"),
-        ("a <b> &amp; _c_ ~~d~~", "a <b> &amp; _c_ ~~d~~"), (" a ", " a "), ("a\n# b", "a<br># b"), ("[b]\n(c)", "[b]<br>(c)"),
+        ("#1 priority", "#1 priority"), ("-5", "-5"), ("a [b] c", "a [b] c"), ("2 > 1", "2 > 1"), ("a | b", "a | b"), ("*bold*", "*bold*"), ("a # b - c 1. d", "a # b - c 1. d"), ("1.5", "1.5"), ("-\na", "-<br>a"), ("<bread>", "\\<bread>"),
+        ("a <b> &amp; _c_ ~~d~~", "a \\<b> \\&amp; _c_ ~~d~~"), (" a ", " a "), ("a\n# b", "a<br># b"), ("[b]\n(c)", "[b]<br>(c)"),
     ] {
         check_line(line_with([.Text(text.clone())]), "$want <!-- p1 -->")
     }
     for (text, want) in [("# a", "# # a <!-- p1 -->"), ("1. a", "# 1. a <!-- p1 -->"), ("<!--", "# \\<!-- <!-- p1 -->")] { check_line(line_of(Paragraph { kind: .Heading(1), ..words(text) }), want) }
     for (text, want) in [("- a", "- \\- a <!-- p1 -->"), ("", "- <!-- p1 -->")] { check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), want) }
     check_line(markdown_of([alone(Block { body: .Note { mark: Mark { is_endnote: true, number: 2 }, paragraph: words("# a") } })]), "[^e2]: \\# a\n")
+}
+
+test "HTML of the file does not work as HTML" {
+    for (text, want) in [
+        ("<div hidden>", "\\<div hidden>"), ("<div", "\\<div"), ("</script>", "\\</script>"), ("<?x", "\\<?x"), ("<![CDATA[", "\\<![CDATA["), ("<https://example.com>", "\\<https://example.com>"), ("a<b", "a\\<b"), ("\\<b>", "\\\\\\<b>"),
+        ("&lt;!-- p9 --&gt;", "\\&lt;!-- p9 --\\&gt;"), ("&#60;", "\\&#60;"), ("&#x3C;", "\\&#x3C;"), ("1 < 2 <3 <", "1 < 2 <3 <"), ("R&D; a & b;", "R\\&D; a & b;"), ("&;&#;&a", "&;&#;&a"),
+    ] {
+        check_line(line_with([.Text(text.clone())]), "$want <!-- p1 -->")
+    }
+    check_line(line_with([.Text("<"), field_of("IF", [.Text("div")])]), "\\<div <!-- p1, field IF \"div\" -->")
+    check_line(cell_of([paragraph_at("p1", "<i>&lt;")]), "| \\<i>\\&lt; |")
+    check_line(sheet_cell(a_text("<i>")), "\\<i>")
+    check_line(line_with([.Picture { alt: "<i>", part: "i.png" }]), "![\\<i>](i.png) <!-- p1 -->")
+}
+
+test "blanks at the start of a paragraph do not make it code" {
+    for (text, want) in [
+        ("\ta", "\\\ta"), (" \ta", "\\ \ta"), ("    a", "\\    a"), ("   a", "   a"), ("\t", "\\\t"), ("   ", "\\   "), ("  ", "  "), ("\\\ta", "\\\\\ta"), ("\\    a", "\\\\    a"), ("\\ a", "\\ a"), ("a\tb", "a\tb"), ("    # a", "\\    # a"),
+    ] {
+        check_line(line_with([.Text(text.clone())]), "$want <!-- p1 -->")
+    }
+    check_line(line_of(Paragraph { kind: .ListItem(1), ..words("\t\ta") }), "- \\\t\ta <!-- p1 -->")
+    check_line(line_of(Paragraph { kind: .Heading(1), ..words("\ta") }), "# \ta <!-- p1 -->")
+    check_line(cell_of([paragraph_at("p1", "\ta")]), "| \ta |")
+}
+
+test "a backslash of the file does not read as a code" {
+    for (text, want) in [("\\x1b", "\\\\x1b"), ("\\x7f\\x9f", "\\\\x7f\\\\x9f"), ("\\u2028", "\\\\u2028"), ("\\x41 \\x1 \\x1B \\u20", "\\x41 \\x1 \\x1B \\u20")] { check_line(line_with([.Text(text.clone())]), "$want <!-- p1 -->") }
+}
+
+test "text of the file cannot leave its quotes" {
+    for (text, want) in [("x\", hidden \"y", "x\\\", hidden \\\"y"), ("a\\", "a\\\\"), ("a\\\"", "a\\\\\\\""), ("a\\b", "a\\b"), ("\"", "\\\"")] {
+        check_line(line_of(Paragraph { looks: [NamedLook { kind: .Struck, text: text.clone() }] }), "<!-- p1, struck through \"$want\" -->")
+        check_line(line_of(Paragraph { looks: [NamedLook { kind: .Raised, text: text.clone(), with: text.clone() }] }), "<!-- p1, raised \"$want\" after \"$want\" -->")
+        check_line(line_of(Paragraph { label: text.clone() }), "<!-- p1, label \"$want\" -->")
+        check_line(line_with([field_of("IF", [.Link { to: "b", inside: [.Text(text.clone())] }])]).split("field")[1].clone(), " IF \"$want\" -->")
+        for (body, line) in [
+            (Body.Comment { about: text.clone(), text: "b" }, "comment, on \"$want\": b"), (.Change { kind: .Deletion, text: text.clone(), before: text.clone() }, "change: deleted \"$want\" before \"$want\""),
+            (.Slide { number: 1, section: text.clone() }, "slide1, section \"$want\""), (.Chart { title: text.clone(), part: "", columns: 0 }, "chart, \"$want\""),
+        ] {
+            check_line(markdown_of([alone(Block { body: body.clone() })]), "<!-- $line -->\n")
+        }
+    }
+    check_line(cell_of([block_at("p1", .Paragraph(Paragraph { looks: [NamedLook { kind: .Struck, text: "a\"|\\" }] }))]), "| <!-- struck through \"a\\\"\\|\\\\\" --> |")
+}
+
+test "a name that reads as more than a name gets quotes" {
+    for (name, want) in [
+        ("Ana, resolved", "\"Ana, resolved\""), ("Ana: Yes", "\"Ana: Yes\""), ("Ana:\nYes", "\"Ana: Yes\""), ("Ana:", "\"Ana:\""), ("Ana:\u{A0}Yes", "\"Ana:\u{A0}Yes\""), ("Ana; b", "Ana; b"), ("\"Ana\"", "\"\\\"Ana\\\"\""), ("Ana Lee", "Ana Lee"), ("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"),
+    ] {
+        for (body, line) in [
+            (Body.Comment { author: name.clone(), text: "a", replies: [Reply { author: name.clone(), text: "b" }] }, "comment by $want: a -->\n<!-- reply by $want: b"),
+            (.Change { kind: .Insertion, author: name.clone() }, "change by $want: inserted"), (.Diagram { part: name.clone() }, "diagram, from $want"),
+        ] {
+            check_line(markdown_of([alone(Block { body: body.clone() })]), "<!-- $line -->\n")
+        }
+        check_line(ReadReport { file: name.clone(), extent: "p1", not_checked: [Unread { part: name.clone(), element: name.clone(), reason: "R" }] }.markdown(), "<!-- solstice read $want: p1 -->\n<!-- not checked: $want: $want: R -->\n")
+    }
+    check_line(line_with([field_of("HYPERLINK \"x\"", [])]), "<!-- p1, field \"HYPERLINK \\\"x\\\"\" -->")
+    check_line(line_with([.Symbol { font: "A, hidden", code: "F0FC" }]), "� <!-- p1, symbol \"A, hidden F0FC\" -->")
+    for (value, want) in [("=IF(A1,\"x\",\"y\")", "=IF(A1,\"x\",\"y\")"), ("0.00;-0.00", "0.00;-0.00"), ("=\"a; B5 =1\"", "\"=\\\"a; B5 =1\\\"\""), ("0;\n", "\"0; \""), ("=1;\u{A0}B7 =2", "\"=1;\u{A0}B7 =2\""), (";;;", "\";;;\""), ("\"a\"", "\"\\\"a\\\"\"")] {
+        check_line(markdown_of([alone(Block { body: .List { kind: .Formulas, on: sure_place("Costs"), items: [ListItem { range: "B4", value: value.clone() }, ListItem { range: "B5" }] } })]), "<!-- formulas: B4 $want; B5 -->\n")
+    }
+}
+
+test "a date cannot say more than a date" {
+    for (date, want) in [("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"), ("resolved", "\"resolved\""), ("2026, resolved", "\"2026, resolved\"")] {
+        check_line(markdown_of([alone(Block { body: .Comment { author: "Ana", date: date.clone(), text: "a" } })]), "<!-- comment by Ana, $want: a -->\n")
+    }
+}
+
+test "a list item gets no box to tick" {
+    for (text, want) in [("[x] a", "\\[x] a"), ("[X]\ta", "\\[X]\ta"), (" [ ] a", " \\[ ] a"), ("[x]", "\\[x]"), ("[\t] a", "\\[\t] a"), ("[\u{2003} ] a", "\\[\u{2003} ] a"), ("[]", "[]"), ("[xx] a", "[xx] a"), ("[ ", "[ "), ("[x]a", "[x]a"), ("a [x] b", "a [x] b")] {
+        check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
+    }
+    check_line(line_with([.Text("[ ] Yes")]), "[ ] Yes <!-- p1 -->")
+}
+
+test "no link forms across two paragraphs" {
+    check_line(markdown_of([alone(paragraph_at("p1", "See [the form")), alone(paragraph_at("p2", "here](x)"))]), "See [the form <!-- p1 -->\nhere\\](x) <!-- p2 -->\n")
+    check_line(markdown_of([alone(paragraph_at("p1", "[foo")), alone(paragraph_at("p2", "bar]:")), alone(paragraph_at("p3", "a [b]: c"))]), "[foo <!-- p1 -->\nbar\\]: <!-- p2 -->\na [b]: c <!-- p3 -->\n")
+}
+
+test "text does not draw a rule" {
+    for (text, want) in [("---", "\\---"), (" ***", " \\***"), ("_ _\t_", "\\_ _\t_"), ("--", "\\--"), ("**", "**"), ("-*-", "-*-"), ("--- a", "--- a")] {
+        check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
+        check_line(markdown_of([alone(Block { body: .Paragraph(Paragraph { kind: .ListItem(1), ..words(text) }) })]), "- $want\n")
+    }
 }
 
 test "a mark can start in one text and end in the next" {
@@ -201,13 +289,13 @@ test "a mark can start in one text and end in the next" {
     check_line(line_with([.Text("1"), .Text("."), .Text(" a")]), "1\\. a <!-- p1 -->")
     check_line(line_with([.Text("a!"), link.clone()]), "a\\![a](b) <!-- p1 -->")
     check_line(line_with([.Text("a\\"), link.clone()]), "a\\\\[a](b) <!-- p1 -->")
-    check_line(line_with([.Text("[see "), link.clone(), .Text(" now](c)")]), "\\[see [a](b) now](c) <!-- p1 -->")
+    check_line(line_with([.Text("[see "), link.clone(), .Text(" now](c)")]), "[see [a](b) now\\](c) <!-- p1 -->")
     check_line(line_with([.Text("-"), link.clone()]), "-[a](b) <!-- p1 -->")
     check_line(line_with([note.clone(), .Text(": a")]), "[^1]\\: a <!-- p1 -->")
     check_line(line_with([.Text(" "), note.clone(), .Text(": a")]), " [^1]\\: a <!-- p1 -->")
     check_line(line_with([.Text("a"), note.clone(), .Text(": b!"), note]), "a[^1]: b![^1] <!-- p1 -->")
     check_line(line_with([.Link { to: "b", inside: [.Text("[x] \\"), .Text("^`")] }]), "[\\[x\\] \\\\^\\`](b) <!-- p1 -->")
-    check_line(line_with([.Text("<br"), .Link { to: "b", inside: [.Text("<br")] }]), "<br[<br](b) <!-- p1 -->")
+    check_line(line_with([.Text("<br"), .Link { to: "b", inside: [.Text("<br")] }]), "\\<br[\\<br](b) <!-- p1 -->")
     check_line(line_with([.Link { to: "b", inside: [.Text("^1")] }]), "[\\^1](b) <!-- p1 -->")
     check_line(line_with([.Picture { alt: "a]\nb", part: "word/media/image1.png" }]), "![a\\]<br>b](word/media/image1.png) <!-- p1 -->")
 }
@@ -241,7 +329,7 @@ test "the comment of a paragraph names what the text does not show" {
 test "a cell keeps its paragraphs, tables and remarks on one line" {
     check_line(cell_of([paragraph_at("p1", "# a | b"), paragraph_at("p2", "- c"), paragraph_at("p3", "")]), "| # a \\| b<br>- c<br> |")
     check_line(cell_of([paragraph_at("p1", "a\\"), paragraph_at("p2", "b\\")]), "| a\\\\<br>b\\ |")
-    check_line(cell_of([paragraph_at("p1", "["), paragraph_at("p2", "](a)")]), "| \\[<br>](a) |")
+    check_line(cell_of([paragraph_at("p1", "["), paragraph_at("p2", "](a)")]), "| [<br>\\](a) |")
     check_line(cell_of([paragraph_at("p1", "\\|")]), "| \\\\\\| |")
     check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .Heading(2), looks: [NamedLook { kind: .Struck, text: "a|\\|" }], ..words("a") })), paragraph_at("p2", "b")]), "| a <!-- heading 2, struck through \"a\\|\\\\\\|\" --><br>b |")
     check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .ListItem(1), label: "1.", ..words("a") }))]), "| a <!-- label \"1.\" --> |")
@@ -348,12 +436,12 @@ test "the first lines hold no terminal codes" {
 
 test "no control character of the file reaches the terminal" {
     for (text, want) in [
-        ("a\u{1B}[31mb", "a\\x1b[31mb"), ("\u{0}\u{7}\u{1F}\u{7F}\u{80}\u{9F}", "\\x00\\x07\\x1f\\x7f\\x80\\x9f"), ("\\\u{1B}", "\\\\\\x1b"), ("\\\u{9B}", "\\\\\\x9b"), ("<br\u{C}>", "<br\\x0c>"),
+        ("a\u{1B}[31mb", "a\\x1b[31mb"), ("\u{0}\u{7}\u{1F}\u{7F}\u{80}\u{9F}", "\\x00\\x07\\x1f\\x7f\\x80\\x9f"), ("\\\u{1B}", "\\\\\\x1b"), ("\\\u{9B}", "\\\\\\x9b"), ("<br\u{C}>", "\\<br\\x0c>"), ("a\u{2028}# b\u{2029}", "a\\u2028# b\\u2029"),
     ] {
         check_line(line_with([.Text(text.clone())]), "$want <!-- p1, control characters -->")
     }
     check_line(sheet_cell(a_text("a\u{1B}[31mb")), "'a\\x1b[31mb <!-- control characters -->")
-    for text in ["a\tb", "é\u{200F}\u{202B}ש\u{2028}"] { check_line(line_with([.Text(text.clone())]), "$text <!-- p1 -->") }
+    for text in ["a\tb", "é\u{200F}\u{202B}ש"] { check_line(line_with([.Text(text.clone())]), "$text <!-- p1 -->") }
     check_line(line_with([.Link { to: "a\u{1B}\\b", inside: [.Text("x")] }]), "[x](<a\\x1b\\\\b>) <!-- p1, control characters -->")
     check_line(line_with([.Picture { alt: "\u{A0}\u{9B}", part: "i.png" }]), "![\u{A0}\\x9b](i.png) <!-- p1, no-break spaces, control characters -->")
     check_line(cell_of([paragraph_at("p1", "\u{1B}|")]), "| \\x1b\\| <!-- control characters --> |")
@@ -399,7 +487,7 @@ test "text after a table does not become a row" {
 
 test "a very long paragraph of open brackets prints" {
     let brackets = std.text.repeat("[", 1_000_000)
-    assert line_with([.Text(brackets.clone()), .Text("](a)")]).len() == 2_000_004 + " <!-- p1 -->".len()
+    assert line_with([.Text(brackets.clone()), .Text("](a)")]).len() == 1_000_005 + " <!-- p1 -->".len()
     assert line_with([.Text(brackets), .Text("]")]).len() == 1_000_001 + " <!-- p1 -->".len()
     let pieces: Vec<Inline> = [.Text("ab") for _ in 0..200_000]
     assert line_with([.Field { code: "IF", inside: pieces }]).len() == 800_000 + " <!-- p1, field IF \"\" -->".len()
