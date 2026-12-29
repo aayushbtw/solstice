@@ -34,9 +34,11 @@ fn workbook(pages: Vec<Page>, before: str, after: str, more: Vec<(str, str, str)
     out
 }
 
-fn set(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, zip.Error, std.Malformed, std.sys.IoError } {
+fn set(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, zip.Error, std.Malformed, std.sys.IoError } { set_in(solstice.pack(parts)?, edits)? }
+
+fn set_in(file: zip.Archive, edits: Vec<(str, str)>) -> Done fails { solstice.Fault, std.Malformed, std.sys.IoError } {
     provide { std.sys.MemFs } {
-        std.sys.Fs.write("in", solstice.pack(parts)?.to_bytes())?
+        std.sys.Fs.write("in", file.to_bytes())?
         let requests: Vec<solstice.Request> = []
         for (target, value) in edits { requests.push(solstice.Request { verb: .Set, target: target.clone(), value: value.clone() }) }
         let report = solstice.edit_file(solstice.Job { file: "in", out: "out", requests }, 0)
@@ -301,4 +303,99 @@ test "of two parts that differ only in case, the edit goes to the one that the w
     parts.reverse()
     let done = set(parts, [("A1", "5")])?
     assert done.sheets[0].contains("<v>5</v>") && !text_of(done, "worksheets/S0.xml")?.contains("<v>5</v>")
+}
+
+/// What the report doubts about new formulas, each as the check and the cell that it names, or the kinds of the refusals.
+fn doubts(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> str fails { solstice.Fault, zip.Error, std.Malformed, std.sys.IoError } {
+    let report = set(parts, edits)?.report
+    if !report.written { return std.text.join(solstice.kinds(report), " ") }
+    std.text.join(["${n.check} ${n.reason.split(" ")[0]}" for n in report.not_checked if n.check != "recalculation"], ", ")
+}
+
+fn plain_book() -> Vec<solstice.testdata.Part> {
+    let numbers = std.text.join(["<row r=\"$i\"><c r=\"A$i\"><v>$i</v></c><c r=\"B$i\"><v>2</v></c></row>" for i in 1..4], "")
+    workbook([page(rows("$numbers<row r=\"9\"><c r=\"B9\"><v>0</v></c></row>")), Page { name: "Boats", body: rows("<row r=\"1\"><c r=\"A1\"><v>5</v></c></row>") }], "", "", [])
+}
+
+test "an INDEX that could get 0 as its row or column is named in the report" {
+    for (formula, doubt) in [
+        ("=INDEX(A1:B3,B9,1)", true), ("=INDEX(A1:B3,1,B9)", true), ("=INDEX(A1:A3,B9)", true), ("=INDEX(A1:B3,ROW()-5,1)", true), ("=INDEX(A1:B3,MATCH(1,A1:A3,0)-1,1)", true), ("=SUM(INDEX(A1:B3,B9,1)*2)", true), ("=IFERROR(INDEX(A1:B3,B9,1),\"\")", true), ("=LET(x,INDEX(A1:B3,B9,1),x*2)", true), ("=LOOKUP(3,INDEX(A1:B3,B9,1),D1)", true),
+        ("=INDEX(A1:B3,2,1)", false), ("=INDEX(A1:B3,MATCH(2,A1:A3,0),1)", false), ("=SUM(INDEX(A1:B3,B9,1))", false), ("=SUM(A1:INDEX(A1:A3,B9))", false), ("=INDEX(A1:B1,B9,1)", false), ("=A1+SUM(A1:B3)", false),
+    ] {
+        let found = doubts(plain_book(), [("Kites!D5", formula.clone())])?
+        std.r#test.assert_eq(formula, found.contains("index_of_zero D5"), doubt)
+    }
+    let done = set(plain_book(), [("Boats!C2", "=INDEX(Kites!A1:B3,Kites!B9,1)"), ("Boats!C3", "=INDEX(Kites!A1:B3,Kites!B9,1)"), ("Boats!C3", "5")])?
+    let named = [n.clone() for n in done.report.not_checked if n.check == "index_of_zero"]
+    assert named.len() == 1 && named[0].part == "xl/worksheets/s1.xml" && named[0].reason.starts_with("C2 on the sheet \"Boats\" ")
+    std.r#test.assert_eq_str("no longer infinity", doubts(plain_book(), [("Kites!D5", "=LET(inf,0,INDEX(A1:A3,+inf))")])?, "array_formula")
+}
+
+/// A sheet with these cells, each a cell reference and what the cell holds.
+fn cells(name: str, all: Vec<(str, str)>) -> Page {
+    let body = std.text.join(["<row r=\"${i + 1}\"><c r=\"${all[i].0}\">${all[i].1}</c></row>" for i in 0..all.len()], "")
+    Page { name: name.clone(), body: rows(body) }
+}
+
+test "a new formula that reads another formula, or cells that cannot be placed, could be part of a circle" {
+    let table = root("table", "<tableColumns><tableColumn id=\"1\" name=\"Name\"/></tableColumns>").replace("<table ", "<table displayName=\"Oars\" ref=\"A1:A3\" ")
+    let far = Page { extra: solstice.link("t", "table", "../table1.xml"), ..cells("Far", [("A1", "<v>1</v>"), ("A2", "<f>1</f>"), ("F3", "<f t=\"array\" ref=\"F3:G9\">1</f>"), ("K4", "<f t=\"dataTable\" ref=\"K4:K8\" r1=\"A1\"/>")]) }
+    let loose = Page { name: "Loose", body: rows("<row><c><v>1</v></c><c><f>1</f></c></row><row><c/><c/><c><f>1</f></c></row>") }
+    let names = "<definedNames><definedName name=\"one\">Far!$$A$$2</definedName><definedName name=\"two\">Far!$$A$$1</definedName></definedNames>"
+    let parts = workbook([cells("Main", [("A1", "<f>B1+1</f>"), ("B2", "<v>2</v>"), ("C3", "<f>A1</f>")]), far, loose], "", names, [("", "table1.xml", table)])
+    let cases: Vec<(Vec<(str, str)>, str)> = [
+        ([("B1", "=C3")], "B1"), ([("B1", "=B2")], ""), ([("B1", "=SUM(A2:C2,D1:D9)")], ""), ([("B1", "=SUM(C:C)")], "B1"), ([("B1", "=SUM(3:3)")], "B1"), ([("B1", "=SUM(4:9)")], ""), ([("D1", "=E1"), ("E1", "=D1")], "D1 E1"), ([("D1", "=E1"), ("E1", "=B2")], "D1"),
+        ([("D1", "=E1"), ("E1", "=D1"), ("E1", "5")], ""), ([("B1", "=C3"), ("C3", "5")], ""), ([("B1", "=C3"), ("C3", "=B2")], "B1"),
+        ([("B1", "=Far!A2")], "B1"), ([("B1", "=Far!A1+Far!F2+Far!K9")], ""), ([("B1", "=Far!G9")], "B1"), ([("B1", "=SUM(Far!E9:F9)")], "B1"), ([("B1", "=Far!K8")], "B1"), ([("B1", "=one")], "B1"), ([("B1", "=two")], ""), ([("B1", "=SUM(Oars[Name])")], "B1"),
+        ([("B1", "=Loose!B1")], "B1"), ([("B1", "=Loose!A1+Loose!B2")], ""), ([("B1", "=Loose!C2")], "B1"),
+        ([("B1", "=OFFSET(B2,1,1)")], "B1"), ([("B1", "=INDIRECT(\"B2\")")], "B1"), ([("B1", "=SUM(D1:INDEX(D1:D9,2))")], "B1"), ([("B1", "=SUMIF(D1:D3,1,E1)")], "B1"), ([("B1", "=AVERAGEIF(D1:D3,1,E1:E2)")], "B1"), ([("B1", "=SUMIF(D1:D3,1,E1:E3)+SUMIF(D1:D3,1)")], ""),
+        ([("B1", "=ROW(C3)+ROWS(A1:C3)+COLUMN(A1)+COLUMNS(A1:C3)+ROWS(OFFSET(D1,1,1,2,2))")], ""), ([("B1", "=ROWS(C3+1)")], "B1"),
+    ]
+    for (edits, want) in cases {
+        let found = doubts(parts, [("Main!${e.0}", e.1.clone()) for e in edits])?
+        std.r#test.assert_eq_str("${edits[0].1} ${edits.len()}", found, std.text.join(["circular_reference $n" for n in want.split(" ") if n != ""], ", "))
+    }
+    std.r#test.assert_eq_str("own cell", doubts(parts, [("Main!B2", "=ROWS(B2+1)")])?, "circular_reference")
+}
+
+fn wide(text: str) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xFE]
+    for byte in std.bytes.of_str(text) {
+        out.push(byte)
+        out.push(0)
+    }
+    out
+}
+
+test "a calculation chain that UTF-16 parts name is refused when it has to go, and other UTF-16 parts work" {
+    let pages: Vec<Page> = [Page { extra: solstice.link("d", "drawing", "../drawing.xml"), ..page(formulas(["A1"])) }]
+    let parts = workbook(pages, "", "", [("", "drawing.xml", "<d/>"), ("calcChain", "calcChain.xml", root("calcChain", "<c r=\"A1\" i=\"7\"/>"))])
+    parts[0] = solstice.types(solstice.override_for("xl/calcChain.xml", "spreadsheetml.calcChain"))
+    for (name, value, refused) in [
+        ("[Content_Types].xml", "=C1", true), ("xl/_rels/workbook.xml.rels", "=C1", true), ("[Content_Types].xml", "5", true), ("xl/_rels/workbook.xml.rels", "5", true),
+        ("xl/workbook.xml", "=C1", false), ("xl/worksheets/s0.xml", "=C1", false), ("xl/calcChain.xml", "=C1", false), ("xl/calcChain.xml", "5", false),
+        ("_rels/.rels", "=C1", false), ("xl/worksheets/_rels/s0.xml.rels", "=C1", false), ("xl/worksheets/_rels/s0.xml.rels", "5", false),
+    ] {
+        let file = solstice.pack(parts)?
+        file.put(name, wide([p.text.clone() for p in parts if p.path == name][0]), .Deflated)?
+        let done = set_in(file, [(if value == "5" { "A1" } else { "B1" }, value.clone())])?
+        if refused {
+            if solstice.kinds(done.report) != ["unsupported_part"] || done.report.problems[0].part != name || !done.report.problems[0].message.contains("UTF-16") { std.r#test.fail_msg("$name $value: ${done.report.text()}") }
+        } else { std.r#test.assert_eq_str("$name $value", text_of(done, "calcChain.xml")?, "gone") }
+    }
+    let file = solstice.pack(parts)?
+    file.put("[Content_Types].xml", wide(parts[0].text), .Deflated)?
+    assert set_in(file, [("A1", "=C1")])?.report.written
+    let unnamed = solstice.pack(parts)?
+    unnamed.put("[Content_Types].xml", wide(solstice.types("").text), .Deflated)?
+    std.r#test.assert_eq_str("no Override", text_of(set_in(unnamed, [("B1", "=C1")])?, "calcChain.xml")?, "gone")
+}
+
+test "a range can name its sheet on both sides" {
+    let done = set(plain_book(), [("Kites!D5", "=SUM(Boats!A1:Boats!B2)"), ("Kites!D6", "=SUM(boats!$$A$$1:'Boats'!B2)")])?
+    if !done.report.written { std.r#test.fail_msg(done.report.text()) }
+    assert done.sheets[0].contains("<f>SUM(Boats!A1:Boats!B2)</f>") && done.sheets[0].contains("<f>SUM(boats!$$A$$1:'Boats'!B2)</f>")
+    for (cell, value, want) in [
+        ("Boats!B1", "=SUM(Boats!A1:Boats!B2)", "circular_reference"), ("Boats!C1", "=SUM(Boats!A1:Boats!B2)", ""), ("Kites!D5", "=SUM(Boats!B2:Boats!A1)", ""), ("Kites!D5", "=Boats!A1:Boats!B2", "array_formula"), ("Kites!D5", "=SUM(Boats!A1:Boats!XFE1)", "bad_formula"), ("Kites!D5", "=SUM(Boats!A1:Kites!B2)", "bad_formula"),
+    ] { std.r#test.assert_eq_str(value, doubts(plain_book(), [(cell.clone(), value.clone())])?, want) }
 }

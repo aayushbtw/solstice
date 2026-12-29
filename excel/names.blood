@@ -48,7 +48,7 @@ fn World.meaning(w: World, name: Name) -> (Kind, Option<(u64, Area)>) fails { Re
     let text = name.text.trim().clone()
     if !name.macro {
         let p = Parser { text, sheet: 0, cell: .None }
-        if (try p.definition(w)) is .Ok(kind) && p.at == p.text.len() { return (kind, p.seen) }
+        if (try p.definition(w)) is .Ok(kind) && p.at == p.text.len() { return (kind, p.doubts.reads.get_cloned(0)) }
     }
     fail Refusal { kind: "not_supported", message: "The name ${name.name} is not a cell, a range or a constant, which is not supported yet.", fix: "Write what the name stands for in the formula itself." }
 }
