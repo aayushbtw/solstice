@@ -331,10 +331,11 @@ pub fn Description.mistake(mut d: Description, v: Value, kind: MistakeKind, mess
 /// How many mistakes were reported so far.
 pub fn Description.count(d: Description) -> u64 { d.placed.len() + d.uncounted }
 
-pub fn Description.count_of(d: Description, kind: MistakeKind) -> u64 {
-    let count: u64 = 0
-    for p in d.placed { if p.mistake.kind == kind { count += 1 } }
-    count
+/// The length of all fixes of this kind that were reported so far.
+pub fn Description.fixes_len(d: Description, kind: MistakeKind) -> u64 {
+    let len: u64 = 0
+    for p in d.placed { if p.mistake.kind == kind { len += p.mistake.fix.len() } }
+    len
 }
 
 /// In the order of the file. Holds the first 1,000 that were reported.
