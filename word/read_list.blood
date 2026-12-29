@@ -1,0 +1,171 @@
+namespace solstice.word
+
+const MAX_LIST_LEVELS: u64 = 3
+const MAX_START: u64 = 32_767
+const LIST_ITEMS: str = r#"["Close the gate", "Drain the quay"]"#
+const LIST_BLOCK: str = r#"{"type": "list", "style": "bullet", "items": ["Close the gate", "Drain the quay"]}"#
+const INNER_LIST: str = r#"{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}"#
+const NEST: str = r#"Put the inner list in "items" of the item that it belongs to, such as {"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}."#
+const NESTED_LINES: str = r#"Write the lines with marks as a list block, with the indented ones in "items" of the item above them, such as {"type": "list", "style": "bullet", "items": [{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}, "Drain the quay"]}. Put the other lines in paragraph blocks before and after it."#
+
+const LIST_FIELDS: Vec<str> = ["items", "style", "start", "level", "indent"]
+
+@derive(Copy, Eq)
+pub enum ListStyle { Bullet, Number }
+
+/// `start` is the number of the first item. It stays 1 for bullets.
+@derive(Eq)
+pub struct ListBlock { pub style: ListStyle, pub start: u64 = 1, pub items: Vec<ListItem> }
+
+@derive(Eq)
+pub struct ListItem { pub text: Vec<Inline>, pub inner: Option<ListBlock> = .None }
+
+priv fn item_rule() -> TextRule {
+    TextRule {
+        noun: "list item", example: "\"Close the gate\"", line_breaks: true, line_marks: true, item: true,
+        empty: "Write the words of the item, such as \"Close the gate\". If there is nothing to say, leave out the item, because the theme sets the space between items.",
+    }
+}
+
+priv fn settled(names: Vec<str>, field: str, fix: str) -> Vec<solstice.Hint> { [solstice.Hint { name: name.clone(), settles: field.clone(), fix: fix.clone() } for name in names] }
+
+priv fn list_hints() -> Vec<solstice.Hint> {
+    all_hints([
+        renamed(["children", "elements", "entries", "points", "bullets"], "items"), renamed(["list_style", "list_type", "kind"], "style"), renamed(["start_at", "first"], "start"),
+        settled(["ordered"], "style", "Write \"style\": \"number\" for a list that counts its items, or \"style\": \"bullet\" for one that does not."),
+        advised(["align", "alignment", "color", "font", "size", "font_size"], LOOKS),
+    ])
+}
+
+priv fn list_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "list",
+        fields: [field("type", "\"list\"", true), field("style", "\"bullet\"", true), field("items", LIST_ITEMS, true), field("start", "1", false)],
+        whole: r#"{"type": "list", "style": "number", "start": 1, "items": ["Close the gate", "Drain the quay"]}"#,
+        hints: all_hints([
+            list_hints(), renamed(["content"], "items"), advised(["level", "indent"], NEST),
+            advised(["title", "heading", "text"], "Write it in a heading or paragraph block before the list."),
+        ]),
+    }
+}
+
+priv fn item_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "list item",
+        fields: [field("text", "\"Close the gate\"", true), field("items", r#"["Lock the hatch", "Check the seal"]"#, true), field("style", "\"bullet\"", false), field("start", "1", false)],
+        whole: r#"{"text": "Close the gate", "style": "number", "start": 1, "items": ["Lock the hatch", "Check the seal"]}"#,
+        hints: all_hints([
+            list_hints(), renamed(["content", "title", "label", "name", "value"], "text"), renamed(["list", "sublist", "sub_items", "nested"], "items"),
+            settled(["level", "indent"], "items", "$NEST Write every other item as its text alone."),
+            advised(["type"], "An item has no type. Write only its text, or an object such as $INNER_LIST for an item with an inner list."),
+            advised(["bold", "italic", "strike", "superscript", "subscript", "code"], PUT_ON_SPAN),
+        ]),
+    }
+}
+
+/// `style` is `.None` when it was given wrongly, and then `start` is only checked as a number.
+priv fn read_start(mut d: solstice.Description, o: solstice.Object, style: Option<ListStyle>) -> Option<u64> {
+    let v = o.get("start")?
+    if style is .Some(.Bullet) {
+        d.mistake(v, .BadValue, "A list with bullets does not count its items, so it cannot have ${d.subject(v)}.", "To count the items, write \"style\": \"number\". If the bullets are right, leave out \"start\".")
+        return .None
+    }
+    d.whole(o, "start", 1, MAX_START)
+}
+
+priv fn read_style(mut d: solstice.Description, o: solstice.Object) -> Option<ListStyle> { pick(mut d, o, "style", [("bullet", ListStyle.Bullet), ("number", ListStyle.Number)]) }
+
+/// `style` is the one of this list, and `level` counts from 1.
+priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, level: u64) -> Vec<ListItem> {
+    let such_as = "Write a list of items, such as $LIST_ITEMS."
+    match d.kind(v) {
+        .Array => {
+            let items = d.children(v)
+            if items.is_empty() {
+                let none = if level == 1 { "If there is nothing to list, leave out this block." } else { "If the item has no inner list, write only its text in place of the object." }
+                d.mistake(v, .BadValue, "${d.subject(v)} holds no items.", "Write at least one item, such as $LIST_ITEMS. $none")
+            }
+            let all: Vec<ListItem> = []
+            for item in items { if read_item(mut d, item, style, level) is .Some(it) { all.push(it) } }
+            all
+        },
+        .Object => {
+            let shown = accepted(d.raw(v), style, level)
+            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: [$json]." } else { such_as })
+            []
+        },
+        .Str => {
+            let shown: Option<str> = if item_lines((d.string(v) ?? "").replace("\r\n", "\n")) is .Some(lines) { accepted(std.text.join([std.json.encode(line) for line in lines], ", "), style, level) } else { .None }
+            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Write this in its place: [$json]." } else { such_as })
+            []
+        },
+        _ => {
+            d.wrong_type(v, "a list in [ ]", such_as)
+            []
+        },
+    }
+}
+
+/// `json` as a fix shows it, when it holds items that a list at `level` takes and is not too long.
+priv fn accepted(json: str, style: Option<ListStyle>, level: u64) -> Option<str> {
+    if json.len() > 4 * MAX_FIXED { return .None }
+    let again = (try solstice.Description.parse("[$json]")).ok()?
+    read_items(mut again, again.root(), style, level)
+    if again.count() == 0 { fitting(json, MAX_FIXED) } else { .None }
+}
+
+priv fn is_list_block(d: solstice.Description, v: solstice.Value) -> bool {
+    d.children(v).any({ field => known_name(d, field, []) == "type" && (d.string(field) ?? "").lower().ends_with("list") })
+}
+
+priv fn opens_list(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> bool {
+    for field in d.children(v) {
+        let name = known_name(d, field, hints)
+        if LIST_FIELDS.contains(name) || name != "text" && d.kind(field) is .Array | .Object { return true }
+    }
+    false
+}
+
+priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, level: u64) -> Option<ListItem> {
+    if d.kind(v) is .Object {
+        if is_list_block(d, v) {
+            d.mistake(v, .WrongType, "An item cannot be a list block.", "An inner list belongs in \"items\" of the item above it, such as $INNER_LIST.")
+            return .None
+        }
+        let shape = item_shape()
+        if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level) }
+    }
+    .Some(ListItem { text: read_inline(mut d, v, item_rule()) })
+}
+
+/// An item with an inner list, which has the style of the list around it unless it names one.
+priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, outer: Option<ListStyle>, level: u64) -> Option<ListItem> {
+    let rule = TextRule { empty: "Write the words of the item, such as \"Close the gate\". If it has none, put its inner items in the list around it.", ..item_rule() }
+    let text = if o.get("text") is .Some(at) { read_inline(mut d, at, rule) } else { [] }
+    if level == MAX_LIST_LEVELS && o.get("items") is .Some(items) {
+        let shown: Option<str> = if o.get("text") is .Some(at) && d.kind(items) is .Array && o.get("style") is .None && o.get("start") is .None {
+            let all: Vec<str> = [d.raw(at).to_owned()]
+            for item in d.children(items) { all.push(d.raw(item).to_owned()) }
+            accepted(std.text.join(all, ", "), outer, level)
+        } else { .None }
+        let beside = "Put its inner items beside it, in the list that holds it."
+        d.mistake(v, .BadValue, "This item opens a list at level ${level + 1}, but a list has at most $MAX_LIST_LEVELS levels.", if shown is .Some(json) { "$beside Write this in its place: $json." } else { beside })
+        return .None
+    }
+    let hints = o.shape.hints.clone()
+    let is_styled = d.children(v).any({ field => known_name(d, field, hints) == "style" })
+    let style = if is_styled || o.get("style") is .Some(_) { read_style(mut d, o) } else { outer }
+    let inner = read_block_list(mut d, o, style, level + 1)
+    .Some(ListItem { text, inner: .Some(inner?) })
+}
+
+priv fn read_block_list(mut d: solstice.Description, o: solstice.Object, style: Option<ListStyle>, level: u64) -> Option<ListBlock> {
+    let start = read_start(mut d, o, style)
+    let items = read_items(mut d, o.get("items")?, style, level)
+    .Some(ListBlock { style: style?, start: start ?? 1, items })
+}
+
+priv fn read_list(mut d: solstice.Description, o: solstice.Object) -> Option<Body> {
+    let style = read_style(mut d, o)
+    .Some(.List(read_block_list(mut d, o, style, 1)?))
+}

@@ -6,6 +6,7 @@ namespace solstice
     pub orientation: str
     pub headings: u64 = 0
     pub paragraphs: u64 = 0
+    pub lists: u64 = 0
 }
 
 fn BuildCounts.line(c: BuildCounts) -> str {
@@ -13,6 +14,7 @@ fn BuildCounts.line(c: BuildCounts) -> str {
         "${c.page_size} ${c.orientation}",
         counted(c.headings, "heading", "headings"),
         counted(c.paragraphs, "paragraph", "paragraphs"),
+        counted(c.lists, "list", "lists"),
     ]
     "${std.text.join(parts, ", ")}."
 }
@@ -24,6 +26,7 @@ struct WordWriter {
     counts: BuildCounts
     fonts: Vec<str>
     not_checked: Vec<NotChecked>
+    number_lists: Vec<NumberList> = []
     pending_page_break: bool = false
 }
 
@@ -35,6 +38,7 @@ priv fn write_blocks(mut w: WordWriter, blocks: Vec<solstice.word.Block>) fails 
         match block.body {
             .Heading(b) => write_heading(mut w, b)?,
             .Paragraph(b) => write_paragraph(mut w, b)?,
+            .List(b) => write_list(mut w, b)?,
         }
         if w.pending_page_break { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A block took no notice of the page break before it." } }
     }
@@ -70,7 +74,7 @@ priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refu
     write_blocks(mut w, doc.content)?
     write_section(mut w.x, doc.page)?
     w.not_checked.push(NotChecked { check: "fonts", reason: "The file uses ${std.text.join(w.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." })
-    let WordWriter { x, package, counts, not_checked, .. } = move w
-    apply_changes(mut package, [Change { part: "word/document.xml", data: .Some(finish_xml(move x)) }])?
+    let WordWriter { x, package, counts, not_checked, number_lists, .. } = move w
+    apply_changes(mut package, [Change { part: "word/document.xml", data: .Some(finish_xml(move x)) }, Change { part: "word/numbering.xml", data: .Some(numbering_part(number_lists)?) }])?
     BuiltWord { package, counts, not_checked }
 }
