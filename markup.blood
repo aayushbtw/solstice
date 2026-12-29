@@ -4,12 +4,20 @@ const MAX_DEPTH: u64 = 1_000
 
 /// A namespace that a check looks at. Transitional and Strict files use different addresses for the same one.
 @derive(Copy, Eq)
-pub enum Space { None, Word, Math, Compatibility, ContentTypes, CoreProperties, DublinCore, Relationships, Other }
+pub enum Space {
+    None, Word, Excel, Excel14, PowerPoint, Drawing, Math, Compatibility, ContentTypes, CoreProperties, DublinCore, Relationships
+    DocumentRelationships, Other
+}
 
 fn space_of(uri: str) -> Space {
     match uri {
         "" => .None,
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main" | "http://purl.oclc.org/ooxml/wordprocessingml/main" => .Word,
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main" | "http://purl.oclc.org/ooxml/spreadsheetml/main" => .Excel,
+        "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" => .Excel14,
+        "http://schemas.openxmlformats.org/presentationml/2006/main" | "http://purl.oclc.org/ooxml/presentationml/main" => .PowerPoint,
+        "http://schemas.openxmlformats.org/drawingml/2006/main" | "http://purl.oclc.org/ooxml/drawingml/main" => .Drawing,
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships" | "http://purl.oclc.org/ooxml/officeDocument/relationships" => .DocumentRelationships,
         "http://schemas.openxmlformats.org/officeDocument/2006/math" | "http://purl.oclc.org/ooxml/officeDocument/math" => .Math,
         "http://schemas.openxmlformats.org/package/2006/content-types" => .ContentTypes,
         "http://schemas.openxmlformats.org/markup-compatibility/2006" => .Compatibility,
@@ -20,9 +28,17 @@ fn space_of(uri: str) -> Space {
     }
 }
 
-pub struct Attribute { pub space: Space, pub local: str, pub value: str }
+/// Byte offsets into the text of a part as UTF-8, without its byte order mark.
+@derive(Copy, Eq)
+pub struct Span { pub start: u64, pub end: u64 }
 
-pub struct Tag { pub space: Space, pub local: str, pub attributes: Vec<Attribute> }
+/// `span` starts at the whitespace before the name. `value_span` is what is inside the quotes.
+pub struct Attribute { pub space: Space, pub prefix: str, pub local: str, pub value: str, pub span: Span, pub value_span: Span }
+
+/// Namespace declarations are not in `attributes`.
+pub struct Tag { pub space: Space, pub prefix: str, pub local: str, pub attributes: Vec<Attribute> }
+
+priv fn qualified(prefix: str, local: str) -> str { if prefix == "" { local.clone() } else { "$prefix:$local" } }
 
 pub fn Tag.named(t: Tag, space: Space, local: str) -> bool { t.space == space && t.local == local }
 
@@ -34,8 +50,16 @@ pub fn Tag.attr(t: Tag, space: Space, local: str) -> view str {
     ""
 }
 
+/// `open` and `close` are its tags. An empty tag such as `<a/>` has an empty `close` at `open.end`.
+pub struct Element { pub tag: Tag, pub open: Span, pub close: Span, leaf: bool }
+
+/// Everything between the tags.
+priv fn Element.inner(e: Element) -> Span { Span { start: e.open.end, end: e.close.start } }
+
+priv fn Element.whole(e: Element) -> Span { Span { start: e.open.start, end: e.close.end } }
+
 @derive(Copy)
-struct Frame { bindings: u64, branches: u64 = 0, repeats: bool }
+struct Frame { bindings: u64, branches: u64 = 0, repeats: bool, open: Span, leaf: bool = true }
 
 struct Binding { prefix: str, space: Space }
 
@@ -55,13 +79,16 @@ pub struct Reader {
     bindings: Vec<Binding>
     after: After
     started: bool
+    span: Span
+    marked: bool
+    wide: bool
 }
 
-fn utf8(data: [u8]) -> Option<Vec<u8>> {
-    if data.starts_with(b"\xEF\xBB\xBF") { return .Some(data[3..].to_vec()) }
-    let little = data.starts_with(b"\xFF\xFE")
-    if !little && !data.starts_with(b"\xFE\xFF") { return .Some(data.to_vec()) }
+fn is_utf16(data: [u8]) -> bool { data.starts_with(b"\xFF\xFE") || data.starts_with(b"\xFE\xFF") }
+
+fn from_utf16(data: [u8]) -> Option<str> {
     if data.len() % 2 != 0 { return .None }
+    let little = data[0] == 0xFF
     let units: Vec<u16> = Vec.with_capacity(data.len() / 2)
     for i in 1..data.len() / 2 {
         let a = data[2 * i].to_u16()
@@ -69,22 +96,40 @@ fn utf8(data: [u8]) -> Option<Vec<u8>> {
         units.push(if little { b << 8 | a } else { a << 8 | b })
     }
     let text = std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => return .None }
-    .Some(std.bytes.of_str(text))
+    .Some(text)
 }
 
-pub fn Reader.new(part: str, move data: Vec<u8>) -> Reader fails { Fault } {
+pub fn Reader.new(part: str, move data: Vec<u8>) -> Reader fails { Fault } { read(part, data)? }
+
+fn read(part: str, data: [u8]) -> Reader fails { Fault } {
     let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: 2 * MAX_XML_BYTES, ..xml.Options.standard() })
-    let .Some(bytes) = utf8(data) else {
-        fail Fault { kind: .BadXml, part: part.clone(), why: "The XML starts as UTF-16 but is not valid UTF-16." }
+    let marked = data.starts_with(b"\xEF\xBB\xBF")
+    let wide = is_utf16(data)
+    if wide {
+        let .Some(text) = from_utf16(data) else {
+            fail Fault { kind: .BadXml, part: part.clone(), why: "The XML starts as UTF-16 but is not valid UTF-16." }
+        }
+        scanner.push(text)
+    } else {
+        scanner.push(if marked { data[3..] } else { data })
     }
-    scanner.push(bytes)
     scanner.finish()
-    Reader { part: part.clone(), scanner, tags: [], names: [], frames: [], bindings: [], after: .Read, started: false }
+    Reader { part: part.clone(), scanner, tags: [], names: [], frames: [], bindings: [], after: .Read, started: false, span: Span { start: 0, end: 0 }, marked, wide }
 }
 
 pub fn Reader.depth(r: Reader) -> u64 { r.tags.len() }
 
 pub fn Reader.tag(r: Reader) -> view Tag { r.tags[r.tags.len() - 1] }
+
+/// The start tag, end tag or text behind the last event. It is empty at the `Close` of an empty tag.
+priv fn Reader.span(r: Reader) -> Span { r.span }
+
+/// The element that the last event closed.
+priv fn Reader.element(r: Reader) -> Option<Element> {
+    if !(r.after is .Leave) { return .None }
+    let frame = r.frames[r.frames.len() - 1]
+    .Some(Element { tag: r.tag().to_owned(), open: frame.open, close: r.span, leaf: frame.leaf })
+}
 
 /// The element `up` levels above the current one.
 pub fn Reader.parent(r: Reader, up: u64) -> Option<view Tag> {
@@ -141,6 +186,16 @@ fn Reader.decode(r: Reader, raw: [u8]) -> str fails { Fault } {
     xml.decode(raw)
 }
 
+/// The characters of a text or CDATA token, with line ends as every XML parser must report them.
+fn Reader.text(r: Reader, token: xml.Token) -> str fails { Fault } {
+    let raw = token.content(r.scanner.buffer())
+    if std.bytes.find_byte(raw, 0, raw.len(), '\r') < raw.len() {
+        let text = std.text.from_utf8_lossy(raw).replace("\r\n", "\n").replace("\r", "\n")
+        return if token.kind is .Cdata { text } else { r.decode(text)? }
+    }
+    if token.kind is .Cdata { std.text.from_utf8_lossy(raw) } else { r.decode(raw)? }
+}
+
 fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
     if r.tags.is_empty() && r.started { fail r.bad("there is a second root element") }
     if r.tags.len() == MAX_DEPTH {
@@ -151,15 +206,18 @@ fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
     let bindings = r.bindings.len()
     let attributes: Vec<Attribute> = []
     let raw = token.attrs(r.scanner.buffer())
+    let end = token.name_end
     while raw.next(r.scanner.buffer()) is .Some(a) {
         if a.qualified(r.scanner.buffer()).starts_with(b":") { fail r.bad("a name starts with a colon") }
+        let span = Span { start: end, end: a.value_end + 1 }
+        end = span.end
         let value = r.decode(a.raw_value(r.scanner.buffer()))?
         let local = std.text.from_utf8_lossy(a.local(r.scanner.buffer()))
         let prefix = std.text.from_utf8_lossy(a.prefix(r.scanner.buffer()))
         if prefix == "xmlns" || prefix == "" && local == "xmlns" {
             r.bindings.push(Binding { prefix: if prefix == "" { "" } else { local }, space: space_of(value) })
         } else {
-            attributes.push(Attribute { space: .None, local, value })
+            attributes.push(Attribute { space: .None, prefix, local, value, span, value_span: Span { start: a.value_start, end: a.value_end } })
         }
     }
     let names = token.attrs(r.scanner.buffer())
@@ -176,14 +234,15 @@ fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
     if !r.frames.is_empty() {
         let up = r.frames.len() - 1
         repeats = r.frames[up].repeats
+        r.frames[up].leaf = false
         if space is .Compatibility && (local == "Choice" || local == "Fallback") && r.tag().named(.Compatibility, "AlternateContent") {
             repeats = repeats || r.frames[up].branches > 0
             r.frames[up].branches += 1
         }
     }
     r.names.push(token.qualified(r.scanner.buffer()).to_vec())
-    r.frames.push(Frame { bindings, repeats })
-    r.tags.push(Tag { space, local, attributes })
+    r.frames.push(Frame { bindings, repeats, open: Span { start: token.start, end: token.end } })
+    r.tags.push(Tag { space, prefix: std.text.from_utf8_lossy(token.prefix(r.scanner.buffer())), local, attributes })
 }
 
 fn Reader.leave(mut r: Reader) {
@@ -198,6 +257,7 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
     match r.after {
         .Close => {
             r.after = .Leave
+            r.span.start = r.span.end
             return .Close
         },
         .Leave => {
@@ -217,6 +277,7 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
                 return .End
             },
         }
+        r.span = Span { start: token.start, end: token.end }
         match token.kind {
             .StartTag => {
                 r.enter(token)?
@@ -235,13 +296,13 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
                 return .Close
             },
             .Text => {
-                let text = r.decode(token.content(r.scanner.buffer()))?
+                let text = r.text(token)?
                 if !r.tags.is_empty() { return .Text { text } }
                 if text.trim() != "" { fail r.bad("there is text outside the root element") }
             },
             .Cdata => {
                 if r.tags.is_empty() { fail r.bad("there is text outside the root element") }
-                return .Text { text: std.text.from_utf8_lossy(token.content(r.scanner.buffer())) }
+                return .Text { text: r.text(token)? }
             },
             .Pi => if token.named(r.scanner.buffer(), "xml") && start > 0 { fail r.bad("the XML declaration is not at the start") },
             .Declaration => fail r.bad("office files do not allow a DOCTYPE"),
@@ -249,4 +310,447 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
         }
     }
     .End
+}
+
+pub struct Refused { pub why: str }
+
+priv fn refuse_banned(text: str) fails { Refused } {
+    for c in text.chars() {
+        if c < 0x20 && c != 0x9 && c != 0xA && c != 0xD || c == 0xFFFE || c == 0xFFFF {
+            fail Refused { why: "The new text holds the character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}, which XML does not allow." }
+        }
+    }
+}
+
+/// `text` escaped, for callers that build raw XML.
+priv fn text_xml(text: str) -> str fails { Refused } {
+    refuse_banned(text)?
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    xml.escape_text(mut out, text)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+@derive(Copy, Eq)
+enum Kind { Insert, Replace }
+
+/// `opens` is the name of the empty tag that this edit turns into a start tag and an end tag.
+struct Edit { at: Span, kind: Kind, xml: str, opens: str = "" }
+
+/// At one offset, inserts come before the replacement that starts there.
+priv fn Edit.rank(e: Edit) -> u64 { if e.kind is .Insert && e.opens == "" { 0 } else { 1 } }
+
+priv fn Edit.order(a: Edit, b: Edit) -> Ordering {
+    if a.at.start != b.at.start { return a.at.start.cmp(b.at.start) }
+    if a.rank() != b.rank() { return a.rank().cmp(b.rank()) }
+    a.at.end.cmp(b.at.end)
+}
+
+/// Whether both edits fill the same empty tag.
+priv fn Edit.joins(a: Edit, b: Edit) -> bool { a.opens != "" && b.opens != "" && a.at == b.at }
+
+/// Edits to one part, which leave every byte outside them as it was. Overlapping edits are refused by `apply`.
+pub struct Patch { edits: Vec<Edit> }
+
+priv fn Patch.new() -> Patch { Patch { edits: [] } }
+
+priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, at: Span, move xml: str) {
+    if el.close.start < el.close.end {
+        p.edits.push(Edit { at, kind, xml })
+    } else {
+        p.edits.push(Edit { at: Span { start: el.open.end - 2, end: el.open.end }, kind, xml, opens: qualified(el.tag.prefix, el.tag.local) })
+    }
+}
+
+/// Takes one call per element and no `append` with it. Comments inside the element are dropped.
+priv fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
+    if !el.leaf { fail Refused { why: "<${qualified(el.tag.prefix, el.tag.local)}> holds other elements, so its text cannot be replaced." } }
+    p.fill(el, .Replace, el.inner(), text_xml(text)?)
+}
+
+/// Takes one call per name. `name` is the name as written, such as `xml:space`.
+priv fn Patch.set_attr(mut p: Patch, el: Element, name: str, value: str) fails { Refused } {
+    refuse_banned(value)?
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    xml.escape_attr(mut out, value)
+    let xml = std.bytes.Bytes.into_str_lossy(move out)
+    for a in el.tag.attributes {
+        if qualified(a.prefix, a.local) == name {
+            p.replace(a.value_span, xml)
+            return
+        }
+    }
+    p.insert(el.open.start + 1 + qualified(el.tag.prefix, el.tag.local).len(), " $name=\"$xml\"")
+}
+
+/// Does nothing when the attribute is absent.
+priv fn Patch.remove_attr(mut p: Patch, el: Element, name: str) {
+    for a in el.tag.attributes {
+        if qualified(a.prefix, a.local) == name { p.replace(a.span, "") }
+    }
+}
+
+/// Adds raw XML before the end tag.
+priv fn Patch.append(mut p: Patch, el: Element, xml: str) {
+    p.fill(el, .Insert, Span { start: el.close.start, end: el.close.start }, xml.clone())
+}
+
+priv fn Patch.insert(mut p: Patch, at: u64, xml: str) {
+    p.edits.push(Edit { at: Span { start: at, end: at }, kind: .Insert, xml: xml.clone() })
+}
+
+priv fn Patch.replace(mut p: Patch, span: Span, xml: str) {
+    p.edits.push(Edit { at: span, kind: .Replace, xml: xml.clone() })
+}
+
+priv fn Patch.remove(mut p: Patch, el: Element) { p.replace(el.whole(), "") }
+
+/// Where the value of `encoding` is in the XML declaration.
+priv fn declared_encoding(source: [u8]) -> Option<Span> fails { Refused } {
+    if !source.starts_with(b"<?xml") || source.len() == 5 || !std.text.is_ascii_space(source[5]) { return .None }
+    // Read as a tag, `<x` stands in for `<?xml`, so offsets are 3 lower.
+    let scanner = xml.Scanner.new()
+    scanner.push(b"<x")
+    scanner.push(source[5..std.bytes.find(source, 0, source.len(), b"?>")])
+    scanner.push(b"/>")
+    scanner.finish()
+    let step = scanner.next() catch { _ => fail Refused { why: "The XML declaration is not valid." } }
+    let .Token { token } = step else { return .None }
+    let .Some(a) = token.attr_qualified(scanner.buffer(), "encoding") else { return .None }
+    .Some(Span { start: a.value_start + 3, end: a.value_end + 3 })
+}
+
+/// The new part, or `.None` when there are no edits. A UTF-16 part becomes UTF-8. `r` must be a reader of the part the edits are for.
+priv fn Patch.apply(move p: Patch, r: Reader) -> Option<Vec<u8>> fails { Refused } {
+    if p.edits.is_empty() { return .None }
+    let source = r.scanner.buffer()
+    if declared_encoding(source)? is .Some(at) {
+        if r.wide {
+            p.replace(at, "UTF-8")
+        } else if !std.bytes.eq_ignore_ascii_case(source, at.start, at.end, "utf-8") {
+            fail Refused { why: "The part declares an encoding other than UTF-8 or UTF-16, which Solstice cannot edit." }
+        }
+    }
+    p.edits.sort_by { a, b => a.order(b) }
+    let size = source.len() + 3
+    for e in p.edits { size += e.xml.len() + e.opens.len() + 4 }
+    let out = std.bytes.Bytes.with_capacity(size)
+    if r.marked { out.push_bytes(b"\xEF\xBB\xBF") }
+    let done: u64 = 0
+    let replaced: Option<Span> = .None
+    for i in 0..p.edits.len() {
+        let at = p.edits[i].at
+        let opens = p.edits[i].opens != ""
+        let joins = i > 0 && p.edits[i].joins(p.edits[i - 1])
+        if at.start > at.end || at.end > source.len() { fail Refused { why: "An edit is outside the part." } }
+        let again = p.edits[i].kind is .Replace && replaced == .Some(at)
+        if again || at.start < done && !joins { fail Refused { why: "Two edits change the same place near byte ${at.start}." } }
+        if p.edits[i].kind is .Replace { replaced = .Some(at) }
+        if !joins {
+            out.push_bytes(source[done..at.start])
+            if opens { out.push_str(">") }
+        }
+        out.push_str(p.edits[i].xml)
+        done = at.end
+        if opens && !(i + 1 < p.edits.len() && p.edits[i + 1].joins(p.edits[i])) { out.push_str("</${p.edits[i].opens}>") }
+    }
+    out.push_bytes(source[done..])
+    try {
+        let check = read(r.part, out.view_of())?
+        while !(check.next()? is .End) {}
+    } catch { Fault { why, .. } => fail Refused { why: "The edited part would be broken. $why" } }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+const SHEET: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+priv fn reader(text: str) -> Reader fails { Fault } { Reader.new("part.xml", std.bytes.of_str(text))? }
+
+/// The first element with this local name, once the reader has closed it.
+priv fn closed(mut r: Reader, local: str) -> Element fails { Fault } {
+    while !(r.next()? is .End) {
+        if r.element() is .Some(el) {
+            if el.tag.local == local { return el }
+        }
+    }
+    fail Fault { kind: .MissingPart, why: "no <$local>" }
+}
+
+priv fn edit_bytes(move source: Vec<u8>, local: str, change: (mut Patch, Element) -> () fails E) -> Vec<u8> fails { Fault, Refused, E } {
+    let r = Reader.new("part.xml", move source)?
+    let el = closed(mut r, local)?
+    let p = Patch.new()
+    change(mut p, el)?
+    p.apply(r)? ?? []
+}
+
+priv fn edit(source: str, local: str, change: (mut Patch, Element) -> () fails E) -> str fails { Fault, Refused, E } {
+    std.text.from_utf8_lossy(edit_bytes(std.bytes.of_str(source), local, change)?)
+}
+
+/// Why `apply` refuses the edits, or "" when it does not.
+priv fn refusal(source: str, local: str, change: (mut Patch, Element) -> () fails E) -> str fails { Fault, E } {
+    let r = reader(source)?
+    let el = closed(mut r, local)?
+    let p = Patch.new()
+    change(mut p, el)?
+    try {
+        let _ = p.apply(r)?
+        ""
+    } catch { Refused { why } => why }
+}
+
+priv fn utf16(text: str, little: bool) -> Vec<u8> {
+    let out: Vec<u8> = if little { [0xFF, 0xFE] } else { [0xFE, 0xFF] }
+    for unit in std.utf16.utf8_to_utf16(text) {
+        let low = (unit & 0xFF).to_u8()
+        let high = (unit >> 8).to_u8()
+        out.push(if little { low } else { high })
+        out.push(if little { high } else { low })
+    }
+    out
+}
+
+/// The text of the first element with this local name.
+priv fn text_of(source: str, local: str) -> str fails { Fault } {
+    let r = reader(source)?
+    let text = ""
+    while true {
+        match r.next()? {
+            .Open => text = "",
+            .Text { text: more } => text.push(more),
+            .Close => if r.tag().local == local { return text },
+            .End => break,
+        }
+    }
+    fail Fault { kind: .MissingPart, why: "no <$local>" }
+}
+
+test "spans slice back to the source, also after many tokens" {
+    let one = "<a:p  x='1'\n  a:y = \"&amp;2\" >caf\u{E9} &lt;<!--c--><![CDATA[<z>]]><b/></a:p >"
+    let many = ""
+    for _ in 0..2_000 { many.push(one) }
+    let source = "<?xml version=\"1.0\"?>\r\n<r xmlns:a=\"urn:a\">$many</r>"
+    let r = reader("\u{FEFF}$source")?
+    let seen: Vec<str> = []
+    let count: u64 = 0
+    while true {
+        let event = r.next()?
+        if event is .End { break }
+        if r.depth() == 1 { continue }
+        let kind = match event { .Open => "open", .Close => "close", .Text { .. } => "text", .End => "end" }
+        seen.push("$kind ${source[r.span().start..r.span().end]}")
+        if event is .Close && r.tag().local == "p" {
+            assert std.text.join(seen, "|") == "open <a:p  x='1'\n  a:y = \"&amp;2\" >|text caf\u{E9} &lt;|text <![CDATA[<z>]]>|open <b/>|close |close </a:p >"
+            let .Some(el) = r.element() else { std.r#test.fail_msg("no element at Close"); return }
+            assert source[el.whole().start..el.whole().end] == one
+            assert source[el.inner().start..el.inner().end] == "caf\u{E9} &lt;<!--c--><![CDATA[<z>]]><b/>"
+            let parts = ["${a.prefix}|${source[a.span.start..a.span.end]}|${source[a.value_span.start..a.value_span.end]}" for a in el.tag.attributes]
+            assert parts == ["|  x='1'|1", "a|\n  a:y = \"&amp;2\"|&amp;2"]
+            seen.clear()
+            count += 1
+        }
+    }
+    assert count == 2_000
+}
+
+test "an element is given only at its Close, and an empty tag closes at its own end" {
+    let r = reader("<r><a/>t</r>")?
+    let given: Vec<bool> = [r.element() is .Some(_)]
+    while !(r.next()? is .End) {
+        given.push(r.element() is .Some(_))
+        if r.element() is .Some(el) && el.tag.local == "a" { assert el.close == Span { start: 7, end: 7 } && r.span() == el.close }
+    }
+    given.push(r.element() is .Some(_))
+    assert given == [false, false, false, true, false, true, false]
+}
+
+test "an empty tag opens up under its own name" {
+    for (tag, local, want) in [
+        ("<w:t/>", "t", "<w:t>x</w:t>"), ("<c r=\"D4\" s=\"5\"/>", "c", "<c r=\"D4\" s=\"5\">x</c>"), ("<row />", "row", "<row >x</row>"),
+        ("<sheetData/>", "sheetData", "<sheetData>x</sheetData>"), ("<q:t xmlns:q=\"urn:q\"/>", "t", "<q:t xmlns:q=\"urn:q\">x</q:t>"),
+        ("<t></t>", "t", "<t>x</t>"),
+    ] {
+        let head = "<w:r xmlns:w=\"urn:w\" xmlns=\"$SHEET\"><o xmlns=\"urn:o\">"
+        assert edit("$head$tag</o></w:r>", local) { mut p, el => p.set_text(el, "x")? }? == "$head$want</o></w:r>"
+        assert edit("$head$tag</o></w:r>", local) { mut p, el => p.append(el, "x") }? == "$head$want</o></w:r>"
+    }
+}
+
+test "appends to one element keep their order, whether it was empty or not" {
+    let add = "<c/><d/>"
+    for (source, want) in [("<r><x:row xmlns:x=\"u\"/></r>", "<r><x:row xmlns:x=\"u\"><c/><d/></x:row></r>"), ("<r><row> <b/></row></r>", "<r><row> <b/>$add</row></r>")] {
+        let got = edit(source, "row") { mut p, el =>
+            p.append(el, "<c/>")
+            p.append(el, "<d/>")
+        }?
+        assert got == want
+    }
+}
+
+test "attributes are replaced, added and removed in place" {
+    let source = "<r xmlns:w=\"u\"><w:t a='1'\n\tw:b = \"2\"  c=\"\"/></r>"
+    let got = edit(source, "t") { mut p, el =>
+        p.set_attr(el, "a", "it's \"<&>\"")?
+        p.remove_attr(el, "w:b")
+        p.remove_attr(el, "b")
+        p.set_attr(el, "c", "3")?
+        p.set_attr(el, "d", "4")?
+    }?
+    assert got == "<r xmlns:w=\"u\"><w:t d=\"4\" a='it&apos;s &quot;&lt;&amp;&gt;&quot;'  c=\"3\"/></r>"
+    assert edit("<r><t/></r>", "t") { mut p, el =>
+        p.set_text(el, "x")?
+        p.set_attr(el, "xml:space", "preserve")?
+    }? == "<r><t xml:space=\"preserve\">x</t></r>"
+}
+
+test "text in entities and CDATA reads decoded and is rewritten whole" {
+    let source = "<r><t>A&amp;&#66;<!--n--><![CDATA[<C>]]></t></r>"
+    assert text_of(source, "t")? == "A&B<C>"
+    assert edit(source, "t") { mut p, el => p.set_text(el, "D & E")? }? == "<r><t>D &amp; E</t></r>"
+}
+
+test "any allowed text comes back the same from text and attributes" {
+    for text in ["a]]>b", "&<>\"'", "a\rb\r\nc", "\ttab\n", "", " \u{E9}\u{1F600}\u{FFFD} "] {
+        for source in ["<r><t a=\"\">old</t></r>", "<r><t/></r>"] {
+            let got = edit(source, "t") { mut p, el =>
+                p.set_text(el, text)?
+                p.set_attr(el, "a", text)?
+            }?
+            std.r#test.assert_eq_str("text", text_of(got, "t")?, text)
+            let r = reader(got)?
+            std.r#test.assert_eq_str("attribute", closed(mut r, "t")?.tag.attributes[0].value, text)
+        }
+        std.r#test.assert_eq_str("raw", text_of("<t>${text_xml(text)?}</t>", "t")?, text)
+    }
+}
+
+test "every byte outside the edits stays as it was" {
+    let before = "<?xml version='1.0'  standalone=\"yes\" ?>\r\n<!-- a -->\r\n<r  xmlns:n = 'urn:new' ><n:odd n:q='&#x41;'><![CDATA[ & ]]></n:odd  >\r\n\t"
+    let after = "<?keep me?><u></u ><v />&#13;&gt;</r>\n<!-- z -->\n"
+    let got = edit("$before<s><t>old</t></s><u2/>$after", "s") { mut p, el =>
+        p.insert(el.open.start, "<i/>")
+        p.replace(el.inner(), "<t>new</t>")
+        p.insert(el.close.end, "<j/>")
+    }?
+    assert got == "$before<i/><s><t>new</t></s><j/><u2/>$after"
+    assert edit("$before<s><t>old</t></s>$after", "s") { mut p, el => p.remove(el) }? == "$before$after"
+}
+
+test "edits given in any order land at their own places" {
+    let source = "<r>"
+    let want = "<r>"
+    for i in 0..3_000 {
+        source.push("<t>$i</t><e/>")
+        want.push("<t>n$i</t><e>$i</e>")
+    }
+    source.push("</r>")
+    want.push("</r>")
+    let r = reader(source)?
+    let found: Vec<Element> = []
+    while !(r.next()? is .End) {
+        if r.element() is .Some(el) { found.push(el) }
+    }
+    let p = Patch.new()
+    for back in 1..=3_000 {
+        let i = 3_000 - back
+        p.append(found[2 * i + 1], "$i")
+        p.set_text(found[2 * i], "n$i")?
+    }
+    assert std.text.from_utf8_lossy(p.apply(r)? ?? []) == want
+}
+
+test "a byte order mark stays, and UTF-16 becomes UTF-8 that says so" {
+    assert edit("\u{FEFF}<r><t/></r>", "t") { mut p, el => p.set_text(el, "\u{E9}")? }? == "\u{FEFF}<r><t>\u{E9}</t></r>"
+    for (head, want) in [
+        ("", ""), ("<?xml version=\"1.0\"?>", "<?xml version=\"1.0\"?>"), ("<?xml-model href=\"m\" encoding=\"x\"?>", "<?xml-model href=\"m\" encoding=\"x\"?>"),
+        ("<?xml version=\"1.0\" encoding=\"UTF-16\" standalone=\"yes\"?>", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"),
+        ("<?xml version='1.0'\n encoding = 'utf-16le' ?>", "<?xml version='1.0'\n encoding = 'UTF-8' ?>"),
+    ] {
+        for little in [true, false] {
+            let got = edit_bytes(utf16("$head<r>\u{1F600}<t/></r>", little), "t") { mut p, el => p.set_text(el, "\u{E9}")? }?
+            std.r#test.assert_eq_str(head, std.text.from_utf8_lossy(got), "$want<r>\u{1F600}<t>\u{E9}</t></r>")
+        }
+    }
+}
+
+test "a UTF-8 part may only declare UTF-8" {
+    for (encoding, ok) in [("UTF-8", true), ("utf-8", true), ("windows-1252", false), ("UTF-16", false), ("", false)] {
+        for quote in ["\"", "'"] {
+            let source = "<?xml version=\"1.0\" encoding=$quote$encoding$quote?><t/>"
+            let why = refusal(source, "t") { mut p, el => p.set_text(el, "x")? }?
+            if (why == "") != ok { std.r#test.fail_msg("$source: $why") }
+        }
+    }
+}
+
+test "characters that XML does not allow are refused and named" {
+    for (text, code) in [("a\0", "U+0000"), ("\u{1}", "U+0001"), ("\u{B}", "U+000B"), ("\u{1F}", "U+001F"), ("b\u{FFFE}", "U+FFFE"), ("\u{FFFF}", "U+FFFF")] {
+        let r = reader("<t/>")?
+        let el = closed(mut r, "t")?
+        let p = Patch.new()
+        let in_text = try { p.set_text(el, text)?; "" } catch { Refused { why } => why }
+        let in_attribute = try { p.set_attr(el, "a", text)?; "" } catch { Refused { why } => why }
+        if !in_text.contains(code) || !in_attribute.contains(code) { std.r#test.fail_msg("$code: $in_text $in_attribute") }
+    }
+}
+
+test "edits that clash, miss the part or break the XML are refused" {
+    let twice = "Two edits change the same place"
+    for source in ["<r><t>a</t></r>", "<r><t></t></r>", "<r><t/></r>"] {
+        assert refusal(source, "t") { mut p, el =>
+            p.set_text(el, "x")?
+            p.set_text(el, "y")?
+        }?.contains(twice)
+        assert refusal(source, "t") { mut p, el =>
+            p.append(el, "<c/>")
+            p.remove(el)
+        }?.contains(twice)
+    }
+    for value in ["", "1"] {
+        assert refusal("<t a=\"$value\"/>", "t") { mut p, el =>
+            p.set_attr(el, "a", "2")?
+            p.set_attr(el, "a", "3")?
+        }?.contains(twice)
+    }
+    let r = reader("<r><t><b/></t></r>")?
+    let el = closed(mut r, "t")?
+    let p = Patch.new()
+    let nested = try { p.set_text(el, "x")?; "" } catch { Refused { why } => why }
+    assert nested.contains("<t> holds other elements")
+    for span in [Span { start: 4, end: 5 }, Span { start: 9, end: 9 }, Span { start: 2, end: 1 }, Span { start: std.u64.MAX, end: std.u64.MAX }] {
+        assert refusal("<t/>", "t") { mut p, _ => p.replace(span, "") }? == "An edit is outside the part."
+    }
+    for (raw, why) in [("<c>", "does not close the open element"), ("</t><t>", "second root"), ("a & b", "character reference"), ("<z:c/>", "prefix z"), ("\u{1}", "does not allow"), ("<c a=\"1\" a=\"2\"/>", "attribute")] {
+        let got = refusal("<t/>", "t") { mut p, el => p.append(el, raw) }?
+        if !got.contains(why) { std.r#test.fail_msg("$raw: $got") }
+    }
+    assert refusal("<t>\u{E9}</t>", "t") { mut p, el => p.insert(el.open.end + 1, "x") }?.contains("not valid UTF-8")
+}
+
+test "no edits means no new part" {
+    let r = reader("<?xml version=\"1.0\" encoding=\"windows-1252\"?><t/>")?
+    let el = closed(mut r, "t")?
+    let p = Patch.new()
+    p.remove_attr(el, "gone")
+    assert p.apply(r)? is .None
+}
+
+test "line ends are read as one LF, and an escaped CR stays" {
+    assert text_of("<t>a\r\nb\rc\r\r\n&#13;\n<![CDATA[d\r\ne\r&#13;]]></t>", "t")? == "a\nb\nc\n\n\r\nd\ne\n&#13;"
+}
+
+test "each Office namespace is known by both of its addresses" {
+    let strict = "http://purl.oclc.org/ooxml"
+    let office = "http://schemas.openxmlformats.org"
+    for (uri, space) in [
+        ("$office/spreadsheetml/2006/main", Space.Excel), ("$strict/spreadsheetml/main", .Excel),
+        ("$office/presentationml/2006/main", .PowerPoint), ("$strict/presentationml/main", .PowerPoint),
+        ("$office/drawingml/2006/main", .Drawing), ("$strict/drawingml/main", .Drawing),
+        ("$office/officeDocument/2006/relationships", .DocumentRelationships), ("$strict/officeDocument/relationships", .DocumentRelationships),
+        ("http://schemas.microsoft.com/office/spreadsheetml/2009/9/main", .Excel14),
+    ] {
+        let r = reader("<k:a xmlns:k=\"$uri\" k:id=\"1\"/>")?
+        let _ = r.next()?
+        if !r.tag().named(space, "a") || r.tag().attr(space, "id") != "1" { std.r#test.fail_msg(uri) }
+    }
 }
