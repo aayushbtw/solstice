@@ -10,6 +10,15 @@ priv fn open_page_paragraph(mut x: XmlWriter, style: str) fails { Refused } {
     leaf(mut x, "w:pStyle", [("w:val", style.clone())])?
 }
 
+/// Word replaces the 1 when it lays out the pages.
+priv fn write_page_field(mut x: XmlWriter, field: solstice.word.PageField) fails { Refused } {
+    open_element(mut x, "w:fldSimple", [("w:instr", if field is .PageNumber { " PAGE " } else { " NUMPAGES " })])?
+    open_element(mut x, "w:r", [])?
+    write_lines(mut x, "1")?
+    close_element(mut x)
+    close_element(mut x)
+}
+
 priv fn write_position(mut w: WordWriter, style: str, side: str, text: Vec<solstice.word.Inline>) fails { Refused } {
     open_page_paragraph(mut w.x, style)?
     if side != "left" { leaf(mut w.x, "w:jc", [("w:val", side.clone())])? }

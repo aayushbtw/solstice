@@ -56,8 +56,8 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Heading3|heading 3|Normal|Normal|9|2|next lines", "paragraph Heading4|heading 4|Normal|Normal|9|3|next lines",
         "paragraph Caption|caption|Normal|Normal|35||", "paragraph ListBullet|List Bullet|Normal|ListBullet|36||",
         "paragraph ListNumber|List Number|Normal|ListNumber|36||", "paragraph Quote|Quote|Normal|Normal|29||",
-        "paragraph HTMLPreformatted|HTML Preformatted|Normal|Normal|99||", "paragraph FootnoteText|footnote text|Normal||99||", "table SolsticeTable|Solstice Table|TableNormal||99||",
-        "paragraph Header|header|Normal||99||", "paragraph Footer|footer|Normal||99||",
+        "paragraph HTMLPreformatted|HTML Preformatted|Normal|Normal|99||", "paragraph FootnoteText|footnote text|Normal||99||",
+        "paragraph Header|header|Normal||99||", "paragraph Footer|footer|Normal||99||", "table SolsticeTable|Solstice Table|TableNormal||99||",
         "character FootnoteReference|footnote reference|DefaultParagraphFont||99||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
         "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]

@@ -1,0 +1,348 @@
+namespace solstice.word
+
+// Stand-ins for items that are not plain strings. Text that holds one of them has been refused already.
+const FIELD_ITEM: str = "\u{1}"
+const SPAN_ITEM: str = "\u{2}"
+const DASHES: str = "-‐‑–—−"
+const MAX_NAME: u64 = 64
+
+/// A part of a text that stands for `field`.
+@derive(Copy, Eq)
+priv struct TypedPart { from: u64, to: u64, field: PageField }
+
+/// `Word` holds only letters. `Mixed` holds other signs too, as in "2nd" and "2.1".
+@derive(Copy, Eq)
+priv enum TokenKind { End, Field, Span, Digits, Word, Mixed, Sign }
+
+@derive(Copy)
+priv struct PageToken { kind: TokenKind, from: u64, to: u64 }
+
+priv fn PageToken.text(t: PageToken, text: str) -> view str { text[t.from..t.to] }
+
+priv fn PageToken.is_word(t: PageToken, text: str, words: [str]) -> bool { t.kind is .Word && words.any({ w => std.text.eq_ignore_ascii_case(t.text(text), w) }) }
+
+priv fn PageToken.part(t: PageToken, field: PageField) -> TypedPart { TypedPart { from: t.from, to: t.to, field } }
+
+priv fn is_digit_at(text: str, at: u64) -> bool { at < text.len() && std.text.is_ascii_digit(text.byte(at)) }
+
+/// The next token after any spaces. A run of one bracket, `%` or `#` is one token.
+priv fn next_token(text: str, from: u64) -> PageToken {
+    let at = from
+    while at < text.len() && std.text.is_whitespace(char_at(text, at)) { at += text.decode_char(at).len }
+    if at == text.len() { return PageToken { kind: .End, from: at, to: at } }
+    let first = text.decode_char(at)
+    if first.c == 1 || first.c == 2 { return PageToken { kind: if first.c == 1 { .Field } else { .Span }, from: at, to: at + 1 } }
+    let kind: TokenKind = if is_digit_at(text, at) { .Digits } else if std.text.is_alphabetic(first.c) { .Word } else { .Mixed }
+    let to = at
+    while to < text.len() {
+        let next = text.decode_char(to)
+        let is_point = to > at && (next.c == '.' || next.c == ',') && is_digit_at(text, to - 1) && is_digit_at(text, to + 1)
+        if !(std.text.is_alphanumeric(next.c) || next.c == '_' || is_point) { break }
+        if !(kind is .Digits && is_digit_at(text, to) || kind is .Word && std.text.is_alphabetic(next.c)) { kind = .Mixed }
+        to += next.len
+    }
+    if to == at { return PageToken { kind: .Sign, from: at, to: at + if is_one_of(first.c, "#{[<%") { run_length(text, at) } else { first.len } } }
+    PageToken { kind, from: at, to }
+}
+
+priv fn is_of(text: str, t: PageToken) -> bool { t.is_word(text, ["of"]) }
+
+/// The last token of a divider such as "of", "out of" or "/".
+priv fn divider_at(text: str, t: PageToken) -> Option<PageToken> {
+    let last = if t.is_word(text, ["out"]) { next_token(text, t.to) } else { t }
+    if is_of(text, last) || t.text(text) == "/" { .Some(last) } else { .None }
+}
+
+/// Stand-ins for a number, such as the X in "Page X", the XX in "Page XX" and "__".
+priv fn is_blank_number(text: str, t: PageToken, letters: str) -> bool {
+    if t.kind is .Mixed { return t.to > t.from + 1 && all_bytes(t.text(text), { c => c == '_' }) }
+    t.kind is .Word && t.to <= t.from + 3 && is_one_of(char_at(text, t.from), letters) && all_bytes(t.text(text), { c => (c | 0x20) == (text.byte(t.from) | 0x20) })
+}
+
+/// A page number or count written at `t` in any form that counts after a page word or a divider. A known name decides the field, and `field` is for all others.
+priv fn number_at(text: str, t: PageToken, field: PageField) -> Option<TypedPart> {
+    if known_at(text, t, .Some(field)) is .Some(part) { return .Some(part) }
+    let is_count = field is .PageCount
+    let is_number = match t.kind {
+        .Digits => is_count || is_short_number(t),
+        .Sign => text.byte(t.from) == '#',
+        _ => is_blank_number(text, t, if is_count { "XxYyNnMm" } else { "XxYyNn" }) || is_count && t.kind is .Mixed && all_bytes(t.text(text), { c => std.text.is_ascii_digit(c) || c == ',' }),
+    }
+    if is_number { return .Some(t.part(field)) }
+    let letter = next_token(text, t.to)
+    if t.text(text) == "%" && letter.from == t.to && letter.text(text) == "d" { .Some(TypedPart { from: t.from, to: letter.to, field }) } else { .None }
+}
+
+/// The token after `t` when `t` is a word such as "page" or "p.", or the number inside "page2".
+priv fn after_page_word(text: str, t: PageToken) -> Option<PageToken> {
+    let has_dot = text[t.to..].starts_with(".")
+    if t.is_word(text, ["page", "pages"]) || t.is_word(text, ["pg"]) && !has_dot { return .Some(next_token(text, t.to)) }
+    if t.is_word(text, ["pg", "p"]) && has_dot { return .Some(next_token(text, t.to + 1)) }
+    if !(t.kind is .Mixed) { return .None }
+    let from = t.from
+    while std.text.is_ascii_alpha(text.byte(from)) { from += 1 }
+    let is_split = ["page", "pages", "pg"].any({ w => std.text.eq_ignore_ascii_case(text[t.from..from], w) }) && all_bytes(text[from..t.to], { c => std.text.is_ascii_digit(c) })
+    if is_split { .Some(PageToken { kind: .Digits, from, to: t.to }) } else { .None }
+}
+
+priv fn page_number_at(text: str, first: PageToken) -> Option<TypedPart> {
+    let t = first
+    while true {
+        let is_label = t.is_word(text, ["number", "num", "no", "nr"])
+        if !is_label && t.text(text) != ":" { break }
+        t = next_token(text, if is_label && text[t.to..].starts_with(".") { t.to + 1 } else { t.to })
+    }
+    if t.kind is .Sign && text.byte(t.from) == '#' && known_at(text, t, .None) is .None {
+        let after = next_token(text, t.to)
+        let number = number_at(text, after, .PageNumber)
+        if number.is_some() || after.kind is .Field | .Span | .Digits { return number }
+    }
+    number_at(text, t, .PageNumber)
+}
+
+/// A field as Word shows its code, such as `PAGE \* MERGEFORMAT`.
+priv fn field_code(text: str, t: PageToken) -> Option<TypedPart> {
+    let is_count = t.text(text) == "NUMPAGES"
+    if !is_count && t.text(text) != "PAGE" { return .None }
+    let to = t.to
+    while true {
+        let switch = next_token(text, to)
+        if !text[switch.from..].starts_with("\\*") { break }
+        let word = next_token(text, switch.from + 2)
+        to = if word.kind is .Word { word.to } else { switch.from + 2 }
+    }
+    if is_count || to > t.to { .Some(TypedPart { from: t.from, to, field: if is_count { .PageCount } else { .PageNumber } }) } else { .None }
+}
+
+priv fn field_named(written: str) -> Option<PageField> {
+    let name = ""
+    for c in written.chars() { if !std.text.is_whitespace(c) && !is_one_of(c, "_-.") { name.push_char(c) } }
+    match name.lower() {
+        "page" | "pagenumber" | "pagenum" | "pageno" | "currentpage" | "pagecurrent" => .Some(.PageNumber),
+        "pages" | "pagecount" | "numpages" | "totalpages" | "total" => .Some(.PageCount),
+        _ => .None,
+    }
+}
+
+/// Whether `written` is one name or one sign, such as "n", "current_page" or "#".
+priv fn is_any_name(written: str) -> bool {
+    let first = next_token(written, 0)
+    if first.kind is .Sign { return next_token(written, first.to).kind is .End }
+    let name = written.trim()
+    for c in name.chars() { if !std.text.is_alphanumeric(c) && !is_one_of(c, "_-.") { return false } }
+    name != ""
+}
+
+/// A name in brackets, such as `{{ page_number }}`, with as many closing brackets as it has opening ones. With `any`, a name that is not known stands for that field.
+priv fn placeholder(text: str, open: PageToken, any: Option<PageField>) -> Option<TypedPart> {
+    let close: u8 = match text.byte(open.from) {
+        '{' => '}',
+        '[' => ']',
+        '<' => '>',
+        '%' => '%',
+        '#' => '#',
+        _ => return .None,
+    }
+    let code = field_code(text, next_token(text, open.to))
+    let end = if code is .Some(c) { next_token(text, c.to).from } else { open.to }
+    if code is .None { while end < text.len() && end < open.to + MAX_NAME && text.byte(end) != close { end += 1 } }
+    if end >= text.len() || text.byte(end) != close { return .None }
+    let closing = run_length(text, end)
+    let name: view str = text[open.to..end]
+    let known: Option<PageField> = if code is .Some(c) { .Some(c.field) } else { field_named(name) }
+    // The last sign of "#page #2" and of "%d-%d" opens the next number.
+    let is_next = std.text.is_alphanumeric(char_at(text, end + closing))
+    if close == '#' && (is_next || known is .None) { return .None }
+    if close == '%' && known is .None && (is_next || std.text.is_whitespace(char_at(name, 0)) || std.text.is_whitespace(char_before(name, name.len()))) { return .None }
+    let field = if known is .None && is_any_name(name) { any? } else { known? }
+    let count = std.num.min(open.to - open.from, closing)
+    let from = open.to - count
+    if close == '}' && from > 0 && text.byte(from - 1) == '$' { from -= 1 }
+    .Some(TypedPart { from, to: end + count, field })
+}
+
+/// A code or a placeholder that counts without a page word. `any` is for `placeholder`.
+priv fn known_at(text: str, t: PageToken, any: Option<PageField>) -> Option<TypedPart> {
+    if !(t.kind is .Sign) { return field_code(text, t) }
+    if text.byte(t.from) == '$' && char_at(text, t.to) == '{' { return placeholder(text, next_token(text, t.to), any) }
+    if text.byte(t.from) != '&' { return placeholder(text, t, any) }
+    let letter = next_token(text, t.to)
+    if letter.from != t.to || std.text.is_alphanumeric(char_before(text, t.from)) { return .None }
+    match letter.text(text) {
+        "P" => .Some(TypedPart { from: t.from, to: letter.to, field: .PageNumber }),
+        "N" => .Some(TypedPart { from: t.from, to: letter.to, field: .PageCount }),
+        _ => .None,
+    }
+}
+
+priv fn is_separator(text: str, t: PageToken) -> bool {
+    let sign = char_at(text, t.from)
+    t.kind is .End | .Field | .Span || t.kind is .Sign && (is_one_of(sign, DASHES) || is_one_of(sign, "|,:•·/()[]{}<>"))
+}
+
+/// Whether the digits that end at `to` start a range, such as "3-5".
+priv fn is_range(text: str, to: u64) -> bool { is_one_of(char_at(text, to), DASHES) && is_digit_at(text, to + text.decode_char(to).len) }
+
+priv fn typed_at(text: str, t: PageToken, before: PageToken) -> Vec<TypedPart> {
+    if t.kind is .Field | .Span { return [] }
+    if before.kind is .Field && divider_at(text, t) is .Some(divider) {
+        let last = next_token(text, divider.to)
+        let is_sure = is_of(text, divider) || last.kind is .Digits || known_at(text, last, .None).is_some()
+        if is_sure && number_at(text, last, .PageCount) is .Some(count) { return [count] }
+    }
+    if known_at(text, t, .None) is .Some(part) { return [part] }
+    if after_page_word(text, t) is .Some(first) && page_number_at(text, first) is .Some(number) {
+        let is_digits = is_digit_at(text, number.from)
+        if is_digits && is_range(text, number.to) { return [] }
+        let .Some(divider) = divider_at(text, next_token(text, number.to)) else { return [number] }
+        let last = next_token(text, divider.to)
+        if number_at(text, last, .PageCount) is .Some(count) { return [number, count] }
+        // "See page 4 of the handbook" points to another document.
+        return if is_digits && is_of(text, divider) && !(last.kind is .End | .Field) { [] } else { [number] }
+    }
+    let .Some(divider) = divider_at(text, next_token(text, t.to)) else { return [] }
+    let last = next_token(text, divider.to)
+    if t.kind is .Digits && last.kind is .Field && (is_short_number(t) || is_of(text, divider)) { return [t.part(.PageNumber)] }
+    if !is_of(text, divider) { return [] }
+    let ends_range = before.kind is .Sign && before.from > 0 && is_digit_at(text, before.from - 1) && is_range(text, before.from)
+    let is_pair = is_short_number(t) && is_short_number(last) && is_separator(text, before) && !ends_range && is_separator(text, next_token(text, last.to))
+    let is_named = [("X", "Y"), ("N", "M")].any({ pair => t.text(text) == pair.0 && last.text(text) == pair.1 })
+    if is_pair || is_named { [t.part(.PageNumber), last.part(.PageCount)] } else { [] }
+}
+
+priv fn is_short_number(t: PageToken) -> bool { t.kind is .Digits && t.to - t.from <= 3 }
+
+priv fn after_dashes(text: str, first: PageToken) -> PageToken {
+    let t = first
+    while t.kind is .Sign && is_one_of(char_at(text, t.from), DASHES) { t = next_token(text, t.to) }
+    t
+}
+
+/// The parts of a text that is only a page number, such as "7", "- 7 -" or "1 / 3". "101", "24/7" and "12/05" are no page numbers.
+priv fn lone_number(text: str) -> Vec<TypedPart> {
+    let number = after_dashes(text, next_token(text, 0))
+    if !is_short_number(number) { return [] }
+    let next = next_token(text, number.to)
+    if next.text(text) != "/" { return if number.to - number.from <= 2 && after_dashes(text, next).kind is .End { [number.part(.PageNumber)] } else { [] } }
+    let count = next_token(text, next.to)
+    if !is_short_number(count) || !(after_dashes(text, next_token(text, count.to)).kind is .End) { return [] }
+    let is_zero = text.byte(number.from) == '0' || text.byte(count.from) == '0'
+    let sizes = [std.num.parse_u64(t.text(text)) ?? 0 for t in [number, count]]
+    if is_zero || sizes[0] > sizes[1] { [] } else { [number.part(.PageNumber), count.part(.PageCount)] }
+}
+
+/// The parts of `text` to replace by a field, in their order.
+priv fn typed_parts(text: str) -> Vec<TypedPart> {
+    let parts = lone_number(text)
+    if !parts.is_empty() { return parts }
+    let before = PageToken { kind: .End, from: 0, to: 0 }
+    let t = next_token(text, 0)
+    while !(t.kind is .End) {
+        let found = typed_at(text, t, before)
+        before = if found.is_empty() { t } else { PageToken { kind: .Field, ..t } }
+        t = next_token(text, if found.is_empty() { t.to } else { found[found.len() - 1].to })
+        parts.append_move(found)
+    }
+    parts
+}
+
+priv fn item_text(p: Chunk) -> str { if p.plain { p.span.text.clone() } else if p.special is .Some(.Field(_)) { FIELD_ITEM } else { SPAN_ITEM } }
+
+priv fn whole_text(pieces: Vec<Chunk>) -> str { std.text.join([item_text(p) for p in pieces], "") }
+
+priv fn with_fields(pieces: Vec<Chunk>, parts: Vec<TypedPart>, rule: TextRule) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    let start: u64 = 0
+    let next: u64 = 0
+    for p in pieces {
+        let text = item_text(p)
+        let end = start + text.len()
+        if !p.plain {
+            out.push(p.clone())
+            start = end
+            continue
+        }
+        let at = start
+        while at < end {
+            let to = if next < parts.len() { std.num.min(end, std.num.max(at, parts[next].from)) } else { end }
+            let words: Vec<Span> = []
+            add_text(mut words, Span { text: "" }, text[at - start..to - start])
+            for span in words { out.push(as_item(Chunk { at: p.at, span: span.clone(), plain: true }, rule)) }
+            at = to
+            if at == end { break }
+            // A part can go on in the next string.
+            let part = parts[next]
+            if at == part.from { out.push(Chunk { at: p.at, span: Span { text: "1" }, plain: false, special: .Some(.Field(part.field)) }) }
+            at = std.num.min(end, part.to)
+            if at == part.to { next += 1 }
+        }
+        start = end
+    }
+    out
+}
+
+priv fn as_written(pieces: Vec<Chunk>, parts: Vec<TypedPart>) -> Vec<Chunk> {
+    let start: u64 = 0
+    let next: u64 = 0
+    let out: Vec<Chunk> = []
+    for p in pieces {
+        let end = start + item_text(p).len()
+        while next < parts.len() && parts[next].to <= start { next += 1 }
+        let is_typed = next < parts.len() && parts[next].from < end
+        out.push(Chunk { plain: p.plain && !is_typed, ..p.clone() })
+        start = end
+    }
+    out
+}
+
+/// `pieces` with a field for each of `parts`, and for each part that comes to light when those are out, such as the 2 in "2 / {page}".
+priv fn with_all_fields(pieces: Vec<Chunk>, parts: Vec<TypedPart>, rule: TextRule) -> Vec<Chunk> {
+    let new = with_fields(pieces, parts, rule)
+    let more = typed_parts(whole_text(new))
+    while !more.is_empty() {
+        new = with_fields(new, more, rule)
+        more = typed_parts(whole_text(new))
+    }
+    new
+}
+
+/// The strings and items of `v`. `text` is what was read from it without a mistake.
+priv fn written_pieces(d: solstice.Description, v: solstice.Value, text: Vec<Inline>) -> Vec<Chunk> {
+    let items: Vec<solstice.Value> = if d.kind(v) is .Array { d.children(v) } else { [v] }
+    [Chunk { at: items[i], span: if text[i] is .Span(span) { span.clone() } else { Span { text: "1" } }, plain: d.kind(items[i]) is .Str, special: if text[i] is .Span(_) { .None } else { .Some(text[i].clone()) } } for i in 0..items.len()]
+}
+
+/// The parts of a span's text that only stand for its field `f`, such as the "1" in "Page 1".
+priv fn stand_ins(text: str, f: PageField) -> Vec<TypedPart> {
+    if number_at(text, next_token(text, 0), f) is .Some(part) && next_token(text, part.to).kind is .End { return [TypedPart { field: f, ..part }] }
+    let parts = typed_parts(text)
+    if parts.is_empty() && f is .PageCount { parts = [TypedPart { from: p.from - 1, to: p.to - 1, field: f } for p in typed_parts("$FIELD_ITEM$text")] }
+    if parts.len() == 1 { [TypedPart { field: f, ..parts[0] }] } else if parts.any({ p => p.field == f }) { parts } else { [] }
+}
+
+/// Reports a page number typed as text. `text` is what was read from `v` without a mistake.
+priv fn refuse_typed_page(mut d: solstice.Description, v: solstice.Value, text: Vec<Inline>, rule: TextRule) {
+    let pieces = written_pieces(d, v, text)
+    let line = whole_text(pieces)
+    let parts = typed_parts(line)
+    if parts.is_empty() { return }
+    let first = parts[0]
+    let fixed: Option<str> = .None
+    let kept: Option<str> = .None
+    if d.raw(v).len() <= 4 * MAX_FIXED {
+        let new = with_all_fields(pieces, parts, rule)
+        let same = as_written(pieces, parts)
+        while true {
+            let more = typed_parts(whole_text(same))
+            if more.is_empty() { break }
+            same = as_written(same, more)
+        }
+        if passes(new, rule, Line {}, true) { fixed = fitting(text_json(new), MAX_FIXED) }
+        if passes(same, rule, Line {}, true) { kept = fitting(text_json(same), MAX_FIXED) }
+    }
+    let example = "[\"Page \", {\"field\": \"page_number\"}, \" of \", {\"field\": \"page_count\"}]"
+    let fix = if fixed is .Some(json) { "Write it like this: $json." } else { "Write each page number and page count as a field between the other words, such as $example." }
+    let keep = if kept is .Some(json) { "write $json" } else { "write each string that holds it as {\"text\": \"...\"}" }
+    let what = if first.field is .PageNumber { "page number" } else { "page count" }
+    d.mistake(v, .BadText, "${d.subject(v)} holds a typed $what, ${solstice.quoted(line[first.from..first.to])}, which would be the same on every page.", "$fix To print the words as they are, $keep.")
+}

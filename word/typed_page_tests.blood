@@ -1,0 +1,148 @@
+namespace solstice.word
+
+const NUMBER: str = "{\"field\": \"page_number\"}"
+const COUNT: str = "{\"field\": \"page_count\"}"
+
+priv fn with_footer(text: str) -> str { "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"footer\": {\"right\": $text}, \"content\": [$PARAGRAPH]}" }
+
+test "a typed page number is refused, and the fix keeps the other words" {
+    let cases = [
+        (r#""Harbour survey, page 1 of 3""#, "[\"Harbour survey, page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Harbour survey, page 1 of 3"}]"#),
+        (r#""Page 1 of 3""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page 1 of 3"}]"#),
+        (r#""Page X""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page X"}]"#),
+        (r#""page #""#, "[\"page \", $NUMBER]", r#"[{"text": "page #"}]"#),
+        (r#""Page #4""#, "[\"Page #\", $NUMBER]", r#"[{"text": "Page #4"}]"#),
+        (r#""Page no. 4/N""#, "[\"Page no. \", $NUMBER, \"/\", $COUNT]", r#"[{"text": "Page no. 4/N"}]"#),
+        (r#""PAGE1 / 3""#, "[\"PAGE\", $NUMBER, \" / \", $COUNT]", r#"[{"text": "PAGE1 / 3"}]"#),
+        (r#""p. 3""#, "[\"p. \", $NUMBER]", r#"[{"text": "p. 3"}]"#),
+        (r#""Pg 2""#, "[\"Pg \", $NUMBER]", r#"[{"text": "Pg 2"}]"#),
+        (r#""Süd pg. 2 | May""#, "[\"Süd pg. \", $NUMBER, \" | May\"]", r#"[{"text": "Süd pg. 2 | May"}]"#),
+        (r#"["Page ", "1"]"#, "[\"Page \", $NUMBER]", r#"["Page ", {"text": "1"}]"#),
+        (r#"["Page 1", "2 of 30"]"#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page 1"}, {"text": "2 of 30"}]"#),
+        (r#"[{"field": "page_number"}, " of 3"]"#, "[$NUMBER, \" of \", $COUNT]", "[$NUMBER, {\"text\": \" of 3\"}]"),
+        (r#"["2 / ", {"field": "page_count"}]"#, "[$NUMBER, \" / \", $COUNT]", "[{\"text\": \"2 / \"}, $COUNT]"),
+        (r#""1 of 3""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "1 of 3"}]"#),
+        (r#""Draft - 1 of 3""#, "[\"Draft - \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Draft - 1 of 3"}]"#),
+        (r#"[{"text": "Draft", "bold": true}, " - 1 of 3"]"#, "[{\"text\": \"Draft\", \"bold\": true}, \" - \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Draft", "bold": true}, {"text": " - 1 of 3"}]"#),
+        (r#"["{page} Form", " 3 of 7"]"#, "[$NUMBER, \" Form\", \" 3 of 7\"]", r#"[{"text": "{page} Form"}, {"text": " 3 of 7"}]"#),
+        (r#""X of Y""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "X of Y"}]"#),
+        (r#""Sheet N of M""#, "[\"Sheet \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Sheet N of M"}]"#),
+        (r#""- 2 -""#, "[\"- \", $NUMBER, \" -\"]", r#"[{"text": "- 2 -"}]"#),
+        (r#""7""#, "[$NUMBER]", r#"[{"text": "7"}]"#),
+        (r#""1 / 3""#, "[$NUMBER, \" / \", $COUNT]", r#"[{"text": "1 / 3"}]"#),
+        (r#""{page}\u200b""#, "[$NUMBER]", r#"[{"text": "{page}\u200b"}]"#),
+        (r#""{{ page_number }} of ${total-pages}""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "{{ page_number }} of ${total-pages}"}]"#),
+        (r#""[page]/[pages]""#, "[$NUMBER, \"/\", $COUNT]", r#"[{"text": "[page]/[pages]"}]"#),
+        (r#""<Page No> of %total%""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "<Page No> of %total%"}]"#),
+        (r#""{ PAGE \\* MERGEFORMAT } of NUMPAGES""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "{ PAGE \\* MERGEFORMAT } of NUMPAGES"}]"#),
+        (r#""Page PAGE \\* Arabic \\* MERGEFORMAT, May""#, "[\"Page \", $NUMBER, \", May\"]", r#"[{"text": "Page PAGE \\* Arabic \\* MERGEFORMAT, May"}]"#),
+        (r#""Page number 1 of 3""#, "[\"Page number \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page number 1 of 3"}]"#),
+        (r#""Page: 1""#, "[\"Page: \", $NUMBER]", r#"[{"text": "Page: 1"}]"#),
+        (r#""Page num. 1""#, "[\"Page num. \", $NUMBER]", r#"[{"text": "Page num. 1"}]"#),
+        (r#""Page Nr. #2 of 9""#, "[\"Page Nr. #\", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page Nr. #2 of 9"}]"#),
+        (r#""Page {n}""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page {n}"}]"#),
+        (r#""Page {0}""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page {0}"}]"#),
+        (r#""Page <#>""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page <#>"}]"#),
+        (r#""Page {{ i }} / {{ n }}""#, "[\"Page \", $NUMBER, \" / \", $COUNT]", r#"[{"text": "Page {{ i }} / {{ n }}"}]"#),
+        (r#""Page {current_page}""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page {current_page}"}]"#),
+        (r#""Page {n} of {total}""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page {n} of {total}"}]"#),
+        (r#""Page [x] of ${y}""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page [x] of ${y}"}]"#),
+        (r#""Page %n% of %last-page%""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page %n% of %last-page%"}]"#),
+        (r#""Page XX of XX""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page XX of XX"}]"#),
+        (r#""Page X of XX""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page X of XX"}]"#),
+        (r#""page nn/NNN""#, "[\"page \", $NUMBER, \"/\", $COUNT]", r#"[{"text": "page nn/NNN"}]"#),
+        (r#""Page YY""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page YY"}]"#),
+        (r#""Page __ of __""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page __ of __"}]"#),
+        (r#""Page ____""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page ____"}]"#),
+        (r#""Page %d of %d""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page %d of %d"}]"#),
+        (r#""Page %d-%d""#, "[\"Page \", $NUMBER, \"-%d\"]", r#"[{"text": "Page %d-%d"}]"#),
+        (r#""Page %d/%d""#, "[\"Page \", $NUMBER, \"/\", $COUNT]", r#"[{"text": "Page %d/%d"}]"#),
+        (r#""Page 1 out of 3""#, "[\"Page \", $NUMBER, \" out of \", $COUNT]", r#"[{"text": "Page 1 out of 3"}]"#),
+        (r#""Page 1 of 1200""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page 1 of 1200"}]"#),
+        (r#""Page 1 of 1,200""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page 1 of 1,200"}]"#),
+        (r#""1 out of 3""#, "[$NUMBER, \" out of \", $COUNT]", r#"[{"text": "1 out of 3"}]"#),
+        (r#""{currentpage}""#, "[$NUMBER]", r#"[{"text": "{currentpage}"}]"#),
+        (r#""Seite {page_current} von {{total.pages}}""#, "[\"Seite \", $NUMBER, \" von \", $COUNT]", r#"[{"text": "Seite {page_current} von {{total.pages}}"}]"#),
+        (r#""{{page.number}}""#, "[$NUMBER]", r#"[{"text": "{{page.number}}"}]"#),
+        (r###""#PAGE# of ##PAGES##""###, "[$NUMBER, \" of \", $COUNT]", r###"[{"text": "#PAGE# of ##PAGES##"}]"###),
+        (r#""Page #page#""#, "[\"Page \", $NUMBER]", r#"[{"text": "Page #page#"}]"#),
+        (r#""&P / &N""#, "[$NUMBER, \" / \", $COUNT]", r#"[{"text": "&P / &N"}]"#),
+        (r#""Page &P of &N""#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page &P of &N"}]"#),
+        (r#""Page 4 - 2026""#, "[\"Page \", $NUMBER, \" - 2026\"]", r#"[{"text": "Page 4 - 2026"}]"#),
+        (r#""Page X of the handbook""#, "[\"Page \", $NUMBER, \" of the handbook\"]", r#"[{"text": "Page X of the handbook"}]"#),
+        (r#""1 of 3 | May""#, "[$NUMBER, \" of \", $COUNT, \" | May\"]", r#"[{"text": "1 of 3 | May"}]"#),
+        (r#""May, (1 of 3)""#, "[\"May, (\", $NUMBER, \" of \", $COUNT, \")\"]", r#"[{"text": "May, (1 of 3)"}]"#),
+        (r#""2 / {page}""#, "[$NUMBER, \" / \", $NUMBER]", r#"[{"text": "2 / {page}"}]"#),
+        (r#""Landing page 2""#, "[\"Landing page \", $NUMBER]", r#"[{"text": "Landing page 2"}]"#),
+        (r#""Harbour survey page 2""#, "[\"Harbour survey page \", $NUMBER]", r#"[{"text": "Harbour survey page 2"}]"#),
+        (r#"["Page ", {"field": "page_number"}, " of XX"]"#, "[\"Page \", $NUMBER, \" of \", $COUNT]", "[\"Page \", $NUMBER, {\"text\": \" of XX\"}]"),
+        (r#"["Page 1 of ", {"field": "page_count"}]"#, "[\"Page \", $NUMBER, \" of \", $COUNT]", "[{\"text\": \"Page 1 of \"}, $COUNT]"),
+        (r#"[{"text": "Draft", "bold": true}, "1 of 3", {"text": "May", "bold": true}]"#, "[{\"text\": \"Draft\", \"bold\": true}, $NUMBER, \" of \", $COUNT, {\"text\": \"May\", \"bold\": true}]", r#"[{"text": "Draft", "bold": true}, {"text": "1 of 3"}, {"text": "May", "bold": true}]"#),
+    ]
+    for (text, fixed, kept) in cases {
+        let source = with_footer(text)
+        let found = problems(source)?
+        std.r#test.assert_msg(found.starts_with("bad_text footer.right \"right\" holds a typed page ") && !found.contains("\n"), "$text: $found")
+        std.r#test.assert_eq_str(text, found[std.text.find(found, " | Write")? + 3..].clone(), "Write it like this: $fixed. To print the words as they are, write $kept.")
+        std.r#test.assert_eq_str(text, "${check_fixes(source, false)?}", "2")
+    }
+}
+
+test "the message names the typed part" {
+    check_rows([
+        Row { json: r#"["Page ", {"field": "page_number"}, " of 12"]"#, want: "bad_text footer.right \"right\" holds a typed page count, \"12\", which would be the same on every page. | Write it like this: [\"Page \", $NUMBER, \" of \", $COUNT]. To print the words as they are, write [\"Page \", $NUMBER, {\"text\": \" of 12\"}]." },
+        Row { json: r#""{{ page }}""#, want: "bad_text footer.right \"right\" holds a typed page number, \"{{ page }}\", which would be the same on every page. | Write it like this: [$NUMBER]. To print the words as they are, write [{\"text\": \"{{ page }}\"}]." },
+    ], "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"footer\": {\"right\": ", "}, \"content\": [$PARAGRAPH]}")?
+}
+
+test "text that is no page number is accepted" {
+    for text in [
+        "Landing page notes", "Homepage 2", "Stage 2", "Form 3 of 7", "Part 1 of 3", "2026", "24/7 support", "Rev 3", "Version 2.1", "{draft}", "PAGE LAYOUT GUIDE", "Seite 1 von 3",
+        "Pages of history", "page no. of gate", "page 1st", "x of y", "P3", "1st of 3", "2.1 of 3", "2025/2026", "- draft -", "[page", "{pages of history}", "12 May", "50% of 3", "PAGE",
+        "101", "- 101 -", "12/05", "05/26", "24/7", "3/0", "pp. 12", "pp. 12-20", "p. 12-20", "pages 3-5", "pages 3–5 of 7", "See page 4 of the handbook", "See page 4 out of the box", "Yellow Pages 2026", "Page #2026", "Pages: 2026",
+        "Act No. 7 of 2026", "Act No. 7 of 26", "Regulation (EU) 12 of 2024", "Copy #1 of 3", "2 of 3 walls", "1 of 3 of 5", "1 out of 3 walls", "1 of 1000", "Page {}", "Landing page [see the map]", "Page number of copies",
+        "R&P", "R&N of 3", "& P", "&Page", "&p", "Page XXXX", "Page XY", "Page _", "May 2026 / 12", "#total #4", "{n} of {m}", "XX of XX", "%d of %d",
+    ] {
+        std.r#test.assert_eq_str(text, problems(with_footer(std.json.encode(text)))?, "")
+    }
+    for text in [
+        r#"[{"text": "Page 1"}]"#, r#"[{"text": "Page 1", "bold": true}, " of 3"]"#, r#"["Page ", {"text": "1"}]"#, r#"["Page #", {"field": "page_number"}]"#, r#"["Page no. ", {"field": "page_number"}, "/", {"field": "page_count"}]"#,
+        r#"["Form", " 3 of 7"]"#, r#"["Home", "page 2"]"#, r#"["7", {"text": " m"}]"#,
+        r#"["May 2026 / ", {"field": "page_number"}]"#, r#"["See page 4 of ", {"text": "the handbook", "italic": true}]"#, r#"["Page: ", {"field": "page_number"}]"#, r#"["Page number ", {"field": "page_number"}, " of the survey"]"#,
+    ] { std.r#test.assert_eq_str(text, problems(with_footer(text))?, "") }
+}
+
+test "a position with another mistake is not checked for page numbers, and each position is" {
+    let source = "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"header\": {\"left\": \"Page\\t1\", \"right\": \"Page 1\"}, \"footer\": {\"center\": \"7\"}, \"content\": [$PARAGRAPH]}"
+    let places = [line.split(" ")[1].clone() for line in problems(source)?.split("\n")]
+    assert places == ["header.left", "header.right", "footer.center"]
+}
+
+test "a long text gets the fields in general form" {
+    let general = "Write each page number and page count as a field between the other words, such as [\"Page \", $NUMBER, \" of \", $COUNT]. To print the words as they are, write each string that holds it as {\"text\": \"...\"}."
+    for size in [2_100u64, 60_000] { assert problems(with_footer("\"${"a".repeat(size)} page 1\""))?.ends_with(general) }
+}
+
+test "very long text is checked for page numbers in reasonable time" {
+    for part in ["page ", "1 of ", "{", "{page ", "{{a}} ", "% ", "# ", "/ ", "PAGE \\\\* a ", "\\\\* a ", "p. ", "1 ", "1.1", "a", "-", "page 1 of 3 ", "1", "    ", "page number ", "page no. # ", "page: ", "number ", ": ", "_", "page __ of ", "page {n} of ", "page {n", "#a", "# a", "#PAGE", "&", "&P", "% d", "%d", "out ", "1 out of ", "page 1-", "3-5 ", "page 1 of the ", "X", "page XX "] {
+        let found = typed_parts("x${part.repeat(500_000 / part.len())}")
+        assert found.len() < 500_000
+    }
+    for part in ["1 of ", "page 1 ", "{page}", "a 1 of 1 ", "1 / ", "page {n} of %d ", "page number __ ", "1 of 1 | ", "&P out of "] { assert problems(with_footer("\"- ${part.repeat(7_000 / part.len())}\""))?.len() < 10_000 }
+}
+
+test "both texts that a fix shows are accepted for random text" {
+    let parts = ["page", "Page ", "p.", "no. ", "#", "1", "12 ", " of ", "/", "X", "N", " Y", "M ", "{", "{{", "}", "$", "[", "]", "%", "total", "NUMPAGES", "PAGE \\\\* ", "- ", "Form ", "**", "ü", "\", \"", "\", $NUMBER, \"", "\", {\"text\": \"b\"}, \"", " ", "number ", "nr.", ": ", "XX", "__", "%d", "n", "<", ">", "out of ", ".", "&P", "&N", "-", "|", "2026", "05", "the ", "currentpage", "\\u200b"]
+    let rng = std.rand.seeded(28)
+    let count: u64 = 0
+    for _ in 0..12_000 {
+        let text = "[\""
+        for _ in 0..rng.below(9) + 1 { text.push(parts[rng.below(parts.len())]) }
+        let source = with_footer("$text\"]".replace("\"\", ", "").replace(", \"\"", ""))
+        let found = problems(source)?
+        if !found.starts_with("bad_text") || !found.contains("holds a typed") { continue }
+        std.r#test.assert_eq_str(source, "${check_fixes(source, false)?}", "2")
+        count += 1
+    }
+    assert count > 1_000
+}

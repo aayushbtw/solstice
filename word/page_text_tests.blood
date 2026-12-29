@@ -1,0 +1,116 @@
+namespace solstice.word
+
+const START: str = "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"content\": [$PARAGRAPH], "
+
+test "a header and a footer are read as written" {
+    let d = solstice.Description.parse("$START\"header\": {\"left\": \"Harbour survey\", \"right\": [{\"text\": \"Draft\", \"bold\": true}, \" 2\"]}, \"footer\": {\"center\": [{\"field\": \"page_number\"}], \"right\": [\"of \", {\"field\": \"page_count\"}]}}")?
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
+    assert doc.header == .Some(PageText { left: [.Span(Span { text: "Harbour survey" })], right: [.Span(Span { text: "Draft", bold: true }), .Span(Span { text: " 2" })] })
+    assert doc.footer == .Some(PageText { center: [.Field(.PageNumber)], right: [.Span(Span { text: "of " }), .Field(.PageCount)] })
+}
+
+test "each mistake in a header has a place, a message and a fix" {
+    check_rows([
+        Row { json: r#"{"left": [{"text": "Gate log", "link": "https://example.com"}]}"#, want: r#"bad_link header.left[0].link A header cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "Gate log", "link": "https://example.com"}]}."# },
+        Row { json: r#"{"left": ["Survey", {"footnote": "At low tide."}]}"#, want: r#"bad_value header.left[1] A header cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}."# },
+        Row { json: r#"{"left": "Harbour survey\nMay"}"#, want: r#"bad_text header.left "left" has a line break, but a header is one line. | Write a space in its place: "Harbour survey May"."# },
+        Row { json: r#"{"left": "**Harbour** survey"}"#, want: r#"markdown header.left "left" holds Markdown, which would print with its marks: "**Harbour**". | Write it like this: [{"text": "Harbour", "bold": true}, " survey"]. To print the marks as they are, write [{"text": "**Harbour** survey"}]."# },
+        Row { json: r#"{}"#, want: r#"bad_value header "header" holds no text. | Leave out "header", or write text in "left", "center" or "right", such as {"left": "Harbour survey"}."# },
+        Row { json: r#"{"left": "", "right": "May"}"#, want: r#"bad_text header.left "left" holds no text. | Leave out "left", or write its text."# },
+        Row { json: r#"{"center": []}"#, want: r#"bad_text header.center "center" holds no text. | Leave out "center", or write its text."# },
+        Row { json: r#"{"left": null}"#, want: r#"wrong_type header.left "left" must be a value, not null. | Leave "left" out, or give it a value, such as "left": "Harbour survey"."# },
+        Row { json: r#"null"#, want: r#"wrong_type header "header" must be a value, not null. | Leave "header" out, or give it a value, such as "header": {"left": "Harbour survey"}."# },
+        Row { json: r#"7"#, want: r#"wrong_type header "header" must be an object in { }, not a number. | Write it like this: {"left": "Harbour survey"}."# },
+        Row { json: r#""Harbour survey""#, want: r#"wrong_type header "header" must be an object in { }, not text. | Write it like this: {"left": "Harbour survey"}. It can also stand in "center" or "right"."# },
+        Row { json: r#"["Page ", {"field": "page_number"}]"#, want: r#"wrong_type header "header" must be an object in { }, not a list. | Write it like this: {"left": ["Page ", {"field": "page_number"}]}. It can also stand in "center" or "right"."# },
+        Row { json: r#""Page 1""#, want: r#"wrong_type header "header" must be an object in { }, not text. | Write it like this: {"left": ["Page ", {"field": "page_number"}]}. It can also stand in "center" or "right"."# },
+        Row { json: r#"["Page 1", " of 3"]"#, want: r#"wrong_type header "header" must be an object in { }, not a list. | Write it like this: {"left": ["Page ", {"field": "page_number"}, " of ", {"field": "page_count"}]}. It can also stand in "center" or "right"."# },
+        Row { json: r#""**Harbour** survey""#, want: r#"wrong_type header "header" must be an object in { }, not text. | Write it as "left", "center" or "right", for the place where it stands, such as {"left": "Harbour survey"}."# },
+        Row { json: r#"[{"field": "page_numbr"}]"#, want: r#"wrong_type header "header" must be an object in { }, not a list. | Write it as "left", "center" or "right", for the place where it stands, such as {"left": "Harbour survey"}.
+bad_value header[0].field "field" cannot be "page_numbr". | Write "field": "page_number" instead."# },
+        Row { json: r#""""#, want: r#"bad_value header "header" holds no text. | Leave out "header", or write text in "left", "center" or "right", such as {"left": "Harbour survey"}."# },
+        Row { json: r#"[]"#, want: r#"bad_value header "header" holds no text. | Leave out "header", or write text in "left", "center" or "right", such as {"left": "Harbour survey"}."# },
+        Row { json: r#"["", " "]"#, want: r#"bad_value header "header" holds no text. | Leave out "header", or write text in "left", "center" or "right", such as {"left": "Harbour survey"}."# },
+        Row { json: r#"{"centre": "Harbour survey"}"#, want: r#"unknown_field header.centre This header has no field "centre". | Rename it to "center"."# },
+        Row { json: r#"{"middle": "Harbour survey"}"#, want: r#"unknown_field header.middle This header has no field "middle". | Rename it to "center"."# },
+        Row { json: r#"{"text": "Harbour survey"}"#, want: r#"unknown_field header.text This header has no field "text". | Write it as "left", "center" or "right", for the place where it stands, such as {"left": "Harbour survey"}."# },
+        Row { json: r#"{"content": "Harbour survey"}"#, want: r#"unknown_field header.content This header has no field "content". | Write it as "left", "center" or "right", for the place where it stands, such as {"left": "Harbour survey"}."# },
+        Row { json: r#"{"field": "page_number"}"#, want: r#"unknown_field header.field This header has no field "field". | Write it as "left", "center" or "right", for the place where it stands, such as {"left": "Harbour survey"}."# },
+        Row { json: r#"{"left": {"field": "page_count"}}"#, want: r#"wrong_type header.left "left" must be text in quotes or a list in [ ], not an object. | Put [ ] around it: [{"field": "page_count"}]."# },
+        Row { json: r#"{"left": ["Page ", {"field": "page_numbr"}]}"#, want: r#"bad_value header.left[1].field "field" cannot be "page_numbr". | Write "field": "page_number" instead."# },
+        Row { json: r#"{"left": [{"field": "date"}]}"#, want: r#"bad_value header.left[0].field "field" cannot be "date". | Write "field" as "page_number" or "page_count"."# },
+        Row { json: r#"{"left": [{"field": 1}]}"#, want: r#"wrong_type header.left[0].field "field" must be text in quotes, not a number. | Write "field" as "page_number" or "page_count"."# },
+        Row { json: r#"{"left": [{"feild": "page_count"}]}"#, want: r#"unknown_field header.left[0].feild This page field has no field "feild". | Rename it to "field"."# },
+        Row { json: r#"{"left": [{"field": "page_count", "bold": true, "prefix": "of "}]}"#, want: r#"unknown_field header.left[0].bold This page field has no field "bold". | A field cannot have styles of its own and takes the plain look of the header. Write only {"field": "page_count"}, and any words for it as text next to it, such as "Page ", {"field": "page_count"}.
+unknown_field header.left[0].prefix This page field has no field "prefix". | A field cannot have styles of its own and takes the plain look of the header. Write only {"field": "page_count"}, and any words for it as text next to it, such as "Page ", {"field": "page_count"}."# },
+        Row { json: r#"{"left": [{"text": "Page ", "italic": true, "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"text": "Page ", "italic": true}, {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": "Page ", "field": "date"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write the words and the field as two items next to each other, such as "Page ", {"field": "page_number"}.
+bad_value header.left[0].field "field" cannot be "date". | Write "field" as "page_number" or "page_count"."# },
+    ], "$START\"header\": ", "}")?
+}
+
+test "a span whose text only stands in for its field becomes the field" {
+    check_rows([
+        Row { json: r#"{"left": [{"text": "1", "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": "", "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": " ", "field": "page_count"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"field": "page_count"}."# },
+        Row { json: r#"{"left": [{"text": "101", "field": "page_count"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"field": "page_count"}."# },
+        Row { json: r##"{"left": [{"text": "#", "bold": true, "field": "page_number"}]}"##, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": "Page 1", "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: "Page ", {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": "Page 1", "bold": true, "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"text": "Page ", "bold": true}, {"field": "page_number"}."# },
+        Row { json: r#"{"left": [{"text": "Page 1 of 3", "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: "Page ", {"field": "page_number"}, " of ", {"field": "page_count"}."# },
+        Row { json: r#"{"left": [{"text": " of 3", "field": "page_count"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: " of ", {"field": "page_count"}."# },
+        Row { json: r#"{"left": [{"text": "2026 ", "field": "page_number"}]}"#, want: r#"bad_value header.left[0] This span holds a field, but a field is an item of its own. | Write this in its place: {"text": "2026 "}, {"field": "page_number"}."# },
+    ], "$START\"header\": ", "}")?
+}
+
+test "an item that names a page field in another way gets a fix that shows the field" {
+    check_rows([
+        Row { json: r#"{"left": ["Page ", {"page_number": true}]}"#, want: r#"bad_value header.left[1] This item stands for a page number, but it is not written as a field. | Write this in its place: {"field": "page_number"}."# },
+        Row { json: r#"{"left": ["Page ", {"page_count": 3}]}"#, want: r#"bad_value header.left[1] This item stands for a page count, but it is not written as a field. | Write this in its place: {"field": "page_count"}."# },
+        Row { json: r#"{"left": ["Page ", {"type": "page_number"}]}"#, want: r#"bad_value header.left[1] This item stands for a page number, but it is not written as a field. | Write this in its place: {"field": "page_number"}."# },
+        Row { json: r#"{"left": ["Page ", {"type": "pageCount"}]}"#, want: r#"bad_value header.left[1] This item stands for a page count, but it is not written as a field. | Write this in its place: {"field": "page_count"}."# },
+    ], "$START\"header\": ", "}")?
+}
+
+test "a header or a footer inside the page settings is shown at the top level as the author wrote it" {
+    let long = "\"${"a".repeat(3_000)}\""
+    for (own, shown) in [
+        (r#"{"center": "Gate log"}"#, r#"{"center": "Gate log"}"#), (r#""Gate log""#, r#"{"left": "Gate log"}"#), (r#""Page 1""#, "{\"left\": [\"Page \", $NUMBER]}"),
+        ("{\"left\": $long}", FOOTER), (long, FOOTER), ("{}", FOOTER), ("null", FOOTER), ("7", FOOTER),
+    ] {
+        let found = problems("$START\"page\": {\"footer\": $own}}")?
+        std.r#test.assert_eq_str(own, found.split(" | ")[1], "Put it at the top level, next to \"page\", such as \"page\": {\"size\": \"A4\"}, \"footer\": $shown.")
+        std.r#test.assert_eq_str(own, problems("$START\"page\": {\"size\": \"A4\"}, \"footer\": $shown}")?, "")
+    }
+}
+
+test "a field stands only in a header or a footer" {
+    let refused = "A paragraph cannot hold a field. | Page numbers and page counts stand in the header or the footer, at the top level next to \"content\", such as \"footer\": $FOOTER."
+    check_rows([
+        Row { json: r#"["Page ", {"field": "page_number"}]"#, want: "bad_value content[0].text[1] $refused" },
+        Row { json: r#"[{"field": "date"}]"#, want: "bad_value content[0].text[0] $refused" },
+        Row { json: r#"[{"text": "Page ", "field": "page_number"}]"#, want: "bad_value content[0].text[0] $refused" },
+        Row { json: r#"["Wall", {"footnote": [{"field": "page_number"}]}]"#, want: "bad_value content[0].text[1].footnote[0] ${refused.replace("paragraph", "footnote")}" },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+    assert problems("$BEFORE$PARAGRAPH], \"footer\": $FOOTER}")? == ""
+}
+
+test "a header, a footer or page numbers in the wrong place get a fix that shows the right one" {
+    check_rows([
+        Row { json: r#""page": {"size": "Letter", "header": {"left": "Survey"}, "footer": {"left": "Gate log"}}"#, want: r#"unknown_field page.header This page has no field "header". | Put it at the top level, next to "page", such as "page": {"size": "A4"}, "header": {"left": "Survey"}.
+unknown_field page.footer This page has no field "footer". | Put it at the top level, next to "page", such as "page": {"size": "A4"}, "footer": {"left": "Gate log"}."# },
+        Row { json: r#""page_numbers": true, "pageNumber": 1"#, want: r#"unknown_field page_numbers This document has no field "page_numbers". | For page numbers, write "footer": {"right": ["Page ", {"field": "page_number"}, " of ", {"field": "page_count"}]}.
+unknown_field pageNumber This document has no field "pageNumber". | For page numbers, write "footer": {"right": ["Page ", {"field": "page_number"}, " of ", {"field": "page_count"}]}."# },
+    ], START, "}")?
+    assert problems("$START\"page\": {\"size\": \"A4\"}, \"header\": $HEADER, \"footer\": $FOOTER}")? == ""
+}
+
+test "following a fix for a header word for word is accepted" {
+    for text in [
+        r#""Harbour survey""#, r#"["Page ", {"field": "page_number"}]"#, r#"{"left": {"field": "page_count"}}"#, r#"{"left": [{"text": "Page ", "italic": true, "field": "page_number"}]}"#,
+        r#"{"left": "**Harbour** survey"}"#, r#"{"left": [{"text": "3", "field": "page_number"}]}"#, "7",
+        r#""Page 1""#, r#"["Page 1", " of 3"]"#, r#"{"left": [{"text": "", "field": "page_number"}]}"#, r#"{"left": [{"text": "Page 1", "bold": true, "field": "page_number"}]}"#, r#"{"left": [{"text": "Page 1 of 3", "field": "page_count"}]}"#,
+        r#"{"left": [{"text": "2 / {page}", "field": "page_number"}]}"#, r#"{"left": ["Page ", {"page_number": true}]}"#, r#"{"left": ["of ", {"type": "page_count"}]}"#,
+    ] { std.r#test.assert_msg(check_fixes("$START\"header\": $text}", false)? > 0, text) }
+}

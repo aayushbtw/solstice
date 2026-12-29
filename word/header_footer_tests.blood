@@ -13,7 +13,7 @@ fn doc_between(header: Option<solstice.word.PageText>, footer: Option<solstice.w
 }
 
 fn good_pages(doc: solstice.word.Document) -> Package needs { std.test.Asserts } fails { Fault, Refused } {
-    let p = build_word(doc)?.package
+    let p = build_word(doc, Pictures { by_path: std.BTreeMap.new() })?.package
     assert_checks("built", p, "")
     p
 }
@@ -128,5 +128,18 @@ test "a table in a header or footer has one row, which is not marked as a header
         let longer = whole.clone()
         swap_once(mut longer, part, "</w:tbl>", "$row</w:tbl>")?
         assert_checks("two rows", longer, "$part, $root/w:tbl[1]: a table in a header or footer has 2 rows, not 1.")
+    }
+}
+
+test "a described footer has page number fields that line up on every page size" {
+    let number = "<w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"
+    let count = "<w:fldSimple w:instr=\" NUMPAGES \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"
+    let pages = "<w:r><w:t xml:space=\"preserve\">Page </w:t></w:r>$number<w:r><w:t xml:space=\"preserve\"> of </w:t></w:r>$count"
+    for (page, width) in [("A4\", \"orientation\": \"portrait", 9026u64), ("A4\", \"orientation\": \"landscape", 13958), ("Letter\", \"orientation\": \"portrait", 9360), ("Letter\", \"orientation\": \"landscape", 12960)] {
+        let fields = "\"page\": {\"size\": \"$page\"}, \"header\": {\"center\": [{\"field\": \"page_number\"}]}, \"footer\": {\"left\": \"$LONG_TEXT\", \"right\": [\"Page \", {\"field\": \"page_number\"}, \" of \", {\"field\": \"page_count\"}]}, "
+        let p = build_text(describe(fields, r#"{"type": "paragraph", "text": "a"}"#))?.package
+        assert_checks(page, p, "")
+        std.r#test.assert_eq_str(page, inside_root(p, "word/header1.xml")?, styled("Header", "<w:jc w:val=\"center\"/>", number))
+        std.r#test.assert_eq_str(page, inside_root(p, "word/footer1.xml")?, styled("Footer", "<w:tabs><w:tab w:val=\"right\" w:pos=\"$width\"/></w:tabs>", "${run_of(LONG_TEXT)}<w:r><w:tab/></w:r>$pages"))
     }
 }
