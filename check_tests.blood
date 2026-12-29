@@ -131,7 +131,16 @@ test "a part is read by its content type, whatever its name" {
     assert [p.detail.clone() for p in report.problems] == ["tea", "Ada"]
 }
 
-fn unchecked(r: Report) -> Vec<(str, str)> { [(n.part.clone(), n.reason.clone()) for n in r.not_checked] }
+const REST: str = "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings."
+
+fn unchecked(r: Report) -> Vec<(str, str)> needs { std.test.Asserts } {
+    let all = [(n.part.clone(), n.reason.clone()) for n in r.not_checked]
+    assert !all.is_empty() && all[all.len() - 1] == ("", REST)
+    all.truncate(all.len() - 1)
+    all
+}
+
+fn reasons(r: Report) -> Vec<str> needs { std.test.Asserts } { [n.1.clone() for n in unchecked(r)] }
 
 fn variable(name: str, value: str) -> str { "<w:docVar w:name=\"$name\" w:val=\"$value\"/>" }
 
@@ -204,7 +213,7 @@ test "a bare template name and custom parts without values say nothing" {
     for properties in ["", "${testdata.custom_property("_AuthorEmail", " ")}${testdata.custom_property("Checked by", "")}"] {
         for template in ["Normal.dotm", "Picnic%20plan.dotx"] {
             let report = check_with([testdata.custom(properties), settings.clone(), testdata.template_rels(template)])?
-            assert report.exit == 0 && report.not_checked.is_empty()
+            assert report.exit == 0 && unchecked(report).is_empty()
         }
     }
 }
@@ -219,7 +228,7 @@ test "a template path is reported as written, whatever its target mode" {
         for mode in ["", " TargetMode=\"Internal\""] {
             for text in [external.text.clone(), external.text.replace(" TargetMode=\"External\"", mode)] {
                 let report = check_with([testdata.settings("<w:attachedTemplate r:id=\"rId1\"/>"), testdata.Part { path: external.path.clone(), text: text.clone() }])?
-                assert report.exit == 1 && report.not_checked.is_empty()
+                assert report.exit == 1 && unchecked(report).is_empty()
                 assert [(p.kind.clone(), p.severity.clone(), p.part.clone(), p.detail.clone()) for p in report.problems] == [("template_path", "warning", "word/settings.xml", target.clone())]
                 assert report.problems[0].message == "The document names its template as \"$target\", a path that can hold a user or server name."
                 assert report.problems[0].fix == "If the path must not be shared, attach the Normal template in Word under Developer > Document Template, or remove w:attachedTemplate from word/settings.xml and its relationship from word/_rels/settings.xml.rels."
@@ -236,6 +245,75 @@ test "the template of the building blocks is reported on their own settings" {
     ])?
     assert [p.part.clone() for p in report.problems] == ["word/glossary/settings.xml"]
     assert report.problems[0].fix.ends_with("from word/glossary/_rels/settings.xml.rels.")
+}
+
+const MERGE: str = "Solstice does not check the rest of the mail merge settings, such as the connection, the query and the list of recipients, which can hold a path, a name or a password."
+
+test "a clean file exits 0 and names only what Solstice never looks at" {
+    let report = check_with([])?
+    assert report.exit == 0 && report.problems.is_empty() && unchecked(report).is_empty()
+}
+
+test "a mail merge path is reported once as written, for the data and for its header" {
+    for target in ["C:\\Users\\sam.sample\\Rowers%20list.csv", "\\\\harbour\\share\\Rowers.csv", "file:///C:\\Users\\sam.sample\\Rowers.csv", "C%3A%5CUsers%5Csam%5CRowers.csv", "sub%2FRowers.csv"] {
+        let twice = "${testdata.external("rId1", "mailMergeSource", target)}${testdata.external("rId2", "mailMergeSource", target)}"
+        let both = "${testdata.external("rId1", "mailMergeSource", target)}${testdata.external("rId2", "mailMergeHeaderSource", target)}"
+        for links in [testdata.external("rId1", "mailMergeSource", target), testdata.external("rId1", "mailMergeHeaderSource", target), twice, both] {
+            let report = check_with([testdata.settings("<w:mailMerge/>"), testdata.settings_rels(links)])?
+            assert report.exit == 1 && unchecked(report) == [("word/settings.xml", MERGE)]
+            assert [(p.kind.clone(), p.severity.clone(), p.part.clone(), p.detail.clone()) for p in report.problems] == [("mail_merge_source", "warning", "word/settings.xml", target.clone())]
+            assert report.problems[0].message == "The document names its mail merge data as \"$target\", a path that can hold a user or server name."
+            assert report.problems[0].fix == "If the path must not be shared, choose Normal Word Document in Word under Mailings > Start Mail Merge, or remove w:mailMerge from word/settings.xml and its relationships from word/_rels/settings.xml.rels."
+        }
+    }
+}
+
+test "different mail merge paths are each reported, after the template" {
+    let links = "${testdata.external("rId1", "mailMergeHeaderSource", "lists/head.csv")}${testdata.external("rId2", "mailMergeSource", "lists/rowers.csv")}${testdata.external("rId3", "attachedTemplate", "lists/plan.dotx")}"
+    let report = check_with([testdata.settings("<w:mailMerge/>"), testdata.settings_rels(links)])?
+    assert [p.detail.clone() for p in report.problems] == ["lists/plan.dotx", "lists/rowers.csv", "lists/head.csv"]
+    assert unchecked(report) == [("word/settings.xml", MERGE)]
+}
+
+test "a mail merge path is found in every settings part, linked or not, and Strict too" {
+    let part = testdata.settings("<w:mailMerge/>")
+    let strict = part.text.replace(WORD, "http://purl.oclc.org/ooxml/wordprocessingml/main")
+    let links = testdata.settings_rels(testdata.external("rId1", "mailMergeSource", "https://example.com/rowers.csv")).text
+    let strict_links = links.replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource", "http://purl.oclc.org/ooxml/officeDocument/relationships/mailMergeSource")
+    assert strict != part.text && strict_links != links
+    let link = testdata.document_rels(testdata.rel("rId2", "settings", "settings.xml"))
+    for (folder, text, targets) in [("word", part.text.clone(), links.clone()), ("word", strict, strict_links), ("word/glossary", part.text.clone(), links.clone())] {
+        for rels in [link.clone(), testdata.document_rels("")] {
+            let report = check_with([
+                testdata.Part { path: "$folder/settings.xml", text: text.clone() }, testdata.Part { path: "$folder/_rels/settings.xml.rels", text: targets.clone() }, rels.clone(),
+            ])?
+            assert [(p.kind.clone(), p.part.clone()) for p in report.problems] == [("mail_merge_source", "$folder/settings.xml")]
+            assert report.problems[0].fix.ends_with("from $folder/settings.xml and its relationships from $folder/_rels/settings.xml.rels.")
+            assert unchecked(report) == [("$folder/settings.xml", MERGE)]
+        }
+    }
+}
+
+test "mail merge settings without a path are named once as not checked" {
+    let merge = "<w:mailMerge/>"
+    for (inner, links) in [
+        (merge.clone(), ""), (copies(merge, "", ""), ""), (copies("", "", merge), ""), (copies(merge, "", merge), ""),
+        ("", testdata.external("rId1", "mailMergeSource", "Rowers%20list.csv")), ("", testdata.external("rId1", "mailMergeHeaderSource", "Rowers.csv")),
+        ("", testdata.rel("rId1", "recipientData", "recipientData.xml")), (merge.clone(), testdata.external("rId1", "mailMergeSource", "Rowers.csv")),
+    ] {
+        let report = check_with([testdata.settings(inner), testdata.settings_rels(links)])?
+        assert report.exit == 0 && report.problems.is_empty()
+        assert unchecked(report) == [("word/settings.xml", MERGE)]
+    }
+    let bare = check_with([testdata.settings(merge)])?
+    assert bare.exit == 0 && unchecked(bare) == [("word/settings.xml", MERGE)]
+}
+
+test "the connection, the query and the udl of a mail merge are never printed" {
+    let inner = "<w:mailMerge><w:connectString w:val=\"Server=harbour;Password=invented-pass\"/><w:query w:val=\"SELECT invented-query\"/><w:odso><w:udl w:val=\"Password=invented-udl\"/></w:odso></w:mailMerge>"
+    let report = check_with([testdata.settings(inner), testdata.settings_rels(testdata.external("rId1", "mailMergeSource", "https://example.com/rowers.csv"))])?
+    assert report.exit == 1 && unchecked(report) == [("word/settings.xml", MERGE)]
+    for output in [report.json(), report.text()] { assert !output.contains("invented") && !output.contains("harbour") }
 }
 
 test "a thumbnail is named once as not checked, linked or not" {
@@ -312,13 +390,13 @@ test "a hidden equation is reported, and hiding by a table style is named as not
     let sheet = testdata.styles(testdata.style("table", "Grid", "<w:rPr><w:vanish/></w:rPr>"))
     let report = check_with([sheet, body(testdata.para("", equation))])?
     assert report.problems.len() == 1 && report.problems[0].detail == "x+1"
-    assert [n.part.clone() for n in report.not_checked] == ["word/styles.xml"]
+    assert [n.0.clone() for n in unchecked(report)] == ["word/styles.xml"]
 }
 
 test "a hidden table row is reported by its hidden runs only" {
     let report = check_with([body("<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc>${testdata.para("", "${testdata.run("<w:vanish/>", "unseen")}${testdata.run("", "seen")}")}</w:tc></w:tr></w:tbl>")])?
     assert [(p.kind.clone(), p.detail.clone()) for p in report.problems] == [("hidden_text", "unseen")]
-    assert report.not_checked.is_empty()
+    assert unchecked(report).is_empty()
 }
 
 test "only building blocks that are not placeholder text are named as not checked" {
@@ -327,7 +405,7 @@ test "only building blocks that are not placeholder text are named as not checke
     let without = "<w:docPart><w:docPartPr/><w:docPartBody>$control</w:docPartBody></w:docPart>"
     for (blocks, named) in [("", false), (placeholder.clone(), false), ("$placeholder${testdata.block("coverPg", control)}$placeholder", true), ("$placeholder$without", true)] {
         let report = check_with([testdata.glossary(blocks)])?
-        std.r#test.assert_eq(blocks, report.not_checked.len(), if named { 1 } else { 0 })
+        std.r#test.assert_eq(blocks, unchecked(report).len(), if named { 1 } else { 0 })
         assert report.exit == 0
     }
 }
@@ -349,8 +427,7 @@ test "building blocks never use the styles of the main document, wherever they a
     for (path, is_read) in [("word/Glossary/document.xml", true), ("glossary/document.xml", true), ("word/blocks/document.xml", false)] {
         let report = check_with([sheet.clone(), testdata.Part { path: path.clone(), text: blocks.text.clone() }])?
         std.r#test.assert_eq_str(path, std.text.join([p.detail.clone() for p in report.problems], ","), if is_read { "six" } else { "" })
-        let reasons = std.text.join([n.reason.clone() for n in report.not_checked], ",")
-        std.r#test.assert_eq_str(path, reasons, if is_read { "" } else { "Solstice does not read building blocks outside a glossary folder." })
+        std.r#test.assert_eq_str(path, std.text.join(reasons(report), ","), if is_read { "" } else { "Solstice does not read building blocks outside a glossary folder." })
     }
 }
 
@@ -373,7 +450,7 @@ test "a change, comment or hidden text that only a later copy has is named once 
         ("${copies("", "", ins)}${copies("", "", hidden)}", true), ("$ins${copies("", "", "")}", false),
     ] {
         let report = check_with([body(testdata.para("", inner))])?
-        std.r#test.assert_eq(inner, report.not_checked.len(), if named { 1 } else { 0 })
+        std.r#test.assert_eq(inner, unchecked(report).len(), if named { 1 } else { 0 })
     }
 }
 
@@ -423,13 +500,24 @@ test "names in an embedded file come last, and the fix says where they are" {
     assert named.part == "word/embeddings/sheet1.xlsx" && named.severity == "warning"
     assert named.message == "The document properties of this embedded file name \"Sam Sample\" in cp:lastModifiedBy."
     assert named.fix == "If the name must not be shared, empty the cp:lastModifiedBy element in docProps/core.xml inside word/embeddings/sheet1.xlsx."
-    assert [(n.part.clone(), n.reason.clone()) for n in report.not_checked] == [("word/embeddings/sheet1.xlsx", READ)]
+    assert unchecked(report) == [("word/embeddings/sheet1.xlsx", READ)]
+}
+
+test "an embeddings folder is found at the root, in any case and percent-encoded" {
+    let book = workbook("<dc:creator>Ada</dc:creator>", "")?.to_bytes()
+    for (path, is_read) in [("embeddings/sheet1.xlsx", true), ("word/Embeddings/sheet1.xlsx", true), ("word/%65mbeddings/sheet1.xlsx", true), ("word/objects/sheet1.xlsx", false)] {
+        let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "" })?)?
+        archive.put(path, book, .Deflated)?
+        let report = check("made.docx", archive.to_bytes())
+        std.r#test.assert_eq_str(path, std.text.join(["${p.kind} ${p.part}" for p in report.problems], ","), if is_read { "author_name $path" } else { "" })
+        std.r#test.assert_eq_str(path, std.text.join(["${n.0} ${n.1}" for n in unchecked(report)], ","), if is_read { "$path $READ" } else { "" })
+    }
 }
 
 test "an embedded file whose properties are blank names nobody" {
     let report = check_embedded([workbook("<dc:creator> \n</dc:creator><cp:lastModifiedBy/>", "<Company> </Company>")?.to_bytes()])?
     assert report.exit == 0 && report.problems.is_empty()
-    assert [n.reason.clone() for n in report.not_checked] == [READ]
+    assert reasons(report) == [READ]
 }
 
 test "the properties of a Strict workbook are found by their own relationship" {
@@ -477,7 +565,7 @@ test "an embedded file that cannot be read is named as such, and the next one is
     ] {
         let report = check_embedded([bad.clone(), named.clone()])?
         assert [(p.part.clone(), p.detail.clone()) for p in report.problems] == [("word/embeddings/1.xlsx", "Ada")]
-        assert [n.reason.clone() for n in report.not_checked] == [NOT_READ, READ]
+        assert reasons(report) == [NOT_READ, READ]
         assert check_embedded([bad.clone()])?.exit == 0
     }
 }
@@ -506,10 +594,10 @@ test "names found before the properties of an embedded file fail are still repor
 test "embedded files share one budget, which damaged ones use up too" {
     let named = workbook("<dc:creator>Ada</dc:creator>", "")?.to_bytes()
     let half = overstated(9_000_000)?
-    assert [n.reason.clone() for n in check_embedded([half.clone(), named.clone()])?.not_checked] == [PARTLY_READ, READ]
+    assert reasons(check_embedded([half.clone(), named.clone()])?) == [PARTLY_READ, READ]
     let report = check_embedded([named.clone(), half.clone(), half, named])?
     assert [p.part.clone() for p in report.problems] == ["word/embeddings/0.xlsx", "word/embeddings/1.xlsx", "word/embeddings/2.xlsx"]
-    assert [n.reason.clone() for n in report.not_checked] == [READ, PARTLY_READ, PARTLY_READ, NOT_READ]
+    assert reasons(report) == [READ, PARTLY_READ, PARTLY_READ, NOT_READ]
 }
 
 test "content that Solstice does not read is named and does not change the exit status" {
@@ -518,5 +606,5 @@ test "content that Solstice does not read is named and does not change the exit 
         body("<w:altChunk xmlns:r=\"urn:r\" r:id=\"rId9\"/>"),
     ])?
     assert report.exit == 0
-    assert [n.part.clone() for n in report.not_checked] == ["word/embeddings/sheet1.xlsx", "word/document.xml"]
+    assert [n.0.clone() for n in unchecked(report)] == ["word/embeddings/sheet1.xlsx", "word/document.xml"]
 }

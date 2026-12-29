@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The document text is clean, but the settings link twice to a mail merge list by a path that holds a user name.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "mail_merge_source",
+      "part": "word/settings.xml",
+      "detail": "file:///C:\\Users\\sam.sample\\Lists\\Rowers.csv"
+    }
+  ]
+}

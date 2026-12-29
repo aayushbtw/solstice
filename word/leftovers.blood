@@ -16,6 +16,7 @@ enum Kind {
     CustomName { name: str, inner: str }
     Person
     TemplatePath { rels: str }
+    MailMergeSource { rels: str }
 }
 
 struct Found { kind: Kind, paragraph: Option<u64> = .None, detail: str = "" }
@@ -386,6 +387,13 @@ fn problem(part: str, f: Found) -> solstice.Problem {
                 "If the path must not be shared, attach the Normal template in Word under Developer > Document Template, or remove w:attachedTemplate from $part and its relationship from $rels.",
             )
         },
+        .MailMergeSource { rels } => {
+            severity = "warning"
+            (
+                "mail_merge_source", "The document names its mail merge data as ${quoted_path(f.detail)}, a path that can hold a user or server name.",
+                "If the path must not be shared, choose Normal Word Document in Word under Mailings > Start Mail Merge, or remove w:mailMerge from $part and its relationships from $rels.",
+            )
+        },
     }
     solstice.Problem { check: "leftovers", kind, part: part.clone(), paragraph: f.paragraph, detail: f.detail.clone(), severity, message, fix }
 }
@@ -443,9 +451,10 @@ fn read_custom(part: str, move data: Vec<u8>, inner: str, mut found: Vec<Found>)
     others
 }
 
-/// The names of the document variables in a settings part that have a value.
-fn read_variables(part: str, move data: Vec<u8>) -> Vec<str> fails { solstice.Fault } {
-    let names: Vec<str> = []
+struct Settings { variables: Vec<str> = [], merges: bool = false }
+
+fn read_settings(part: str, move data: Vec<u8>) -> Settings fails { solstice.Fault } {
+    let settings = Settings {}
     let reader = solstice.Reader.new(part, move data)?
     while true {
         match reader.next()? {
@@ -453,30 +462,37 @@ fn read_variables(part: str, move data: Vec<u8>) -> Vec<str> fails { solstice.Fa
             .Open => {
                 let tag = reader.tag()
                 if tag.named(.Word, "docVar") && tag.attr(.Word, "val").trim() != "" {
-                    names.push(tag.attr(.Word, "name").to_owned())
+                    settings.variables.push(tag.attr(.Word, "name").to_owned())
                 }
+                if tag.named(.Word, "mailMerge") { settings.merges = true }
             },
             .Close | .Text { .. } => {},
         }
     }
-    names
+    settings
 }
 
-/// Whether a template target is more than a bare file name, also when its separators are percent-encoded.
 fn is_path(target: str) -> bool {
     let plain = ""
     std.enc.push_percent_decode_lossy(mut plain, target)
     plain.contains("/") || plain.contains("\\") || plain.contains(":")
 }
 
-/// The templates of a settings part that are more than a bare file name.
-fn template_paths(package: solstice.Package, part: str) -> Vec<Found> fails { solstice.Fault } {
+fn settings_paths(package: solstice.Package, part: str, mut merges: bool) -> Vec<Found> fails { solstice.Fault } {
     let .Some(i) = package.find(solstice.rels_of(part)) else { return [] }
     let rels = package.name(i)
-    [
+    let found = [
         Found { kind: .TemplatePath { rels: rels.clone() }, detail: target.clone() } for target in package.raw_targets(i, "attachedTemplate")?
         if is_path(target)
     ]
+    let sources = package.raw_targets(i, "mailMergeSource")?
+    sources.append_move(package.raw_targets(i, "mailMergeHeaderSource")?)
+    if !sources.is_empty() || !package.raw_targets(i, "recipientData")?.is_empty() { merges = true }
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for target in sources {
+        if is_path(target) && seen.insert(target.clone()) { found.push(Found { kind: .MailMergeSource { rels: rels.clone() }, detail: target.clone() }) }
+    }
+    found
 }
 
 fn add_unchecked(mut not_checked: Vec<solstice.NotChecked>, part: str, what: str, names: Vec<str>) {
@@ -604,7 +620,7 @@ fn embedded_names(package: solstice.Package, mut not_checked: Vec<solstice.NotCh
     let left = MAX_EMBEDDED_BYTES
     for i in 0..package.len() {
         let part = package.name(i)
-        if !part.contains("/embeddings/") { continue }
+        if !solstice.same_name("/$part").contains("/embeddings/") { continue }
         let names: Vec<Found> = []
         let read_all = left > 0 && try { read_embedded(package.read_xml(i)?, mut left, mut names)? } catch { solstice.Fault { .. } => false }
         let reason = if read_all {
@@ -632,7 +648,7 @@ fn add_thumbnails(package: solstice.Package, mut not_checked: Vec<solstice.NotCh
     }
 }
 
-/// Tracked changes, comments, hidden text, template paths and the names of people and companies in every part that can hold them, linked or not.
+/// Tracked changes, comments, hidden text, paths of templates and mail merge sources, and the names of people and companies in every part that can hold them, linked or not.
 pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> fails { solstice.Fault } {
     let package = doc.package
     let embedded = embedded_names(package, mut not_checked)
@@ -672,8 +688,12 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
                     add_unchecked(mut not_checked, part, "these custom properties", others)
                 },
                 .Word => {
-                    add_unchecked(mut not_checked, part, "the document variables in this part", read_variables(part, move data)?)
-                    all = template_paths(package, part)?
+                    let settings = read_settings(part, move data)?
+                    add_unchecked(mut not_checked, part, "the document variables in this part", settings.variables)
+                    all = settings_paths(package, part, mut settings.merges)?
+                    if settings.merges {
+                        not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason: "Solstice does not check the rest of the mail merge settings, such as the connection, the query and the list of recipients, which can hold a path, a name or a password." })
+                    }
                 },
                 _ => read_properties(part, move data, "", mut all)?,
             }
@@ -681,6 +701,7 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
         }
     }
     add_thumbnails(package, mut not_checked)?
+    not_checked.push(solstice.NotChecked { check: "leftovers", reason: "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings." })
     problems.append_move(embedded)
     problems
 }

@@ -160,9 +160,13 @@ fn settings(inner: str) -> Part {
     Part { path: "word/settings.xml", text: "$XML<w:settings xmlns:w=\"$W\" xmlns:r=\"$OFFICE_RELS\">$inner</w:settings>" }
 }
 
-fn template_rels(target: str) -> Part {
-    rels("word/_rels/settings.xml.rels", "<Relationship Id=\"rId1\" Type=\"$OFFICE_RELS/attachedTemplate\" Target=\"$target\" TargetMode=\"External\"/>")
+fn external(id: str, kind: str, target: str) -> str {
+    "<Relationship Id=\"$id\" Type=\"$OFFICE_RELS/$kind\" Target=\"$target\" TargetMode=\"External\"/>"
 }
+
+fn settings_rels(inner: str) -> Part { rels("word/_rels/settings.xml.rels", inner) }
+
+fn template_rels(target: str) -> Part { settings_rels(external("rId1", "attachedTemplate", target)) }
 
 /// An Excel workbook embedded in the document, with these core and extended properties.
 fn workbook(core_properties: str, app_properties: str) -> Part {
@@ -391,6 +395,16 @@ fn leftovers() -> Vec<Case> {
                 template_rels("file:///C:\\Users\\sam.sample\\Templates\\Picnic.dotx"),
             ],
             problems: [Problem { check: "leftovers", kind: "template_path", part: "word/settings.xml", detail: "file:///C:\\Users\\sam.sample\\Templates\\Picnic.dotx" }],
+        },
+        Case {
+            check: "leftovers", name: "mail_merge_source",
+            why: "The document text is clean, but the settings link twice to a mail merge list by a path that holds a user name.",
+            parts: [
+                document_rels(rel("rId2", "settings", "settings.xml")),
+                settings("<w:mailMerge><w:mainDocumentType w:val=\"formLetters\"/><w:dataType w:val=\"textFile\"/><w:dataSource r:id=\"rId1\"/><w:odso><w:src r:id=\"rId2\"/></w:odso></w:mailMerge>"),
+                settings_rels(std.text.join([external(id, "mailMergeSource", "file:///C:\\Users\\sam.sample\\Lists\\Rowers.csv") for id in ["rId1", "rId2"]], "")),
+            ],
+            problems: [Problem { check: "leftovers", kind: "mail_merge_source", part: "word/settings.xml", detail: "file:///C:\\Users\\sam.sample\\Lists\\Rowers.csv" }],
         },
         Case {
             check: "leftovers", name: "embedded_workbook",

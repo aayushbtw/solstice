@@ -40,7 +40,7 @@ test "both themes pass the file checks, alone and in a document that uses every 
         let p = themed("Harbour survey", "en-GB", theme, .None)?
         assert_checks("empty", p, "")
         let report = check("built.docx", p.archive.to_bytes())
-        std.r#test.assert_eq_str("report", report.text(), "built.docx: no problems. Checked: opens, leftovers.\n")
+        std.r#test.assert_eq_str("report", report.text(), "not checked: leftovers: $REST\nbuilt.docx: no problems. Checked: opens, leftovers.\n")
         assert report.exit == 0
         swap_once(mut p, "word/document.xml", "<w:p/>", one_line(EVERY_STYLE))?
         assert_checks("every style", p, "")
