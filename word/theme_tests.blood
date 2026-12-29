@@ -1,0 +1,143 @@
+namespace solstice
+
+const EVERY_STYLE: str = """
+    <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Harbour survey</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t>The state of the walls</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="1" w:name="findings"/><w:r><w:t>Findings</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>
+    <w:p><w:r><w:t>The north wall leans toward the water, and the crack beside the gate has grown since the last survey. The south wall is dry along its whole length.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>North wall</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>The gate</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>Hinges</w:t></w:r></w:p>
+    <w:p><w:r><w:t xml:space="preserve">See the </w:t></w:r><w:hyperlink w:anchor="findings"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>findings</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>The north wall in May</w:t></w:r></w:p>
+    """
+
+const THEMES: [solstice.word.Theme; 2] = [.Clean, .Classic]
+
+fn color_slots() -> Vec<(str, str)> { [("accent1", "a:accent1"), ("text2", "a:dk2"), ("hyperlink", "a:hlink")] }
+
+fn built(theme: solstice.word.Theme, language: str, accent: Option<solstice.word.Color>) -> Built fails { Fault, Refused } {
+    read_built(themed("Harbour survey", language, theme, accent)?.archive.to_bytes())?
+}
+
+fn value_under(b: Built, s: NodeAt, path: Vec<str>, name: str) -> str { if b.under(s, path) is .Some(found) { b.value(found, name) } else { "" } }
+
+fn slot_value(b: Built, element: str) -> str {
+    if b.all(element).get_cloned(0) is .Some(s) { value_under(b, s, ["a:srgbClr"], "val") } else { "" }
+}
+
+fn color_from(hex: str) -> solstice.word.Color {
+    let parts = [(std.enc.hex_nibble(hex.byte(i)) ?? 0) * 16 + (std.enc.hex_nibble(hex.byte(i + 1)) ?? 0) for i in [0u64, 2, 4]]
+    solstice.word.Color { r: parts[0], g: parts[1], b: parts[2] }
+}
+
+test "both themes pass the file checks, alone and in a document that uses every style" {
+    for theme in THEMES {
+        let p = themed("Harbour survey", "en-GB", theme, .None)?
+        assert_checks("empty", p, "")
+        let report = check("built.docx", p.archive.to_bytes())
+        std.r#test.assert_eq_str("report", report.text(), "built.docx: no problems. Checked: opens, leftovers.\n")
+        assert report.exit == 0
+        swap_once(mut p, "word/document.xml", "<w:p/>", one_line(EVERY_STYLE))?
+        assert_checks("every style", p, "")
+    }
+}
+
+test "the styles have Word's names and ids, and headings stay with the next paragraph" {
+    let want: Vec<str> = [
+        "paragraph Title|Title|Normal|Normal|10||next", "paragraph Subtitle|Subtitle|Normal|Normal|11||next",
+        "paragraph Heading1|heading 1|Normal|Normal|9|0|next lines", "paragraph Heading2|heading 2|Normal|Normal|9|1|next lines",
+        "paragraph Heading3|heading 3|Normal|Normal|9|2|next lines", "paragraph Heading4|heading 4|Normal|Normal|9|3|next lines",
+        "paragraph Caption|caption|Normal|Normal|35||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
+    ]
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let got: Vec<str> = []
+        for s in b.all("w:style") {
+            if b.value(s, "w:default") == "1" { continue }
+            let id = b.value(s, "w:styleId")
+            let keeps: Vec<str> = []
+            if b.under(s, ["w:pPr", "w:keepNext"]).is_some() { keeps.push("next") }
+            if b.under(s, ["w:pPr", "w:keepLines"]).is_some() { keeps.push("lines") }
+            got.push("${b.value(s, "w:type")} $id|${b.val(s, "w:name")}|${b.val(s, "w:basedOn")}|${b.val(s, "w:next")}|${b.val(s, "w:uiPriority")}|${style_level(b, id)}|${std.text.join(keeps, " ")}")
+        }
+        std.r#test.assert_eq_str("styles", std.text.join(got, "\n"), std.text.join(want, "\n"))
+    }
+}
+
+test "an accent colour reaches every heading and link, and the theme's own is gone" {
+    for theme in THEMES {
+        let own = slot_value(built(theme, "en-GB", .None)?, "a:accent1")
+        let p = themed("Harbour survey", "en-GB", theme, .Some(solstice.word.Color { r: 0x0A, g: 0x5C, b: 0x36 }))?
+        let b = read_built(p.archive.to_bytes())?
+        assert slot_value(b, "a:accent1") == "0A5C36" && slot_value(b, "a:hlink") == "0A5C36"
+        let changed = [b.value(s, "w:styleId") for s in b.all("w:style") if value_under(b, s, ["w:rPr", "w:color"], "w:val") == "0A5C36"]
+        assert changed == ["Heading1", "Heading2", "Heading3", "Heading4", "Hyperlink"]
+        for part in b.parts { std.r#test.assert_msg(!part_text(p, part.name)?.contains(own), "${part.name} holds $own") }
+    }
+}
+
+test "fonts and colours of the styles come from the theme part" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let colors = b.all("w:color")
+        assert colors.len() == 7
+        for s in colors {
+            let elements = [c.1.clone() for c in color_slots() if c.0 == b.value(s, "w:themeColor")]
+            assert elements.len() == 1
+            std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), slot_value(b, elements[0]))
+        }
+        let fonts = b.all("w:rFonts")
+        assert fonts.len() == 6
+        for s in fonts { assert b.node(s).attributes.len() == 4 && b.node(s).attributes.all({ a => a.0.ends_with("heme") }) }
+    }
+}
+
+test "the language is set for Latin, East Asian and complex scripts" {
+    for theme in THEMES {
+        for language in ["en-GB", "th-TH"] {
+            let b = built(theme, language, .None)?
+            for name in ["w:val", "w:eastAsia", "w:bidi"] {
+                std.r#test.assert_eq_str("w:lang $name", value_under(b, b.all("w:rPrDefault")[0], ["w:rPr", "w:lang"], name), language)
+                std.r#test.assert_eq_str("w:themeFontLang $name", b.value(b.all("w:themeFontLang")[0], name), language)
+            }
+        }
+    }
+}
+
+test "bold, italic and sizes also apply to complex scripts" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        for (name, twin) in [("w:b", "w:bCs"), ("w:i", "w:iCs"), ("w:sz", "w:szCs")] {
+            assert !b.all(name).is_empty()
+            assert b.all(name).len() == b.all(twin).len()
+            for s in b.all(name) {
+                assert b.child(b.parent(s), twin).is_some()
+                std.r#test.assert_eq_str(b.fault(s, twin), b.val(b.parent(s), twin), b.value(s, "w:val"))
+            }
+        }
+    }
+}
+
+test "every text colour is readable on white and on the darkest fill" {
+    let white = solstice.word.Color { r: 0xFF, g: 0xFF, b: 0xFF }
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let inks = [b.value(s, "w:val") for s in b.all("w:color")]
+        inks.push(slot_value(b, "a:dk1"))
+        inks.push(slot_value(b, "a:folHlink"))
+        for hex in inks {
+            for fill in [white, solstice.word.DARKEST_FILL] {
+                std.r#test.assert_msg(solstice.word.contrast(color_from(hex), fill) >= solstice.word.MIN_CONTRAST, "$hex is too pale")
+            }
+        }
+        let light = color_from(slot_value(b, "a:lt2"))
+        assert solstice.word.contrast(light, white) <= solstice.word.contrast(solstice.word.DARKEST_FILL, white)
+    }
+}
+
+test "a themed package has the same bytes every time" {
+    for theme in THEMES {
+        assert themed("a", "en-GB", theme, .None)?.archive.to_bytes() == themed("a", "en-GB", theme, .None)?.archive.to_bytes()
+    }
+}
