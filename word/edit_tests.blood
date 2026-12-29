@@ -22,6 +22,11 @@ priv fn box(inner: str) -> str {
     "<w:r><mc:AlternateContent><mc:Choice Requires=\"n\"><w:drawing><n:box><w:txbxContent>$inner</w:txbxContent></n:box></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>$inner</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
 }
 
+/// A run whose text has a first copy and a fallback copy.
+priv fn copies(first: str, fallback: str) -> str {
+    "<w:r><mc:AlternateContent><mc:Choice Requires=\"n\"><w:t>$first</w:t></mc:Choice><mc:Fallback><w:t>$fallback</w:t></mc:Fallback></mc:AlternateContent></w:r>"
+}
+
 priv fn edit_parts(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> Edited fails { zip.Error, std.sys.IoError, solstice.Fault } {
     let data = solstice.testdata.docx(solstice.testdata.Case { check: "", name: "", why: "", parts: parts.clone() })?
     let was = zip.Archive.from_bytes(data)?
@@ -68,7 +73,6 @@ test "text is replaced across runs, cells and links, and formatting stays" {
         ("two cells", table("red"), "redgate", "x", table("red"), 0),
         ("two paragraphs", "${p(r("red"))}${p(r("gate"))}", "redgate", "x", "${p(r("red"))}${p(r("gate"))}", 0),
         ("link edge", p("${r("the ")}${link("red")}${r("gate")}"), "redgate", "bluegate", p("${r("the ")}${link("blue")}${r("gate")}"), 1),
-        ("no paragraph", r("red"), "red", "blue", r("red"), 0),
     ])?
 }
 
@@ -108,8 +112,16 @@ test "both copies of a text box are edited, one is counted, and it splits the te
     assert_edits([
         ("inside", around("a redgate"), "redgate", "blue", around("a blue"), 1),
         ("around", around("in"), "redgate", "x", around("in"), 0),
+        ("in a run", between("red", copies("a redgate", "a redgate")), "redgate", "blue", between("red", copies("a blue", "a blue")), 1),
+        ("around a run", between("red", copies("in", "in")), "redgate", "x", between("red", copies("in", "in")), 0),
         ("after", p("${box(p(r("in")))}${r("red")}${r("gate")}"), "redgate", "redgoat", p("${box(p(r("in")))}${r("red")}${r("goat")}"), 1),
     ])?
+}
+
+test "text that is only in a fallback copy is refused with that reason" {
+    let e = edit_body(p(copies("in", "red")), [("red", "blue"), ("in", "out"), ("gate", "x")])?
+    assert e.out is .None && [c.count for c in e.report.edits] == [0, 1, 0]
+    assert ["${q.kind} ${q.edit ?? 0} ${q.message.contains("mc:Fallback")}" for q in e.report.problems] == ["not_found 1 true", "not_found 3 false"]
 }
 
 test "tracked deletions are not searched, and a match spans them" {
@@ -143,7 +155,10 @@ test "field results are edited, and field codes are not" {
 test "content that Word fills or shows in its own way is skipped and named" {
     let bound: fn(str) -> str = { content => "<w:sdt><w:sdtPr><n:dataBinding/></w:sdtPr><w:sdtContent>$content</w:sdtContent></w:sdt>" }
     let math = "<m:oMath><m:r><m:t>red</m:t></m:r></m:oMath>"
+    let stray = "Solstice does not search text that is not directly in a run in a paragraph, or that holds other elements."
     let cases: Vec<(str, str, str)> = [
+        ("subdocument", "<w:subDoc/>", "Solstice does not search subdocuments."),
+        ("outside a run", "<w:t>red</w:t>", stray.clone()), ("holds an element", "<w:r><w:t>red<n:odd/></w:t></w:r>", stray.clone()),
         ("bound", bound(r("red")).clone(), "Solstice does not search content controls whose text Word loads from another part."),
         ("equation", math.clone(), "Solstice does not search equations."), ("equations", "<m:oMathPara>$math</m:oMathPara>", "Solstice does not search equations."),
         ("drawing", "<w:r><w:drawing><a:p><a:r><a:t>red</a:t></a:r></a:p></w:drawing></w:r>", "Solstice does not search text inside drawings, other than text boxes."),
@@ -156,7 +171,10 @@ test "content that Word fills or shows in its own way is skipped and named" {
     }
     let block = bound(p(r("red")))
     assert assert_edit("bound block", "$block${p(r("red"))}", "red", "blue", "$block${p(r("blue"))}", 1)?.len() == 1
-    let empty = "${bound("<w:r/>")}<m:oMath/><w:r><w:pict><v:textpath string=\"\"/></w:pict></w:r>"
+    for outside in [r("red"), p("<w:bookmarkStart><w:t>red</w:t></w:bookmarkStart>")] {
+        assert assert_edit("outside a paragraph or in a hidden element", "$outside${p(r("red"))}", "red", "blue", "$outside${p(r("blue"))}", 1)? == [stray.clone()]
+    }
+    let empty = "<w:t> </w:t>${bound("<w:r/>")}<m:oMath/><w:r><w:pict><v:textpath string=\"\"/></w:pict></w:r>"
     assert_edits([("nothing in them", p("$empty${r("red")}"), "red", "blue", p("$empty${r("blue")}"), 1)])?
 }
 
@@ -186,8 +204,8 @@ test "a run that loses all its text goes, unless something still needs it" {
         ("with an unknown element", p("<w:r><w:t>red</w:t><n:t/></w:r>"), "red", "", p("<w:r><n:t/></w:r>"), 1),
         ("in a content control", control(old), "redgate", "", control("<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t/></w:r>"), 1),
         ("empty before", p("<w:r><w:t/></w:r>${r("red")}"), "red", "", p("<w:r><w:t/></w:r>"), 1),
-        ("text with an element in it", p("<w:r><w:t>red<n:odd/></w:t><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:t>red<n:odd/></w:t></w:r>"), 1),
     ])?
+    let _ = assert_edit("text with an element in it", p("<w:r><w:t>red<n:odd/></w:t><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:t>red<n:odd/></w:t></w:r>"), 1)?
 }
 
 test "escaped text is matched as Word shows it and written escaped" {
@@ -242,7 +260,7 @@ test "linked parts that are not searched are listed once" {
     let kinds: Vec<(str, str)> = [
         ("comments", "Solstice does not search comments."), ("chart", "Solstice does not search charts."), ("chartEx", "Solstice does not search charts."),
         ("diagramData", "Solstice does not search diagrams."), ("aFChunk", "Solstice does not search files that Word imports into the document."),
-        ("subDocument", "Solstice does not search subdocuments."), ("glossaryDocument", "Solstice does not search building blocks."),
+        ("glossaryDocument", "Solstice does not search building blocks."),
         ("package", "Solstice does not look inside embedded files."), ("oleObject", "Solstice does not look inside embedded files."),
     ]
     let parts: Vec<solstice.testdata.Part> = [solstice.part("word/document.xml", "$HEAD${p(r("red"))}$TAIL"), solstice.part("word/top.xml", "<h/>")]

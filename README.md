@@ -37,7 +37,7 @@ Solstice also replaces text in `.docx` files with `edit --replace`:
 - When a text box is stored twice, Solstice edits both copies and counts it once.
 - Solstice edits the result of a field, such as a table of contents, but Word may compute it again. Deleted tracked text stays in the file, and Solstice does not record edits as tracked changes.
 - Solstice does not search comments, charts, diagrams, equations, WordArt, text in drawings other than text boxes, field codes, tracked deletions, embedded or imported files, subdocuments, building blocks, or content controls whose text Word loads from another part. It lists those under `not_checked` when the file has them.
-- Solstice does not search document properties, alternative text, or link addresses, and does not list them under `not_checked`.
+- Solstice does not search document properties, alternative text, link addresses, or list labels, and does not list them under `not_checked`.
 
 ## Next: editing
 
