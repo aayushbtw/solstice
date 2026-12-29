@@ -1,0 +1,646 @@
+namespace solstice
+
+priv enum Token { Words { text: str }, LinkStart, LinkEnd { to: str }, NoteSign { name: str }, Image { alt: str, part: str }, SymbolSign }
+
+priv struct Setting { starts_line: bool = false, next: str = " " }
+
+priv struct Around { next: str, is_before_link: bool = false, in_link: bool = false, starts_link: bool = false, escape: Option<u64> = .None }
+
+priv struct Line { out: std.bytes.Bytes, open: Vec<u64> = [], escapes: Vec<u64> = [], start: Option<u64> = .None, paragraph_start: u64 = 0, in_cell: bool }
+
+priv fn tokens_of(content: Vec<Inline>) -> Vec<Token> {
+    let words = ""
+    let tokens: Vec<Token> = []
+    add_tokens(content, mut words, mut tokens)
+    end_words(mut words, mut tokens)
+    tokens
+}
+
+priv fn end_words(mut words: str, mut tokens: Vec<Token>) {
+    if words != "" { tokens.push(.Words(std.mem.take(mut words))) }
+}
+
+priv fn add_tokens(content: Vec<Inline>, mut words: str, mut tokens: Vec<Token>) {
+    for item in content {
+        if item is .Text(text) {
+            words.push(text)
+            continue
+        }
+        if item is .Field { inside, .. } {
+            add_tokens(inside, mut words, mut tokens)
+            continue
+        }
+        end_words(mut words, mut tokens)
+        match item {
+            .Link { to, inside } => {
+                tokens.push(.LinkStart)
+                add_tokens(inside, mut words, mut tokens)
+                end_words(mut words, mut tokens)
+                tokens.push(.LinkEnd(to.clone()))
+            },
+            .NoteMark { mark, .. } => tokens.push(.NoteSign(mark.name())),
+            .Picture { alt, part } => tokens.push(.Image { alt: alt.clone(), part: part.clone() }),
+            .Symbol { .. } => tokens.push(.SymbolSign),
+            .Text(_) | .Field { .. } => {},
+        }
+    }
+}
+
+priv fn holds_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        if text.byte(at + i) != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+priv fn is_break(b: u8) -> bool { b == '\n' || b == '\r' }
+
+priv fn is_mark_at(text: str, at: u64) -> bool {
+    let b = text.byte(at)
+    is_break(b) || b > ' ' && b < 0x7F && !std.text.is_ascii_alnum(b) || holds_at(text, at, "�")
+}
+
+priv fn is_tag_at(text: str, at: u64, next: str) -> bool {
+    if holds_at(text, at, "<!--") { return true }
+    if at + 3 > text.len() || std.text.ascii_lower(text.byte(at + 1)) != 'b' || std.text.ascii_lower(text.byte(at + 2)) != 'r' { return false }
+    if at + 3 == text.len() { return next == " " }
+    let after = text.byte(at + 3)
+    after == '>' || after == '/' || std.text.is_ascii_space(after)
+}
+
+priv fn line_mark(text: str, is_last: bool) -> Option<u64> {
+    let start = blanks_end(text)
+    if start == text.len() { return .None }
+    let first = text.byte(start)
+    if first == '>' || first == '|' || holds_at(text, start, "~~~") { return .Some(start) }
+    let mark = start
+    let end = start + 1
+    if first == '#' {
+        while end < text.len() && text.byte(end) == '#' { end += 1 }
+        if end > start + 6 { return .None }
+    } else if std.text.is_ascii_digit(first) {
+        mark = solstice.excel.digits_end(text, start)
+        if mark > start + 9 || mark == text.len() || text.byte(mark) != '.' && text.byte(mark) != ')' { return .None }
+        end = mark + 1
+    } else if first != '-' && first != '*' && first != '+' {
+        return .None
+    }
+    let ends = if end == text.len() { is_last } else { is_blank(text.byte(end)) }
+    if ends { .Some(mark) } else { .None }
+}
+
+priv fn blanks_end(text: str) -> u64 {
+    let i: u64 = 0
+    while i < text.len() && is_blank(text.byte(i)) { i += 1 }
+    i
+}
+
+priv fn needs_escape(text: str, i: u64, a: Around, in_cell: bool) -> bool {
+    let is_end = i + 1 == text.len()
+    if a.escape == .Some(i) { return true }
+    match text.byte(i) {
+        '`' => true,
+        '|' => in_cell,
+        '\\' => if is_end { is_mark_at(a.next, 0) } else { is_mark_at(text, i + 1) },
+        '<' => is_tag_at(text, i, a.next),
+        '[' => a.in_link || !is_end && text.byte(i + 1) == '^',
+        ']' => a.in_link,
+        // A link whose text starts with `^` would read as a note mark.
+        '^' => i == 0 && a.starts_link,
+        '!' => is_end && a.is_before_link,
+        0xEF => holds_at(text, i, "�"),
+        _ => false,
+    }
+}
+
+/// Ends the innermost open `[`, unless what follows makes a link. Then every open `[` could start it.
+priv fn Line.close_bracket(mut l: Line, next: u8) {
+    if next == '(' {
+        l.escapes.append_copy(l.open)
+        l.open.clear()
+        return
+    }
+    let last = l.open.len()
+    if last == 0 { return }
+    if next == ':' && l.start == .Some(l.open[last - 1]) { l.escapes.push(l.open[last - 1]) }
+    l.open.truncate(last - 1)
+}
+
+priv fn Line.write(mut l: Line, text: str, a: Around) {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if is_break(b) {
+            l.out.push_str("<br>")
+            i += if b == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' { 2 } else { 1 }
+            continue
+        }
+        if needs_escape(text, i, a, l.in_cell) {
+            l.out.push_byte('\\')
+        } else if b == '[' {
+            l.open.push(l.out.len())
+        } else if b == ']' {
+            l.close_bracket(if i + 1 < text.len() { text.byte(i + 1) } else { ' ' })
+        }
+        l.out.push_byte(b)
+        i += 1
+    }
+}
+
+priv fn Line.finish(move l: Line) -> str {
+    l.escapes.sort()
+    let out = std.bytes.Bytes.with_capacity(l.out.len() + l.escapes.len())
+    let from: u64 = 0
+    for at in l.escapes {
+        out.push_bytes(l.out.view_range(from, at))
+        out.push_byte('\\')
+        from = at
+    }
+    out.push_bytes(l.out.view_range(from, l.out.len()))
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn is_plain_address(address: str) -> bool {
+    for c in address.chars() {
+        if std.text.is_whitespace(c) || c < ' ' || c >= 0x7F && c < 0xA0 || c == '(' || c == ')' || c == '<' || c == '>' || c == '\\' { return false }
+    }
+    address != ""
+}
+
+/// Where a link or a picture goes. In `< >` it can hold any character but a line break.
+priv fn printed_address(address: str, in_cell: bool) -> str {
+    let out = if is_plain_address(address) { address.clone() } else { "<${in_one_line(address.replace("\\", "\\\\").replace("<", "\\<").replace(">", "\\>"))}>" }
+    if in_cell { out.replace("|", "\\|") } else { out }
+}
+
+priv fn in_one_line(text: str) -> str { text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+
+priv fn first_mark(t: Token) -> str {
+    match t {
+        .LinkEnd(_) => "]",
+        .Image { .. } => "!",
+        .LinkStart | .NoteSign(_) => "[",
+        .SymbolSign => "�",
+        .Words(_) => " ",
+    }
+}
+
+/// Whether the words at `i` would make a link of the note mark before them, or a note when that mark starts the line.
+priv fn changes_note(tokens: Vec<Token>, i: u64, text: str, starts_line: bool) -> bool {
+    if i == 0 || !(tokens[i - 1] is .NoteSign(_)) { return false }
+    if text.starts_with("(") { return true }
+    let is_first = i == 1 || i == 2 && tokens[0] is .Words(blank) && blanks_end(blank) == blank.len()
+    starts_line && is_first && text.starts_with(":")
+}
+
+priv fn Line.new(in_cell: bool) -> Line { Line { out: std.bytes.Bytes.new(), in_cell } }
+
+priv fn Line.print(mut line: Line, tokens: Vec<Token>, s: Setting) {
+    let depth: u64 = 0
+    for i in 0..tokens.len() {
+        let is_last = i + 1 == tokens.len()
+        match tokens[i] {
+            .Words(text) => {
+                let is_first = i == 0 && s.starts_line
+                if is_first { line.start = .Some(blanks_end(text)) }
+                line.write(text, Around {
+                    next: if is_last { s.next.clone() } else { first_mark(tokens[i + 1]) },
+                    is_before_link: !is_last && tokens[i + 1] is .LinkStart, in_link: depth > 0, starts_link: i > 0 && tokens[i - 1] is .LinkStart,
+                    escape: if is_first { line_mark(text, is_last) } else if changes_note(tokens, i, text, s.starts_line) { .Some(0) } else { .None },
+                })
+            },
+            .LinkStart => {
+                line.out.push_byte('[')
+                depth += 1
+            },
+            .LinkEnd(to) => {
+                line.out.push_str("](${printed_address(to, line.in_cell)})")
+                depth -= 1
+            },
+            .NoteSign(name) => line.out.push_str("[^$name]"),
+            .Image { alt, part } => {
+                line.out.push_str("![")
+                line.write(alt, Around { next: "]", in_link: true, starts_link: true })
+                line.out.push_str("](${printed_address(part, line.in_cell)})")
+            },
+            .SymbolSign => line.out.push_str("�"),
+        }
+    }
+}
+
+priv fn printed_tokens(tokens: Vec<Token>, starts_line: bool) -> str {
+    let line = Line.new(false)
+    line.print(tokens, Setting { starts_line })
+    line.finish()
+}
+
+priv fn text_tokens(text: str) -> Vec<Token> { if text == "" { [] } else { [.Words(text.clone())] } }
+
+/// `text` as a comment. Text of the file cannot end it, also not with the `--!>` that HTML allows.
+pub fn comment_line(text: str) -> str { "<!-- ${in_one_line(text).replace("-->", "--\\>").replace("--!>", "--\\!>")} -->" }
+
+priv fn commas(parts: Vec<str>) -> str { std.text.join([p.clone() for p in parts if p != ""], ", ") }
+
+priv fn with_comment(text: str, parts: Vec<str>) -> str {
+    let comment = commas(parts)
+    if comment == "" { return text.clone() }
+    if text == "" { comment_line(comment) } else { "$text ${comment_line(comment)}" }
+}
+
+/// A comment for a table cell, where a `|` would end the cell.
+priv fn cell_comment(comment: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(comment.len())
+    let slashes: u64 = 0
+    for i in 0..comment.len() {
+        let b = comment.byte(i)
+        if b == '|' {
+            for _ in 0..slashes + 1 { out.push_byte('\\') }
+        }
+        slashes = if b == '\\' { slashes + 1 } else { 0 }
+        out.push_byte(b)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn odd_characters(text: str) -> Vec<str> {
+    let names = [("\u{A0}", "no-break spaces"), ("\u{2011}", "no-break hyphens"), ("\u{AD}", "soft hyphens")]
+    [n.1.clone() for n in names if text.contains(n.0)]
+}
+
+priv fn beside(text: str, link: str, with: str) -> str { if with == "" { "\"$text\"" } else { "\"$text\" $link \"$with\"" } }
+
+priv fn look_name(l: Look) -> str {
+    match l.kind {
+        .Struck => "struck through \"${l.text}\"",
+        .Hidden => "hidden \"${l.text}\"",
+        .Raised => "raised ${beside(l.text, "after", l.with)}",
+        .Lowered => "lowered ${beside(l.text, "after", l.with)}",
+        .SymbolFont => "\"${l.text}\" in symbol font ${l.with}",
+        .Reading => "reading ${beside(l.with, "over", l.text)}",
+    }
+}
+
+priv fn add_names(content: Vec<Inline>, mut symbols: Vec<str>, mut fields: Vec<str>) {
+    for item in content {
+        match item {
+            .Symbol { font, code } => symbols.push("symbol $font $code"),
+            .Link { inside, .. } => add_names(inside, mut symbols, mut fields),
+            .Field { code, inside } => {
+                let text = plain_text(inside)
+                fields.push(if text == "" { "field $code" } else { "field $code \"$text\"" })
+                add_names(inside, mut symbols, mut fields)
+            },
+            .Text(_) | .NoteMark { .. } | .Picture { .. } => {},
+        }
+    }
+}
+
+priv fn remarks(p: Paragraph, tokens: Vec<Token>) -> Vec<str> {
+    let parts: Vec<str> = if p.label == "" { [] } else { ["label \"${p.label}\""] }
+    let plain = ""
+    for t in tokens {
+        match t {
+            .Words(text) => plain.push(text),
+            .LinkEnd(to) => plain.push(to),
+            .Image { alt, part } => plain.push("$alt$part"),
+            .LinkStart | .NoteSign(_) | .SymbolSign => {},
+        }
+    }
+    parts.append_move(odd_characters(plain))
+    for l in p.looks { parts.push(look_name(l)) }
+    let fields: Vec<str> = []
+    add_names(p.content, mut parts, mut fields)
+    parts.append_move(fields)
+    parts
+}
+
+priv fn paragraph_line(at: Option<Place>, p: Paragraph, note: str) -> str {
+    let parts: Vec<str> = if at is .Some(place) { [place.name()] } else { [] }
+    let start = match p.kind {
+        _ if note != "" => note.clone(),
+        .Plain => "",
+        .Heading(level) => {
+            if level > 6 { parts.push("level $level") }
+            "${std.text.repeat("#", std.num.clamp(level, 1, 6))} "
+        },
+        .ListItem(level) => "${std.text.repeat("  ", std.num.max(level, 1) - 1)}- ",
+    }
+    let tokens = tokens_of(p.content)
+    parts.append_move(remarks(p, tokens))
+    "$start${with_comment(printed_tokens(tokens, !(p.kind is .Heading(_)) || note != ""), parts)}"
+}
+
+priv struct OpenTable { is_open: bool = false, is_sheet: bool = false, has_header: bool = false, columns: Vec<u64> = [] }
+
+/// Whether a table would take `text` as its next row. A comment ends a table, and only a row starts with an unescaped `|`.
+priv fn could_be_row(text: str) -> bool { text != "" && !text.starts_with("<!--") && !text.starts_with("|") }
+
+priv fn ends_with_row(text: str) -> bool {
+    if text == "" { return false }
+    let start = text.len() - 1
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    text.byte(start) == '|'
+}
+
+priv fn add_lines(mut out: str, lines: str) -> u64 {
+    let gap = if could_be_row(lines) && ends_with_row(out) { "\n" } else { "" }
+    out.push(gap)
+    out.push(lines)
+    gap.len() + std.text.char_count(lines)
+}
+
+/// Prints passages one after another. What belongs to the rows of a table waits until the table ends.
+pub struct Markdown { priv out: str = "", priv waiting: str = "", priv size: u64 = 0, priv table: OpenTable = OpenTable {} }
+
+pub fn Markdown.new() -> Markdown { Markdown {} }
+
+/// The characters so far, with the text that waits.
+pub fn Markdown.size(m: Markdown) -> u64 { m.size + m.gap().len() }
+
+priv fn Markdown.gap(m: Markdown) -> str { if m.table.has_header && could_be_row(m.waiting) { "\n" } else { "" } }
+
+/// Stops the program when a row has a cell in a column that its table does not have, or cells out of order.
+pub fn Markdown.add(mut m: Markdown, p: Passage) {
+    m.put(p.block)
+    if p.after.is_empty() { return }
+    let rest = Markdown.new()
+    for b in p.after { rest.put(b) }
+    m.wait(rest.finish())
+    if !m.table.is_open { m.end_table() }
+}
+
+pub fn Markdown.finish(move m: Markdown) -> str {
+    m.end_table()
+    std.mem.take(mut m.out)
+}
+
+priv fn Markdown.print(mut m: Markdown, line: str) { m.size += add_lines(mut m.out, "$line\n") }
+
+priv fn Markdown.wait(mut m: Markdown, text: str) { m.size += add_lines(mut m.waiting, text) }
+
+priv fn Markdown.end_table(mut m: Markdown) {
+    let gap = m.gap()
+    m.size += gap.len()
+    m.out.push(gap)
+    m.out.push(std.mem.take(mut m.waiting))
+    m.table = OpenTable {}
+}
+
+priv fn Markdown.put(mut m: Markdown, b: Block) {
+    if b.body is .Row(cells) {
+        m.row(b.at, cells)
+        return
+    }
+    m.end_table()
+    m.print(block_line(b))
+    match b.body {
+        .Table { columns, .. } | .Chart { columns, .. } => m.table = OpenTable { is_open: true, columns: [n for n in 1..=columns] },
+        .Sheet { columns, .. } => m.table = OpenTable { is_open: true, is_sheet: true, columns: columns.clone() },
+        _ => {},
+    }
+}
+
+priv fn every_cell_has_a_column(printed: u64, cells: u64) requires printed == cells {}
+
+priv fn Markdown.row(mut m: Markdown, at: Option<Place>, cells: RowCells) {
+    let inner = Markdown.new()
+    let texts: Vec<(u64, str)> = []
+    match cells {
+        .Blocks(list) => {
+            for c in list { texts.push((c.0, block_cell(c.1, mut inner))) }
+        },
+        .Values(list) => {
+            for c in list { texts.push((c.0, value_cell(c.1, m.table.is_sheet))) }
+        },
+    }
+    let line: Vec<str> = if m.table.is_sheet { [row_number(at)] } else { [] }
+    let used: u64 = 0
+    for column in m.table.columns {
+        let is_here = used < texts.len() && texts[used].0 == column
+        line.push(if is_here { texts[used].1.clone() } else { "" })
+        if is_here { used += 1 }
+    }
+    every_cell_has_a_column(used, texts.len())
+    if !m.table.columns.is_empty() { m.table_line(line) }
+    m.wait(inner.finish())
+}
+
+priv fn Markdown.table_line(mut m: Markdown, line: Vec<str>) {
+    let rule = "|${std.text.repeat(" --- |", line.len())}"
+    let has_header = m.table.has_header
+    m.table.has_header = true
+    if !has_header && m.table.is_sheet {
+        let letters: Vec<str> = [""]
+        for column in m.table.columns { letters.push(column_name(column)) }
+        m.print(row_line(letters))
+        m.print(rule)
+    }
+    m.print(row_line(line))
+    if !has_header && !m.table.is_sheet { m.print(rule) }
+}
+
+priv fn row_line(cells: Vec<str>) -> str {
+    let out = "|"
+    for cell in cells { out.push(if cell == "" { " |" } else { " $cell |" }) }
+    out
+}
+
+priv fn row_number(at: Option<Place>) -> str {
+    if at is .Some(p) && p.spot is .Grid(cells) && cells is .Rows { first, .. } { "$first" } else { "" }
+}
+
+priv fn column_name(column: u64) -> str {
+    let name = solstice.excel.Cell { row: 1, col: column }.name()
+    name[..name.len() - 1].clone()
+}
+
+priv fn block_cell(blocks: Vec<Block>, mut inner: Markdown) -> str {
+    let line = Line.new(true)
+    let has_paragraph = false
+    for i in 0..blocks.len() {
+        if blocks[i].body is .Paragraph(p) {
+            if has_paragraph { line.end_paragraph() }
+            line.paragraph(p, next_in_cell(blocks, i + 1))
+            has_paragraph = true
+            continue
+        }
+        if blocks[i].body is .Table { .. } { line.comment([on_place("table", blocks[i].at)]) }
+        inner.put(blocks[i])
+    }
+    line.finish()
+}
+
+priv fn next_in_cell(blocks: Vec<Block>, from: u64) -> str {
+    for i in from..blocks.len() {
+        if blocks[i].body is .Paragraph(_) { return "<" }
+        if blocks[i].body is .Table { .. } { return " " }
+    }
+    " "
+}
+
+priv fn Line.paragraph(mut l: Line, p: Paragraph, next: str) {
+    let parts: Vec<str> = match p.kind {
+        .Heading(level) => ["heading $level"],
+        .ListItem(_) if p.label == "" => ["list item"],
+        _ => [],
+    }
+    let tokens = tokens_of(p.content)
+    parts.append_move(remarks(p, tokens))
+    l.print(tokens, Setting { next: if parts.is_empty() { next.clone() } else { " " } })
+    l.comment(parts)
+}
+
+priv fn Line.end_paragraph(mut l: Line) {
+    l.out.push_str("<br>")
+    l.paragraph_start = l.out.len()
+}
+
+priv fn Line.comment(mut l: Line, parts: Vec<str>) {
+    if parts.is_empty() { return }
+    if l.out.len() > l.paragraph_start { l.out.push_byte(' ') }
+    l.out.push_str(cell_comment(comment_line(commas(parts))))
+}
+
+priv fn value_cell(c: SheetCell, is_sheet: bool) -> str {
+    let .Some(value) = c.value else { return if c.formula == "" { "" } else { comment_line("not computed") } }
+    let text = match value {
+        .Text(text) => if is_sheet && needs_apostrophe(text) { "'$text" } else { text.clone() },
+        .Number(number) => rounded(number.digits),
+        .Bool(on) => if on { "TRUE" } else { "FALSE" },
+        .Date { text, .. } | .Time { text, .. } | .Duration { text, .. } | .Error(text) => text.clone(),
+        .Rich(_) => return comment_line("rich value"),
+    }
+    let line = Line.new(true)
+    line.print(text_tokens(text), Setting {})
+    line.comment(odd_characters(text))
+    line.finish()
+}
+
+priv fn needs_apostrophe(text: str) -> bool {
+    if text.starts_with("=") { return true }
+    let read = try { solstice.excel.parse_value(text, false)? } catch { solstice.excel.Refusal { .. } => return true }
+    !(read is .Text(same) && same == text)
+}
+
+/// A whole number of more than 15 digits gets an exponent, because `edit --set` refuses it without one.
+priv fn rounded(digits: str) -> str {
+    let max = solstice.excel.MAX_DIGITS
+    if (solstice.excel.significant_digits(digits) ?? 0) <= max { return digits.clone() }
+    let start: u64 = if digits.starts_with("-") { 1 } else { 0 }
+    let end = std.text.find_byte_from(digits, 0, { b => b == 'e' || b == 'E' }) ?? digits.len()
+    let whole_end = solstice.excel.digits_end(digits, start)
+    let all: Vec<u8> = [digits.byte(i) for i in start..end if digits.byte(i) != '.']
+    let zeros: u64 = 0
+    while all[zeros] == '0' { zeros += 1 }
+    let point = (whole_end - start).to_i64() - zeros.to_i64()
+    let kept = all.slice(zeros, std.num.min(all.len(), zeros + max))
+    if all.len() > zeros + max && all[zeros + max] >= '5' {
+        while !kept.is_empty() && kept[kept.len() - 1] == '9' { kept.truncate(kept.len() - 1) }
+        if kept.is_empty() {
+            kept.push('1')
+            point += 1
+        } else {
+            kept[kept.len() - 1] += 1
+        }
+    }
+    while kept[kept.len() - 1] == '0' { kept.truncate(kept.len() - 1) }
+    let sign = digits[..start].clone()
+    let text = std.text.from_utf8_lossy(kept)
+    let exponent = digits[end..].clone()
+    if point <= 0 { return "${sign}0.${std.text.repeat("0", (-point).to_u64())}$text$exponent" }
+    let whole = point.to_u64()
+    if whole > max {
+        let power = if exponent == "" { 0 } else { std.num.parse_i64(exponent[1..]) ?? return digits.clone() }
+        return "$sign${text[..1]}${fraction(text, 1)}E${(power.checked_add(point - 1)) ?? return digits.clone()}"
+    }
+    "$sign${text[..std.num.min(whole, text.len())]}${std.text.repeat("0", whole - std.num.min(whole, text.len()))}${fraction(text, whole)}$exponent"
+}
+
+priv fn fraction(digits: str, from: u64) -> str { if from < digits.len() { ".${digits[from..]}" } else { "" } }
+
+priv fn on_place(what: str, on: Option<Place>) -> str { if on is .Some(p) { "$what ${p.name()}" } else { what.clone() } }
+
+priv fn signed(what: str, author: str, date: str) -> str { commas([if author == "" { what.clone() } else { "$what by $author" }, date.clone()]) }
+
+priv fn with_text(start: str, text: str) -> str { if text == "" { start.clone() } else { "$start: $text" } }
+
+priv fn rows_shown(shown: Option<(u64, u64)>) -> str {
+    let .Some(rows) = shown else { return "" }
+    if rows.0 == rows.1 { "row ${rows.0}" } else { "rows ${rows.0} to ${rows.1}" }
+}
+
+priv fn change_text(kind: ChangeKind, text: str, before: str) -> str {
+    let verb = match kind {
+        .Insertion => "inserted",
+        .Deletion => "deleted",
+        .Move => "moved",
+        .Formatting => "changed the formatting",
+    }
+    let link = if kind is .Formatting { " of" } else { "" }
+    if text == "" { return verb }
+    if text == "\n" { return "$verb$link the end of the paragraph${if kind is .Deletion { ", so Word joins it with the next one" } else { "" }}" }
+    "$verb$link ${beside(text, "before", before)}"
+}
+
+priv fn block_line(b: Block) -> str {
+    match b.body {
+        .Paragraph(paragraph) => paragraph_line(b.at, paragraph, ""),
+        .Note { mark, paragraph, .. } => paragraph_line(b.at, paragraph, "[^${mark.name()}]: "),
+        .Comment { on, author, date, about, text, replies, is_resolved } => {
+            let start = commas([signed(on_place("comment${if on is .Some(_) { " on" } else { "" }}", on), author, date), if about == "" { "" } else { "on \"$about\"" }, if is_resolved { "resolved" } else { "" }])
+            let lines: Vec<str> = [comment_line(with_text(start, text))]
+            for r in replies { lines.push(comment_line(with_text(signed("reply", r.author, r.date), r.text))) }
+            std.text.join(lines, "\n")
+        },
+        .Change { on, kind, author, date, text, before } => {
+            let start = signed(on_place("change${if on is .Some(_) { " in" } else { "" }}", on), author, date)
+            comment_line("$start: ${change_text(kind, text, before)}")
+        },
+        .Table { rows, merged, shown, .. } => {
+            let extent = if shown is .Some(_) { "${rows_shown(shown)} of $rows" } else if rows == 1 { "all 1 row" } else { "all $rows rows" }
+            comment_line(commas([on_place("table", b.at), extent, if merged.is_empty() { "" } else { "merged: ${std.text.join([a.name() for a in merged], ", ")}" }]))
+        },
+        .Sheet { name, range, is_hidden, shown, .. } => comment_line(commas(["sheet ${place_name(name)}", if range is .Some(a) { a.name() } else { "empty" }, if is_hidden { "hidden" } else { "" }, rows_shown(shown)])),
+        .Row(_) => "",
+        .Slide { number, is_hidden, section } => comment_line(commas(["slide$number", if is_hidden { "hidden" } else { "" }, if section == "" { "" } else { "section \"$section\"" }])),
+        .TextBox(on) => comment_line(on_thing("text box", on)),
+        .Header { pages, is_shown } => comment_line(commas(["page header", pages.clone(), if is_shown { "" } else { "not shown" }])),
+        .Footer { pages, is_shown } => comment_line(commas(["page footer", pages.clone(), if is_shown { "" } else { "not shown" }])),
+        .SlideNotes(on) => comment_line("notes of ${on.name()}"),
+        .Picture { on, alt, part } => with_comment(printed_tokens([.Image { alt: alt.clone(), part: part.clone() }], false), [on_thing("picture", on), std.text.join(odd_characters("$alt$part"), ", ")]),
+        .Chart { on, kind, title, part, .. } => comment_line(commas([on_thing("chart", on), kind.clone(), if title == "" { "" } else { "\"$title\"" }, from_part(part)])),
+        .Diagram { on, part } => comment_line(commas([on_thing("diagram", on), from_part(part)])),
+        .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), true), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
+        .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { item.range.clone() } else { "${item.range} ${item.value}" } for item in items], "; ")}"),
+    }
+}
+
+priv fn on_thing(what: str, on: Option<Place>) -> str { if on is .Some(_) { on_place("$what on", on) } else { what.clone() } }
+
+priv fn from_part(part: str) -> str { if part == "" { "" } else { "from $part" } }
+
+priv fn counted(count: u64, one: str, many: str) -> str { if count == 1 { "1 $one" } else { "$count $many" } }
+
+priv fn format_title(f: Format) -> str {
+    match f {
+        .Word => "Word document",
+        .Excel => "Excel workbook",
+        .PowerPoint => "PowerPoint presentation",
+    }
+}
+
+/// The lines before the blocks.
+pub fn ReadReport.markdown(r: ReadReport) -> str {
+    let lines: Vec<str> = [comment_line(with_text("solstice read ${r.file}", commas([if r.format is .Some(f) { format_title(f) } else { "" }, r.extent.clone()])))]
+    let holds = [counted(h.count, h.one, h.many) for h in r.holds if h.count > 0]
+    if !holds.is_empty() { lines.push(comment_line("the file holds: ${std.text.join(holds, ", ")}")) }
+    for p in r.problems { lines.push(comment_line(p.line())) }
+    for u in r.not_checked {
+        let what = commas([u.element.clone(), if u.count == 0 { "" } else { counted(u.count, "time", "times") }, if u.characters == 0 { "" } else { counted(u.characters, "character", "characters") }])
+        lines.push(comment_line("not checked: ${std.text.join([t.clone() for t in [u.part.clone(), what, u.reason.clone()] if t != ""], ": ")}"))
+    }
+    text_of_lines(lines)
+}

@@ -1,0 +1,317 @@
+namespace solstice
+
+priv struct JsonFields { out: str = "" }
+
+priv fn JsonFields.raw(mut f: JsonFields, name: str, json: str) {
+    if f.out != "" { f.out.push(", ") }
+    f.out.push("\"$name\": $json")
+}
+
+priv fn JsonFields.text(mut f: JsonFields, name: str, text: str) {
+    if text != "" { f.raw(name, std.json.encode(text)) }
+}
+
+priv fn JsonFields.number(mut f: JsonFields, name: str, number: u64) { f.raw(name, "$number") }
+
+priv fn JsonFields.list(mut f: JsonFields, name: str, items: Vec<str>) {
+    if !items.is_empty() { f.raw(name, json_list(items)) }
+}
+
+priv fn JsonFields.on(mut f: JsonFields, on: Option<Place>) {
+    if on is .Some(p) { f.text("on", p.name()) }
+}
+
+priv fn JsonFields.flag(mut f: JsonFields, name: str, value: bool, usual: bool) {
+    if value != usual { f.raw(name, "$value") }
+}
+
+priv fn JsonFields.object(f: JsonFields) -> str { "{${f.out}}" }
+
+priv fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ", ")}]" }
+
+priv fn json_texts(texts: Vec<str>) -> str { json_list([std.json.encode(t) for t in texts]) }
+
+/// Writes the characters that look like ordinary ones as codes. JSON holds them only inside strings.
+priv fn with_codes(json: str) -> str { json.replace("\u{A0}", "\\u00a0").replace("\u{2011}", "\\u2011").replace("\u{AD}", "\\u00ad") }
+
+priv fn plain_text(content: Vec<Inline>) -> str {
+    let out = ""
+    for item in content {
+        if item is .Text(text) { out.push(text) }
+        if item is .Link { inside, .. } | .Field { inside, .. } { out.push(plain_text(inside)) }
+    }
+    out
+}
+
+priv struct Inside { links: Vec<str> = [], notes: Vec<str> = [], pictures: Vec<str> = [], symbols: Vec<str> = [], fields: Vec<str> = [] }
+
+priv fn Inside.add(mut i: Inside, content: Vec<Inline>) {
+    for item in content {
+        let f = JsonFields {}
+        match item {
+            .Text(_) => {},
+            .Link { to, inside } => {
+                f.text("text", plain_text(inside))
+                f.text("to", to)
+                i.links.push(f.object())
+                i.add(inside)
+            },
+            .NoteMark { at, .. } => i.notes.push(std.json.encode(at.name())),
+            .Picture { alt, part } => {
+                f.text("alt", alt)
+                f.text("part", part)
+                i.pictures.push(f.object())
+            },
+            .Symbol { font, code } => {
+                f.text("kind", "symbol")
+                f.text("with", "$font $code".trim())
+                i.symbols.push(f.object())
+            },
+            .Field { code, inside } => {
+                f.text("code", code)
+                f.text("text", plain_text(inside))
+                i.fields.push(f.object())
+                i.add(inside)
+            },
+        }
+    }
+}
+
+priv fn look_json(l: Look) -> str {
+    let f = JsonFields {}
+    f.text("kind", match l.kind {
+        .Struck => "struck",
+        .Hidden => "hidden",
+        .Raised => "raised",
+        .Lowered => "lowered",
+        .SymbolFont => "symbol_font",
+        .Reading => "reading",
+    })
+    f.text("text", l.text)
+    f.text("with", l.with)
+    f.object()
+}
+
+priv fn JsonFields.paragraph(mut f: JsonFields, p: Paragraph) {
+    f.text("label", p.label)
+    f.text("text", plain_text(p.content))
+    let inside = Inside {}
+    inside.add(p.content)
+    f.list("links", inside.links)
+    f.list("notes", inside.notes)
+    f.list("pictures", inside.pictures)
+    let looks = [look_json(l) for l in p.looks]
+    looks.append_move(inside.symbols)
+    f.list("looks", looks)
+    f.list("fields", inside.fields)
+}
+
+priv fn reply_json(r: Reply) -> str {
+    let f = JsonFields {}
+    f.text("author", r.author)
+    f.text("date", r.date)
+    f.text("text", r.text)
+    f.object()
+}
+
+priv fn item_json(i: ListItem) -> str {
+    let f = JsonFields {}
+    f.text("range", i.range)
+    f.text("value", i.value)
+    f.object()
+}
+
+priv fn JsonFields.stored(mut f: JsonFields, kind: str, text: str, stored: str) {
+    f.raw(kind, std.json.encode(text))
+    f.text("stored", stored)
+}
+
+priv fn sheet_cell_json(c: SheetCell) -> str {
+    let f = JsonFields {}
+    if c.value is .Some(value) {
+        let plain = match value {
+            .Text(text) => std.json.encode(text),
+            .Number(number) => number.digits.clone(),
+            .Bool(on) => "$on",
+            _ => "",
+        }
+        if plain != "" && c.formula == "" { return plain }
+        match value {
+            .Text(_) | .Number(_) | .Bool(_) => f.raw("value", plain),
+            .Date { text, stored } => f.stored("date", text, stored),
+            .Time { text, stored } => f.stored("time", text, stored),
+            .Duration { text, stored } => f.stored("duration", text, stored),
+            .Error(text) => f.text("error", text),
+            .Rich(stored) => f.text("rich_value", stored),
+        }
+    }
+    f.text("formula", c.formula)
+    f.object()
+}
+
+priv fn cells_json(cells: RowCells) -> str {
+    let f = JsonFields {}
+    match cells {
+        .Blocks(list) => {
+            for c in list { f.raw(column_name(c.0), json_list([block_json(b, true) for b in c.1])) }
+        },
+        .Values(list) => {
+            for c in list { f.raw(column_name(c.0), sheet_cell_json(c.1)) }
+        },
+    }
+    f.object()
+}
+
+priv fn type_name(b: Body) -> str {
+    match b {
+        .Paragraph(p) => match p.kind {
+            .Plain => "paragraph",
+            .Heading(_) => "heading",
+            .ListItem(_) => "list_item",
+        },
+        .Note { mark, .. } => if mark.is_endnote { "endnote" } else { "footnote" },
+        .Comment { .. } => "comment",
+        .Change { .. } => "change",
+        .Table { .. } => "table",
+        .Sheet { .. } => "sheet",
+        .Row(_) => "",
+        .Slide { .. } => "slide",
+        .TextBox(_) => "text_box",
+        .Header { .. } => "header",
+        .Footer { .. } => "footer",
+        .SlideNotes(_) => "slide_notes",
+        .Picture { .. } => "picture",
+        .Chart { .. } => "chart",
+        .Diagram { .. } => "diagram",
+        .Equation { .. } => "equation",
+        .List { kind, .. } => list_name(kind).replace(" ", "_"),
+    }
+}
+
+priv fn change_name(k: ChangeKind) -> str {
+    match k {
+        .Insertion => "insertion",
+        .Deletion => "deletion",
+        .Move => "move",
+        .Formatting => "formatting",
+    }
+}
+
+priv fn JsonFields.body(mut f: JsonFields, b: Body) {
+    match b {
+        .Paragraph(p) => {
+            if p.kind is .Heading(level) | .ListItem(level) { f.number("level", level) }
+            f.paragraph(p)
+        },
+        .Note { mark, on, paragraph } => {
+            f.on(on)
+            f.text("mark", mark.name())
+            f.paragraph(paragraph)
+        },
+        .Comment { on, author, date, about, text, replies, is_resolved } => {
+            f.on(on)
+            f.text("author", author)
+            f.text("date", date)
+            f.text("about", about)
+            f.text("text", text)
+            f.list("replies", [reply_json(r) for r in replies])
+            f.flag("resolved", is_resolved, false)
+        },
+        .Change { on, kind, author, date, text, before } => {
+            f.on(on)
+            f.text("kind", change_name(kind))
+            f.text("author", author)
+            f.text("date", date)
+            f.text("text", text)
+            f.text("before", before)
+        },
+        .Table { rows, columns, merged, .. } => {
+            f.number("rows", rows)
+            f.number("columns", columns)
+            f.list("merged", [std.json.encode(a.name()) for a in merged])
+        },
+        .Sheet { name, range, is_hidden, .. } => {
+            f.text("name", name)
+            if range is .Some(a) { f.text("range", a.name()) }
+            f.flag("hidden", is_hidden, false)
+        },
+        .Row(cells) => f.raw("cells", cells_json(cells)),
+        .Slide { number, is_hidden, section } => {
+            f.number("number", number)
+            f.flag("hidden", is_hidden, false)
+            f.text("section", section)
+        },
+        .TextBox(on) => f.on(on),
+        .Header { pages, is_shown } | .Footer { pages, is_shown } => {
+            f.text("pages", pages)
+            f.flag("shown", is_shown, true)
+        },
+        .SlideNotes(on) => f.text("on", on.name()),
+        .Picture { on, alt, part } => {
+            f.on(on)
+            f.text("alt", alt)
+            f.text("part", part)
+        },
+        .Chart { on, kind, title, part, .. } => {
+            f.on(on)
+            f.text("kind", kind)
+            f.text("title", title)
+            f.text("part", part)
+        },
+        .Diagram { on, part } => {
+            f.on(on)
+            f.text("part", part)
+        },
+        .Equation { on, part, text } => {
+            f.on(on)
+            f.text("part", part)
+            f.text("text", text)
+        },
+        .List { on, items, .. } => {
+            f.text("on", on.name())
+            f.list("items", [item_json(i) for i in items])
+        },
+    }
+}
+
+priv fn block_json(b: Block, in_cell: bool) -> str {
+    let f = JsonFields {}
+    if b.at is .Some(p) { f.text("at", p.name()) }
+    let kind = type_name(b.body)
+    if !(in_cell && kind == "paragraph") { f.text("type", kind) }
+    f.body(b.body)
+    f.flag("edit", b.is_searched && can_be_searched(b.body), true)
+    f.object()
+}
+
+/// One line for each block, with a comma between them.
+pub fn Passage.json(p: Passage) -> str {
+    let lines: Vec<str> = [block_json(p.block, false)]
+    for b in p.after { lines.push(block_json(b, false)) }
+    with_codes(std.text.join(lines, ",\n"))
+}
+
+priv fn problem_json(p: Problem) -> str { std.json.encode_pretty(p).replace("{\n  ", "{").replace(",\n  ", ", ").replace("\n}", "}") }
+
+priv fn unread_json(u: Unread) -> str {
+    let f = JsonFields {}
+    f.text("part", u.part)
+    f.text("element", u.element)
+    if u.count > 0 { f.number("count", u.count) }
+    if u.characters > 0 { f.number("characters", u.characters) }
+    f.text("reason", u.reason)
+    f.object()
+}
+
+/// The whole output. `blocks` are the texts of `Passage.json`.
+pub fn ReadReport.json(r: ReadReport, blocks: Vec<str>) -> str {
+    let holds = JsonFields {}
+    for h in r.holds {
+        if h.count > 0 { holds.raw(h.many.replace(" ", "_"), "${h.count}") }
+    }
+    let format = if r.format is .Some(f) { ", \"format\": \"${f.name()}\"" } else { "" }
+    let top = with_codes("{\"schema\": 1, \"file\": ${std.json.encode(r.file)}, \"exit\": ${r.exit}$format,\n\"shown\": ${json_texts([p.name() for p in r.shown])}, \"next\": ${std.json.encode(if r.next is .Some(p) { p.name() } else { "" })}, \"holds\": ${holds.object()},")
+    let list = if blocks.is_empty() { "[]" } else { "[\n${std.text.join(blocks, ",\n")}\n]" }
+    let end = with_codes("\"problems\": ${json_list([problem_json(p) for p in r.problems])}, \"not_checked\": ${json_list([unread_json(u) for u in r.not_checked])}}")
+    "$top\n\"blocks\": $list,\n$end\n"
+}
