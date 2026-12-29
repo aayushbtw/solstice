@@ -5,7 +5,7 @@ const READ_USAGE: str = "usage: solstice read FILE [--json]"
 const UNREAD_PART: str = "Solstice does not read this part yet."
 
 /// What the first pass finds in the whole file. It keeps no text of the file.
-/// `places` is everything the file has, such as `p1:p13`, each sheet, or `slide1:slide5`. `extent` says the same in words.
+/// `places` is the main part of the file, such as `p1:p13`, each sheet, or `slide1:slide5`. `extent` says the same in words.
 pub struct Survey {
     pub places: Vec<Places> = []
     pub extent: str = ""

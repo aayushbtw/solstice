@@ -49,7 +49,7 @@ Solstice writes its own lines as HTML comments:
 
 The first line says what is shown, such as `none of p1 to p6`. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
-Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
 Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either. Addresses of links are among what `read` does not print yet.
 
@@ -64,7 +64,7 @@ JSON fields:
 
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
-- `places`: everything the file has, such as `["p1:p13"]` for paragraphs, `["Costs", "'Old prices'"]` for sheets, or `["slide1:slide5"]`. It is `[]` when the file has none or could not be read.
+- `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
 - `shown`, `next`, `blocks`: the places that were shown, where to continue, and the blocks. All three are empty (`[]`, `""`, and `[]`) while nothing is read yet.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.

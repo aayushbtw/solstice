@@ -329,7 +329,7 @@ pub struct ReadReport {
     pub format: Option<Format> = .None
     pub exit: u8 = 0
     pub extent: str
-    /// Everything the file has, whatever is shown.
+    /// The places that the file has, whatever is shown.
     pub places: Vec<Places> = []
     pub shown: Vec<Places> = []
     /// Where to go on after a cut.
