@@ -1,12 +1,318 @@
 namespace solstice.powerpoint
 
-test "every edit of a PowerPoint presentation is refused" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.write("in", solstice.pack(solstice.pptx())?.to_bytes())?
-        let requests = [solstice.Request { verb: .Replace, target: target.clone(), value: "5" } for target in ["A1", "B2"]]
-        let report = solstice.edit_file(solstice.Job { file: "in", out: "out", requests, slide: .Some(1) }, 0)
-        assert report.exit == 1 && !report.written && !std.sys.Fs.exists("out")?
-        assert [p.edit for p in report.problems] == [.Some(1), .Some(2)]
-        for p in report.problems { assert p.kind == "not_supported" && p.message == "Solstice cannot edit PowerPoint presentations yet." }
+const NAMES: str = "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:n=\"urn:new\""
+const FIRST: str = "ppt/slides/slide2.xml"
+const SECOND: str = "ppt/slides/slide1.xml"
+const STRAY_TEXT: str = "Solstice does not search text that is not directly in a run in a paragraph, or that holds other elements."
+const FIELDS: str = "Solstice does not search fields, such as slide numbers and dates."
+
+struct Edited { report: solstice.EditReport, was: zip.Archive, out: Option<solstice.Package> }
+
+priv fn r(text: str) -> str { "<a:r><a:t>$text</a:t></a:r>" }
+
+priv fn p(inner: str) -> str { "<a:p>$inner</a:p>" }
+
+/// `inner` between a run of `first` and a run of "gate".
+priv fn between(first: str, inner: str) -> str { p("${r(first)}$inner${r("gate")}") }
+
+priv fn sp(body: str) -> str { "<p:sp><p:nvSpPr/><p:txBody><a:bodyPr/>$body</p:txBody></p:sp>" }
+
+priv fn ph(body: str) -> str { "<p:sp><p:nvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:txBody>$body</p:txBody></p:sp>" }
+
+priv fn table(body: str) -> str {
+    "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody>$body</a:txBody><a:tcPr/></a:tc><a:tc><a:txBody>${p(r("gate"))}</a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+}
+
+priv fn group(body: str) -> str { "<p:grpSp><p:grpSpPr/><p:grpSp>${sp(body)}</p:grpSp>${sp(p(r("gate")))}</p:grpSp>" }
+
+/// A first copy and a fallback copy.
+priv fn copies(first: str, fallback: str) -> str {
+    "<mc:AlternateContent><mc:Choice Requires=\"n\">$first</mc:Choice><mc:Fallback>$fallback</mc:Fallback></mc:AlternateContent>"
+}
+
+priv fn page(root: str, tree: str) -> str { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<p:$root $NAMES><p:cSld><p:spTree>$tree</p:spTree></p:cSld></p:$root>" }
+
+priv fn on_slide(path: str, body: str) -> solstice.testdata.Part { solstice.part(path, page("sld", sp(body))) }
+
+/// The list of slides with the entries `ids`.
+priv fn listing(ids: Vec<str>) -> solstice.testdata.Part {
+    let entries = std.text.join(["<p:sldId id=\"300\" r:id=\"$id\"/>" for id in ids], "")
+    solstice.part("ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst>$entries</p:sldIdLst><p:extLst><p:sldIdLst><p:sldId r:id=\"rId3\"/></p:sldIdLst></p:extLst></p:presentation>")
+}
+
+/// `solstice.pptx`, whose first slide is slide2.xml, with `parts` in place of those with the same name or after them.
+priv fn deck(parts: Vec<solstice.testdata.Part>) -> Vec<solstice.testdata.Part> {
+    let out = solstice.pptx()
+    for part in parts {
+        if out.find_index({ x => x.path == part.path }) is .Some(i) { out[i] = part.clone() } else { out.push(part.clone()) }
     }
+    out
+}
+
+priv fn edit_deck(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>, slide: Option<u64>) -> Edited fails { zip.Error, std.sys.IoError, solstice.Fault } {
+    let was = solstice.pack(deck(parts))?
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("in", was.to_bytes())?
+        let requests = [solstice.Request { verb: .Replace, target: old.clone(), value: new.clone() } for (old, new) in edits]
+        let report = solstice.edit_file(solstice.Job { file: "in", out: "out", requests, slide }, 0)
+        let out: Option<solstice.Package> = if std.sys.Fs.exists("out")? { .Some(solstice.Package.open(std.sys.Fs.read("out")?)?) } else { .None }
+        Edited { report, was, out }
+    }
+}
+
+/// Checks that OUT was written and that only `changed` differs in it.
+priv fn assert_out(label: str, e: Edited, changed: Vec<solstice.testdata.Part>) needs { std.test.Asserts } fails { solstice.Fault, std.Malformed } {
+    let .Some(out) = e.out else {
+        std.r#test.fail_msg("$label: not written")
+        return
+    }
+    solstice.same_but(label, out, e.was, [], changed)?
+}
+
+/// Checks the count of one replacement and the shapes it leaves, or that OUT was not written when the count is 0. Returns the reasons in `not_checked`.
+priv fn assert_tree(label: str, tree: str, old: str, new: str, want: str, count: u64) -> Vec<str> needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, std.Malformed, solstice.Fault } {
+    let e = edit_deck([solstice.part(FIRST, page("sld", tree))], [(old.clone(), new.clone())], .None)?
+    std.r#test.assert_eq(label, e.report.edits[0].count, count)
+    if count > 0 {
+        assert_out(label, e, [solstice.part(FIRST, page("sld", want))])?
+    } else {
+        std.r#test.assert_msg(e.out is .None, "$label written")
+        std.r#test.assert_eq_str(label, std.text.join([q.kind.clone() for q in e.report.problems], " "), "not_found")
+        std.r#test.assert_eq_str(label, tree, want)
+    }
+    [n.reason.clone() for n in e.report.not_checked]
+}
+
+/// `assert_tree` for text in one shape, with nothing in `not_checked`.
+priv fn assert_edits(cases: Vec<(str, str, str, str, str, u64)>) needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, std.Malformed, solstice.Fault } {
+    for (label, body, old, new, want, count) in cases {
+        let reasons = assert_tree(label, sp(body), old, new, sp(want), count)?
+        std.r#test.assert_eq("$label not checked", reasons.len(), 0)
+    }
+}
+
+test "text is replaced across runs, and only the characters that differ change" {
+    let bold = "<a:r><a:rPr b=\"1\"><a:latin typeface=\"x\"/></a:rPr><a:t>May</a:t></a:r>"
+    assert_edits([
+        ("runs", p("${r("due in")}${r(".")}$bold${r("2024.")}"), "in.May2024", "in.May2025", p("${r("due in")}${r(".")}$bold${r("2025.")}"), 1),
+        ("properties", p("<a:pPr lvl=\"1\"/>${r("red")}<a:r><a:rPr/><a:t>gate</a:t></a:r><a:endParaRPr/>"), "redgate", "redgoat", p("<a:pPr lvl=\"1\"/>${r("red")}<a:r><a:rPr/><a:t>goat</a:t></a:r><a:endParaRPr/>"), 1),
+        ("between runs", p("${r("red")}<a:rPr/>${r("gate")}"), "redgate", "redgoat", p("${r("red")}<a:rPr/>${r("goat")}"), 1),
+        ("Unicode", p(r("a café 🎈")), "é 🎈", "è 🎉", p(r("a cafè 🎉")), 1),
+        ("escapes", p(r("a&amp;&#x62;<!--n--><![CDATA[<c>]]>")), "&b<c", "<&", p(r("a&lt;&amp;&gt;")), 1),
+        ("twice", p(r("red, red")), "red", "blue", p(r("blue, blue")), 2),
+        ("same text", p(r("red")), "red", "red", p(r("red")), 1),
+        ("two paragraphs", "${p(r("red"))}${p(r("gate"))}", "redgate", "x", "${p(r("red"))}${p(r("gate"))}", 0),
+    ])?
+}
+
+test "shapes, groups, tables and placeholders are searched" {
+    let trees: Vec<(str, fn(str) -> str)> = [("shape", sp), ("placeholder", ph), ("table", table), ("group", group)]
+    for (label, tree) in trees {
+        assert assert_tree(label, tree(p(r("red"))), "red", "blue", tree(p(r("blue"))), 1)?.is_empty()
+        assert assert_tree("$label edge", tree(p(r("red"))), "redgate", "x", tree(p(r("red"))), 0)?.is_empty()
+    }
+}
+
+test "spaces and tabs are text, and no attribute is added for them" {
+    assert_edits([
+        ("added", p(r("red gate")), "red gate", " gate ", p(r(" gate ")), 1),
+        ("left", p(r("red gate")), "gate", "", p(r("red ")), 1),
+        ("outer", p("${r(" red ")}${r("gate")}"), " red gate", " red goat", p("${r(" red ")}${r("goat")}"), 1),
+        ("only a space", p("${r("red")}${r(" ")}${r("gate")}"), "red gate", "red goat", p("${r("red")}${r(" ")}${r("goat")}"), 1),
+        ("tab", p(r("red\tgate")), "red\tgate", "red\t\tgate", p(r("red\t\tgate")), 1),
+    ])?
+}
+
+test "runs without text do not matter, and a text that is emptied stays" {
+    let bare = "<a:r><a:rPr/></a:r><a:r/><a:r><a:t/></a:r>"
+    assert_edits([
+        ("no text", p("${r("red")}$bare${r("gate")}"), "redgate", "redgoat", p("${r("red")}$bare${r("goat")}"), 1),
+        ("one emptied", p("${r("red")}${r("gate")}"), "redgate", "sky", p("${r("sky")}${r("")}"), 1),
+        ("all emptied", p("<a:r><a:rPr b=\"1\"/><a:t>red</a:t></a:r>"), "red", "", p("<a:r><a:rPr b=\"1\"/><a:t></a:t></a:r>"), 1),
+    ])?
+}
+
+test "a match does not cross line breaks, fields or unknown elements" {
+    for name in ["a:br", "a:fld", "a:unknown", "n:odd", "mc:AlternateContent"] {
+        for body in [between("red", "<$name/>"), p("<a:r><a:t>red</a:t><$name/><a:t>gate</a:t></a:r>")] {
+            assert assert_tree(name, sp(body), "redgate", "x", sp(body), 0)?.is_empty()
+        }
+    }
+}
+
+test "text that is not searched is named, and a match does not cross it" {
+    let equations = "Solstice does not search equations."
+    let cases: Vec<(str, str, str)> = [
+        ("field", "<a:fld type=\"slidenum\"><a:rPr/><a:pPr/><a:t>red</a:t></a:fld>", FIELDS),
+        ("equation", "<n:m><m:oMath><m:r><a:rPr/><m:t>red</m:t></m:r></m:oMath></n:m>", equations),
+        ("outside a run", "<a:t>red</a:t>", STRAY_TEXT), ("run in an unknown element", "<n:odd>${r("red")}</n:odd>", STRAY_TEXT),
+        ("holds an element", "<a:r><a:t>red<n:odd/></a:t></a:r>", STRAY_TEXT), ("holds properties", "<a:r><a:t>red<a:rPr/></a:t></a:r>", STRAY_TEXT),
+        ("copies in a run", "<a:r>${copies("<a:t>red</a:t>", "")}</a:r>", STRAY_TEXT),
+    ]
+    for (label, inner, reason) in cases {
+        let body = between("red", inner)
+        assert assert_tree(label, sp(body), "red", "blue", sp(between("blue", inner)), 1)? == [reason.clone()]
+        assert assert_tree(label, sp(body), "redgate", "x", sp(body), 0)? == [reason.clone()]
+    }
+    assert assert_tree("hidden", sp(p("<a:pPr><a:t>red</a:t></a:pPr>${r("red")}")), "red", "blue", sp(p("<a:pPr><a:t>red</a:t></a:pPr>${r("blue")}")), 1)? == [STRAY_TEXT]
+    let blank = "<a:fld><a:t> </a:t></a:fld><m:t/><a:t> </a:t>"
+    assert_edits([("blank", between("red", blank), "red", "blue", between("blue", blank), 1)])?
+}
+
+test "both copies are edited, one is counted, and they split the text around them" {
+    let runs: fn(str) -> str = { text => between("red", copies(r(text), r(text))) }
+    assert_edits([("runs", runs("a redgate"), "redgate", "blue", runs("a blue"), 1), ("around", runs("in"), "redgate", "x", runs("in"), 0), ("edge", runs("in"), "redin", "x", runs("in"), 0)])?
+    let shapes: fn(str) -> str = { text => copies(sp(p(r(text))), sp(p(r(text)))) }
+    assert assert_tree("shapes", shapes("red"), "red", "blue", shapes("blue"), 1)?.is_empty()
+
+    let e = edit_deck([on_slide(FIRST, p(copies(r("in"), r("red"))))], [("red", "blue"), ("in", "out"), ("gate", "x")], .None)?
+    assert e.out is .None && [c.count for c in e.report.edits] == [0, 1, 0]
+    assert ["${q.kind} ${q.edit ?? 0} ${q.message.contains("mc:Fallback")}" for q in e.report.problems] == ["not_found 1 true", "not_found 3 false"]
+}
+
+test "a slide that has a match only in a fallback copy is listed with a count of 0" {
+    let parts: fn(str) -> Vec<solstice.testdata.Part> = { text => [on_slide(FIRST, p(r(text))), on_slide(SECOND, p(copies(r("in"), r(text))))] }
+    let e = edit_deck(parts("red"), [("red", "blue")], .None)?
+    assert_out("both slides", e, parts("blue"))?
+    assert e.report.edits[0].count == 1
+    assert ["${c.part} ${c.slide ?? 0} ${c.count}" for c in e.report.edits[0].parts] == ["$FIRST 1 1", "$SECOND 2 0"]
+
+    let refused = edit_deck(parts("red"), [("red", "blue")], .Some(2))?
+    assert refused.out is .None && refused.report.edits[0].parts.is_empty()
+}
+
+test "slides are numbered by the list of slides, and --slide edits only that one" {
+    let parts: fn(str, str) -> Vec<solstice.testdata.Part> = { first, second => [on_slide(FIRST, p(r(first))), on_slide(SECOND, p("${r(second)}${r(second)}"))] }
+    let cases: Vec<(Option<u64>, Vec<str>, Vec<solstice.testdata.Part>)> = [
+        (.None, ["$FIRST 1 1", "$SECOND 2 2"], parts("blue", "blue")), (.Some(1), ["$FIRST 1 1"], parts("blue", "red")), (.Some(2), ["$SECOND 2 2"], parts("red", "blue")),
+    ]
+    for (slide, counts, want) in cases {
+        let e = edit_deck(parts("red", "red"), [("red", "blue")], slide)?
+        assert ["${c.part} ${c.slide ?? 0} ${c.count}" for c in e.report.edits[0].parts] == counts
+        assert e.report.not_checked.is_empty()
+        assert_out("slide ${slide ?? 0}", e, want)?
+    }
+}
+
+test "a slide that is not there is refused for every edit" {
+    for (n, why) in [(4u64, "There is no slide 4. The number of slides is 3."), (std.u64.MAX, "There is no slide ${std.u64.MAX}. The number of slides is 3."), (2, "Solstice did not find slide 2, which the presentation lists.")] {
+        let e = edit_deck([listing(["rId7", "gone", "rId3"])], [("Tin", "x"), ("Paper", "x")], .Some(n))?
+        assert e.out is .None && e.report.exit == 1
+        assert ["${q.kind} ${q.edit ?? 0} ${q.message}" for q in e.report.problems] == ["unknown_slide 1 $why", "unknown_slide 2 $why"]
+    }
+}
+
+test "entries that lead to no slide keep their number and are named" {
+    let main = listing(["gone", "rId5", "rId4", "rId7"])
+    let e = edit_deck([main.clone(), on_slide(FIRST, p(r("red")))], [("red", "blue")], .None)?
+    assert_out("dangling", e, [on_slide(FIRST, p(r("blue")))])?
+    assert e.report.edits[0].parts[0].slide == .Some(4)
+    let want = ["ppt/presentation.xml Solstice did not find slide $n, which the presentation lists." for n in 1u64..=3]
+    want.push("$SECOND Solstice does not search slides that the presentation does not list.")
+    assert ["${n.part} ${n.reason}" for n in e.report.not_checked] == want
+
+    let one = edit_deck([main, on_slide(FIRST, p(r("red")))], [("red", "blue")], .Some(4))?
+    assert_out("one slide", one, [on_slide(FIRST, p(r("blue")))])?
+    assert one.report.not_checked.is_empty()
+}
+
+test "a slide that is listed twice is edited once" {
+    let cases: Vec<(Option<u64>, u64)> = [(.None, 1), (.Some(1), 1), (.Some(3), 3)]
+    for (slide, number) in cases {
+        let e = edit_deck([listing(["rId7", "rId3", "rId7"]), on_slide(FIRST, p(r("red")))], [("red", "red red")], slide)?
+        assert_out("twice", e, [on_slide(FIRST, p(r("red red")))])?
+        assert e.report.edits[0].count == 1 && e.report.edits[0].parts[0].slide == .Some(number)
+    }
+}
+
+test "linked parts that are not searched are listed once" {
+    let kinds: Vec<(str, str)> = [
+        ("notesSlide", "Solstice does not search notes."), ("comments", "Solstice does not search comments."), ("chart", "Solstice does not search charts."),
+        ("chartEx", "Solstice does not search charts."), ("diagramData", "Solstice does not search diagrams."), ("package", "Solstice does not look inside embedded files."),
+        ("oleObject", "Solstice does not look inside embedded files."), ("control", "Solstice does not search controls."), ("vmlDrawing", "Solstice does not search VML drawings."),
+    ]
+    let parts: Vec<solstice.testdata.Part> = [on_slide(FIRST, p(r("red"))), solstice.part("ppt/own.xml", "<x/>"), solstice.part("ppt/new.xml", "<x/>")]
+    let links = "${solstice.link("d", "diagramDrawing", "../own.xml")}${solstice.link("g", "comments", "gone.xml")}<Relationship Id=\"n\" Type=\"http://schemas.microsoft.com/office/2018/10/relationships/comments\" Target=\"../new.xml\"/>"
+    let want: Vec<str> = ["ppt/new.xml Solstice does not search comments."]
+    for (kind, reason) in kinds {
+        parts.push(solstice.part("ppt/x$kind.xml", "<x/>"))
+        links.push(solstice.link(kind, kind, "../x$kind.xml"))
+        want.push("ppt/x$kind.xml $reason")
+    }
+    parts.push(solstice.links("ppt/slides/_rels/slide2.xml.rels", links))
+    parts.push(solstice.links("ppt/slides/_rels/slide1.xml.rels", "${solstice.link("a", "chart", "../xchart.xml")}${solstice.link("b", "chart", "../own.xml")}"))
+    let one = edit_deck(parts, [("red", "blue")], .Some(1))?
+    std.r#test.assert_eq_str("slide 1", std.text.join(["${n.part} ${n.reason}" for n in one.report.not_checked], "\n"), std.text.join(want, "\n"))
+    want.push("ppt/own.xml Solstice does not search charts.")
+    let all = edit_deck(parts, [("red", "blue")], .None)?
+    std.r#test.assert_eq_str("all", std.text.join(["${n.part} ${n.reason}" for n in all.report.not_checked], "\n"), std.text.join(want, "\n"))
+}
+
+test "a layout or master is named once, when it has text outside its placeholders" {
+    let layout = "ppt/layout.xml Solstice does not search slide layouts."
+    let master = "ppt/master.xml Solstice does not search slide masters."
+    let title = ph(p(r("Click")))
+    let cases: Vec<(str, str, str, Vec<str>)> = [
+        ("placeholders", title.clone(), "$title${sp(p(r(" ")))}", []),
+        ("layout", "$title${sp(p(r("red")))}", title.clone(), [layout.clone()]),
+        ("master", title.clone(), "$title<p:grpSp>${sp(p("<a:fld><a:t>1</a:t></a:fld>"))}</p:grpSp>", [master.clone()]),
+        ("both", "$title<p:graphicFrame><a:tbl>${p(r("red"))}</a:tbl></p:graphicFrame>", "$title${sp("<m:t>x</m:t>")}", [layout.clone(), master.clone()]),
+    ]
+    for (label, on_layout, on_master, want) in cases {
+        let parts: Vec<solstice.testdata.Part> = [
+            on_slide(FIRST, p(r("red"))), solstice.part("ppt/layout.xml", page("sldLayout", on_layout)), solstice.part("ppt/master.xml", page("sldMaster", on_master)),
+            solstice.part("ppt/other.xml", page("sldLayout", sp(p(r("red"))))),
+            solstice.links("ppt/_rels/layout.xml.rels", solstice.link("m", "slideMaster", "master.xml")),
+            solstice.links("ppt/_rels/master.xml.rels", "${solstice.link("a", "slideLayout", "layout.xml")}${solstice.link("b", "slideLayout", "other.xml")}"),
+        ]
+        for n in 1u64..=2 { parts.push(solstice.links("ppt/slides/_rels/slide$n.xml.rels", solstice.link("l", "slideLayout", "../layout.xml"))) }
+        let e = edit_deck(parts, [("red", "blue")], .None)?
+        std.r#test.assert_eq_str(label, std.text.join(["${n.part} ${n.reason}" for n in e.report.not_checked], "\n"), std.text.join(want, "\n"))
+        assert_out(label, e, [on_slide(FIRST, p(r("blue")))])?
+    }
+}
+
+test "objects on a used layout or its master are named once" {
+    let parts: Vec<solstice.testdata.Part> = [
+        on_slide(FIRST, p(r("red"))), solstice.part("ppt/layout.xml", page("sldLayout", "")), solstice.part("ppt/master.xml", page("sldMaster", "")), solstice.part("ppt/unused.xml", page("sldLayout", sp(p(r("red"))))),
+        solstice.links("ppt/_rels/layout.xml.rels", "${solstice.link("c", "chart", "chart.xml")}${solstice.link("m", "slideMaster", "master.xml")}"),
+        solstice.links("ppt/_rels/master.xml.rels", "${solstice.link("a", "slideLayout", "layout.xml")}${solstice.link("b", "slideLayout", "unused.xml")}${solstice.link("c", "chart", "chart.xml")}${solstice.link("o", "oleObject", "object.xml")}"),
+        solstice.links("ppt/_rels/unused.xml.rels", solstice.link("c", "chart", "unusedchart.xml")),
+    ]
+    for name in ["chart", "object", "unusedchart"] { parts.push(solstice.part("ppt/$name.xml", "<x/>")) }
+    for n in 1u64..=2 { parts.push(solstice.links("ppt/slides/_rels/slide$n.xml.rels", solstice.link("l", "slideLayout", "../layout.xml"))) }
+    let e = edit_deck(parts, [("red", "blue")], .None)?
+    assert ["${n.part} ${n.reason}" for n in e.report.not_checked] == ["ppt/chart.xml Solstice does not search charts.", "ppt/object.xml Solstice does not look inside embedded files."]
+}
+
+test "each edit works on the result of the ones before it" {
+    let e = edit_deck([on_slide(FIRST, p("${r("red")}${r("gate")}"))], [("red", "blue"), ("bluegate", "bluedoor"), ("door", "sea")], .None)?
+    assert [c.count for c in e.report.edits] == [1, 1, 1]
+    assert_out("chain", e, [on_slide(FIRST, p("${r("blue")}${r("sea")}"))])?
+
+    let back = edit_deck([on_slide(FIRST, p(r("red")))], [("red", "blue"), ("blue", "red")], .None)?
+    assert [c.count for c in back.report.edits] == [1, 1]
+    assert_out("there and back", back, [])?
+}
+
+test "values that PowerPoint cannot hold as text are refused, and nothing is written" {
+    let e = edit_deck([on_slide(FIRST, p(r("red")))], [("a\nb", "x"), ("red", "a\nb"), ("red", "a\rb"), ("red", "\u{1}"), ("red", "blue")], .None)?
+    assert e.out is .None && e.report.exit == 1
+    assert ["${q.kind} ${q.edit ?? 0}" for q in e.report.problems] == ["bad_value 1", "bad_value 2", "bad_value 3", "bad_value 4"]
+    assert e.report.problems[3].message.contains("U+0001")
+    assert [c.count for c in e.report.edits] == [0, 0, 0, 0, 1]
+}
+
+test "a slide that cannot be edited is named, and nothing is written" {
+    let odd = solstice.part(SECOND, on_slide(SECOND, p(r("red"))).text.replace("UTF-8", "windows-1252"))
+    let e = edit_deck([on_slide(FIRST, p(r("red"))), odd], [("red", "blue")], .None)?
+    assert e.out is .None && e.report.problems.len() == 1
+    assert e.report.problems[0].kind == "not_supported" && e.report.problems[0].part == SECOND && e.report.problems[0].message.contains("encoding")
+}
+
+test "Strict files and other prefixes are edited" {
+    let main = "<presentation xmlns=\"http://purl.oclc.org/ooxml/presentationml/main\" xmlns:q=\"http://purl.oclc.org/ooxml/officeDocument/relationships\"><sldIdLst><sldId q:id=\"rId3\"/></sldIdLst></presentation>"
+    let sheet: fn(str) -> str = { text => "<sld xmlns=\"http://purl.oclc.org/ooxml/presentationml/main\" xmlns:d=\"http://purl.oclc.org/ooxml/drawingml/main\"><d:p><d:r><d:t>$text</d:t></d:r></d:p></sld>" }
+    let e = edit_deck([solstice.part("ppt/presentation.xml", main), solstice.part(SECOND, sheet("red gate"))], [("red", "")], .Some(1))?
+    assert_out("strict", e, [solstice.part(SECOND, sheet(" gate"))])?
 }

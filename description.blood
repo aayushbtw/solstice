@@ -10,7 +10,7 @@ const CUT_OFF: str = "The file is cut off. Write the rest of it."
 @derive(Copy, Eq)
 pub enum MistakeKind { NotJson, UnknownField, RepeatedField, MissingField, WrongType, BadValue, BadText, Markdown, HeadingOrder, BadLink, BadImage, TooLarge }
 
-priv fn MistakeKind.name(k: MistakeKind) -> str {
+pub fn MistakeKind.name(k: MistakeKind) -> str {
     match k {
         .NotJson => "not_json",
         .UnknownField => "unknown_field",
@@ -37,9 +37,11 @@ pub struct Field { pub name: str, pub example: str, pub required: bool = false }
 pub struct Hint { pub name: str, pub instead: str = "", pub fix: str }
 
 /// The fields that an object may have. A shape for `Description.block` is named after its type and lists `type` as a field.
-pub struct Shape { pub name: str, pub fields: Vec<Field>, pub hints: Vec<Hint> = [] }
+/// Fixes show `whole`, a valid object as JSON text, when not all fields can stand together.
+pub struct Shape { pub name: str, pub fields: Vec<Field>, pub hints: Vec<Hint> = [], pub whole: str = "" }
 
 priv fn Shape.example(s: Shape) -> str {
+    if s.whole != "" { return s.whole.clone() }
     "{${std.text.join(["\"${f.name}\": ${f.example}" for f in s.fields], ", ")}}"
 }
 
@@ -51,14 +53,14 @@ pub struct Value { index: u32 }
 pub struct Object { pub shape: view Shape, found: Vec<Option<Value>> }
 
 /// Also finds a field that was written with a misspelled name.
-priv fn Object.get(o: Object, name: str) -> Option<Value> {
+pub fn Object.get(o: Object, name: str) -> Option<Value> {
     for i in 0..o.found.len() {
         if o.shape.fields[i].name == name { return o.found[i] }
     }
     .None
 }
 
-priv fn Object.example(o: Object, name: str) -> view str {
+pub fn Object.example(o: Object, name: str) -> view str {
     for f in o.shape.fields {
         if f.name == name { return f.example }
     }
@@ -82,7 +84,7 @@ struct Placed { offset: u64, mistake: Mistake }
 pub struct Description { source: str, nodes: Vec<Node>, placed: Vec<Placed>, uncounted: u64 }
 
 /// Fails when the file cannot be read as JSON at all.
-priv fn Description.parse(data: [u8]) -> Description fails { Mistake } {
+pub fn Description.parse(data: [u8]) -> Description fails { Mistake } {
     if data.len() > MAX_DESCRIPTION {
         fail Mistake { kind: .TooLarge, at: "", line: 1, message: "The file is larger than 16 MiB.", fix: "Split the document into smaller files." }
     }
@@ -162,11 +164,11 @@ priv fn read_nodes(source: str) -> Vec<Node> fails { std.json.Bad, Mistake } {
     nodes
 }
 
-priv fn Description.root(d: Description) -> Value { Value { index: 0 } }
+pub fn Description.root(d: Description) -> Value { Value { index: 0 } }
 
 priv fn Description.node(d: Description, v: Value) -> Node { d.nodes[v.index.to_u64()] }
 
-priv fn Description.kind(d: Description, v: Value) -> std.json.Kind {
+pub fn Description.kind(d: Description, v: Value) -> std.json.Kind {
     match d.source.byte(d.node(v).at.to_u64()) {
         '{' => .Object,
         '[' => .Array,
@@ -187,10 +189,10 @@ priv fn json_at(text: str, at: u64) -> Option<view str> {
 priv fn unquoted(json: str) -> str { std.json.decode(json) ?? "" }
 
 /// The value exactly as written, such as `95.50`.
-priv fn Description.raw(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).at.to_u64()) ?? "" }
+pub fn Description.raw(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).at.to_u64()) ?? "" }
 
 /// The text of a string. Reports nothing.
-priv fn Description.string(d: Description, v: Value) -> Option<str> {
+pub fn Description.string(d: Description, v: Value) -> Option<str> {
     if d.kind(v) is .Str { .Some(unquoted(d.raw(v))) } else { .None }
 }
 
@@ -198,7 +200,7 @@ priv fn Description.child(d: Description, parent: Value, index: u32) -> Option<V
     if d.nodes.get_view(index.to_u64()) is .Some(n) && index > parent.index && n.parent == parent.index { .Some(Value { index }) } else { .None }
 }
 
-priv fn Description.children(d: Description, v: Value) -> Vec<Value> {
+pub fn Description.children(d: Description, v: Value) -> Vec<Value> {
     let all: Vec<Value> = []
     let next = d.child(v, v.index + 1)
     while next is .Some(child) {
@@ -233,18 +235,18 @@ priv fn Description.shown(d: Description, at: u64) -> str {
 
 /// JSON text on one line, with characters that could harm a terminal or hide escaped, and cut when it is long.
 priv fn shown(json: str, is_cut: bool) -> str {
-    let (out, stopped) = shown_part(json)
+    let (out, stopped) = shown_part(json, MAX_SHOWN)
     if is_cut || stopped { out.push(if json.starts_with("\"") { "…\"" } else { "…" }) }
     out
 }
 
-/// The start of `json` as `shown` prints it, and whether there is more.
-priv fn shown_part(json: str) -> (str, bool) {
+/// The first `limit` characters of `json` as `shown` prints it, and whether there is more.
+pub fn shown_part(json: str, limit: u64) -> (str, bool) {
     let out = ""
     let at: u64 = 0
     let count: u64 = 0
     while at < json.len() {
-        if count >= MAX_SHOWN && at + 1 < json.len() { return (out, true) }
+        if count >= limit && at + 1 < json.len() { return (out, true) }
         let next = at + json.decode_char(at).len
         let c = json.decode_char(at).c
         if c == '\\' {
@@ -278,11 +280,11 @@ priv fn is_hidden(c: std.text.Char) -> bool {
 
 /// `advice`, and the JSON text to write unless it is too long to show whole.
 priv fn advise(advice: str, json: str) -> str {
-    let (text, is_cut) = shown_part(json)
+    let (text, is_cut) = shown_part(json, MAX_SHOWN)
     if is_cut { "$advice." } else { "$advice: $text." }
 }
 
-priv fn quoted(text: str) -> str { shown(std.json.encode(text), false) }
+pub fn quoted(text: str) -> str { shown(std.json.encode(text), false) }
 
 priv fn is_word(text: str) -> bool {
     for i in 0..text.len() {
@@ -292,9 +294,9 @@ priv fn is_word(text: str) -> bool {
     text != ""
 }
 
-priv fn Description.is_item(d: Description, v: Value) -> bool { v.index > 0 && d.kind(Value { index: d.node(v).parent }) is .Array }
+pub fn Description.is_item(d: Description, v: Value) -> bool { v.index > 0 && d.kind(Value { index: d.node(v).parent }) is .Array }
 
-priv fn Description.place(d: Description, v: Value) -> str {
+pub fn Description.place(d: Description, v: Value) -> str {
     let steps: Vec<str> = []
     let step = v
     while step.index > 0 {
@@ -322,12 +324,22 @@ priv fn Description.report(mut d: Description, v: Value, offset: u32, kind: Mist
     d.placed.push(Placed { offset: offset.to_u64(), mistake })
 }
 
-priv fn Description.mistake(mut d: Description, v: Value, kind: MistakeKind, message: str, fix: str) {
+pub fn Description.mistake(mut d: Description, v: Value, kind: MistakeKind, message: str, fix: str) {
     d.report(v, d.node(v).at, kind, message, fix)
 }
 
+/// How many mistakes were reported so far.
+pub fn Description.count(d: Description) -> u64 { d.placed.len() + d.uncounted }
+
+/// The length of all fixes of this kind that were reported so far.
+pub fn Description.fixes_len(d: Description, kind: MistakeKind) -> u64 {
+    let len: u64 = 0
+    for p in d.placed { if p.mistake.kind == kind { len += p.mistake.fix.len() } }
+    len
+}
+
 /// In the order of the file. Holds the first 1,000 that were reported.
-priv fn Description.mistakes(d: Description) -> Vec<Mistake> {
+pub fn Description.mistakes(d: Description) -> Vec<Mistake> {
     let order = [i for i in 0..d.placed.len()]
     order.sort_by { a, b => d.placed[a].offset.cmp(d.placed[b].offset) }
     let line: u64 = 1
@@ -356,12 +368,12 @@ priv fn described(kind: std.json.Kind) -> str {
     }
 }
 
-priv fn Description.subject(d: Description, v: Value) -> str {
+pub fn Description.subject(d: Description, v: Value) -> str {
     if v.index == 0 { return "The file" }
     if d.is_item(v) { "This item" } else { d.shown(d.node(v).name.to_u64()) }
 }
 
-priv fn Description.wrong_type(mut d: Description, v: Value, want: str, fix: str) {
+pub fn Description.wrong_type(mut d: Description, v: Value, want: str, fix: str) {
     d.mistake(v, .WrongType, "${d.subject(v)} must be $want, not ${described(d.kind(v))}.", fix)
 }
 
@@ -422,7 +434,7 @@ priv fn Description.once(d: Description, field: Field, all: Vec<Value>) -> str {
     let start = "Write it once"
     if values.is_empty() { return "${if field.required { start } else { "Leave it out, or write it once" }}, such as \"${field.name}\": ${field.example}." }
     if values.len() == 1 {
-        let (text, is_cut) = shown_part(values[0])
+        let (text, is_cut) = shown_part(values[0], MAX_SHOWN)
         if !is_cut { return "$start, as \"${field.name}\": $text." }
         return if given.len() == all.len() { "Keep one of them. They are the same." } else { "Keep one that is not null." }
     }
@@ -433,7 +445,7 @@ priv fn Description.once(d: Description, field: Field, all: Vec<Value>) -> str {
 
 /// Reports a value that is not an object, and each field that is unknown, repeated, missing or `null`.
 /// An optional field that is `null` then counts as absent.
-priv fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<Object> {
+pub fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<Object> {
     if !(d.kind(v) is .Object) {
         d.wrong_type(v, "an object in { }", "Write it like this: ${shape.example()}.")
         return .None
@@ -502,7 +514,7 @@ priv fn Description.type_of(d: Description, v: Value, types: Vec<str>) -> Option
 }
 
 /// Checks an object against the shape that its `type` names, or the closest one.
-priv fn Description.block(mut d: Description, v: Value, shapes: [Shape]) -> Option<Object> {
+pub fn Description.block(mut d: Description, v: Value, shapes: [Shape]) -> Option<Object> {
     let types = [s.name.clone() for s in shapes]
     if !(d.kind(v) is .Object) {
         d.wrong_type(v, "an object in { }", "Write it like this: ${shapes[0].example()}. The \"type\" can be ${listed(types)}.")
@@ -541,7 +553,7 @@ priv fn Description.items(mut d: Description, v: Value, example: str) -> Option<
 }
 
 /// Text outside a named field, such as an item of a list. `example` is valid text as JSON text.
-priv fn Description.text_at(mut d: Description, v: Value, example: str) -> Option<str> {
+pub fn Description.text_at(mut d: Description, v: Value, example: str) -> Option<str> {
     if d.string(v) is .Some(text) { return .Some(text) }
     let fix = match d.kind(v) {
         .Number | .Bool => advise("Put quotes around it", "\"${d.raw(v)}\""),
@@ -566,7 +578,7 @@ priv fn whole_value(written: str, low: u64, high: u64) -> Option<u64> {
     if whole >= low && whole <= high { .Some(whole) } else { .None }
 }
 
-priv fn Description.whole(mut d: Description, o: Object, name: str, low: u64, high: u64) -> Option<u64> {
+pub fn Description.whole(mut d: Description, o: Object, name: str, low: u64, high: u64) -> Option<u64> {
     let v = o.get(name)?
     let raw = d.raw(v).to_owned()
     let is_number = d.kind(v) is .Number
@@ -586,7 +598,7 @@ priv fn Description.whole(mut d: Description, o: Object, name: str, low: u64, hi
 }
 
 /// Text that must be one of `options`.
-priv fn Description.choice(mut d: Description, o: Object, name: str, options: Vec<str>) -> Option<str> {
+pub fn Description.choice(mut d: Description, o: Object, name: str, options: Vec<str>) -> Option<str> {
     let v = o.get(name)?
     let .Some(text) = d.string(v) else {
         d.wrong_type(v, "text in quotes", write_one_of(name, options))
@@ -606,7 +618,7 @@ priv fn Description.meant_flag(d: Description, v: Value) -> Option<bool> {
     }
 }
 
-priv fn Description.flag(mut d: Description, o: Object, name: str) -> Option<bool> {
+pub fn Description.flag(mut d: Description, o: Object, name: str) -> Option<bool> {
     let v = o.get(name)?
     if d.kind(v) is .Bool { return .Some(d.raw(v) == "true") }
     let fix = if d.meant_flag(v) is .Some(meant) { "Write \"$name\": $meant without quotes." } else { "Write \"$name\": true or \"$name\": false." }
@@ -615,7 +627,7 @@ priv fn Description.flag(mut d: Description, o: Object, name: str) -> Option<boo
 }
 
 /// A flag that is either written as `true` or left out. False when it is absent or reported.
-priv fn Description.only_true(mut d: Description, o: Object, name: str) -> bool {
+pub fn Description.only_true(mut d: Description, o: Object, name: str) -> bool {
     let .Some(v) = o.get(name) else { return false }
     let on = "Write \"$name\": true"
     if d.kind(v) is .Bool {
