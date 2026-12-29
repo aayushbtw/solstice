@@ -1,14 +1,71 @@
 namespace solstice
 
-test "a check that did not run never reports a clean file" {
-    provide { std.sys.Stdio.Capture } {
-        assert run(["check", "report.docx"]) == 2
+const EDITED: str = "testdata/word/leftovers/deletion_in_header.docx"
+
+const EDITED_TEXT: str = """
+    error word/header1.xml paragraph 1: Tracked deletion of " draft two". Fix: In Word, accept or reject it on the Review tab. In the XML, accept it by removing the w:del element and its content, or reject it by replacing the w:del element with its content and renaming w:delText to w:t.
+    testdata/word/leftovers/deletion_in_header.docx: 1 problem. Checked: opens, leftovers.
+
+    """
+
+const EDITED_JSON: str = """
+    {
+      "schema": 1,
+      "file": "testdata/word/leftovers/deletion_in_header.docx",
+      "exit": 1,
+      "checks": [
+        "opens",
+        "leftovers"
+      ],
+      "problems": [
+        {
+          "check": "leftovers",
+          "kind": "tracked_deletion",
+          "part": "word/header1.xml",
+          "paragraph": 1,
+          "detail": " draft two",
+          "severity": "error",
+          "message": "Tracked deletion of \\" draft two\\".",
+          "fix": "In Word, accept or reject it on the Review tab. In the XML, accept it by removing the w:del element and its content, or reject it by replacing the w:del element with its content and renaming w:delText to w:t."
+        }
+      ],
+      "not_checked": []
+    }
+
+    """
+
+test "text output has one line for each problem and a closing line" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert run(["check", EDITED]) == 1
+        std.r#test.assert_eq_str("text", std.sys.Stdio.Capture.stdout_text()?, EDITED_TEXT)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["check", "testdata/word/leftovers/clean.docx"]) == 0
+        std.r#test.assert_eq_str("clean", std.sys.Stdio.Capture.stdout_text()?, "testdata/word/leftovers/clean.docx: no problems. Checked: opens, leftovers.\n")
     }
 }
 
-test "bad arguments exit 2" {
-    provide { std.sys.Stdio.Capture } {
-        assert run([]) == 2
-        assert run(["report.docx"]) == 2
+test "JSON output" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert run(["check", EDITED, "--json"]) == 1
+        std.r#test.assert_eq_str("json", std.sys.Stdio.Capture.stdout_text()?, EDITED_JSON)
+    }
+}
+
+test "a file that is not there exits 2 and says that no check ran" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["check", "report.docx"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == "not checked: opens: The file does not exist.\nnot checked: leftovers: The file does not exist.\nreport.docx: could not be read. Checked: nothing.\n"
+    }
+}
+
+test "bad arguments exit 2 with the usage on stderr" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let bad: Vec<Vec<str>> = [[], ["report.docx"], ["check"], ["check", "--fix"], ["check", "a.docx", "b.docx"], ["fix", "a.docx"]]
+        for args in bad {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(args) == 2
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: solstice check FILE.docx [--json]\n"
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }

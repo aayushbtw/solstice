@@ -1,0 +1,252 @@
+namespace solstice
+
+const MAX_DEPTH: u64 = 1_000
+
+/// A namespace that a check looks at. Transitional and Strict files use different addresses for the same one.
+@derive(Copy, Eq)
+pub enum Space { None, Word, Math, Compatibility, ContentTypes, CoreProperties, DublinCore, Relationships, Other }
+
+fn space_of(uri: str) -> Space {
+    match uri {
+        "" => .None,
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main" | "http://purl.oclc.org/ooxml/wordprocessingml/main" => .Word,
+        "http://schemas.openxmlformats.org/officeDocument/2006/math" | "http://purl.oclc.org/ooxml/officeDocument/math" => .Math,
+        "http://schemas.openxmlformats.org/package/2006/content-types" => .ContentTypes,
+        "http://schemas.openxmlformats.org/markup-compatibility/2006" => .Compatibility,
+        "http://schemas.openxmlformats.org/package/2006/metadata/core-properties" => .CoreProperties,
+        "http://purl.org/dc/elements/1.1/" => .DublinCore,
+        "http://schemas.openxmlformats.org/package/2006/relationships" => .Relationships,
+        _ => .Other,
+    }
+}
+
+pub struct Attribute { pub space: Space, pub local: str, pub value: str }
+
+pub struct Tag { pub space: Space, pub local: str, pub attributes: Vec<Attribute> }
+
+pub fn Tag.named(t: Tag, space: Space, local: str) -> bool { t.space == space && t.local == local }
+
+/// The value of an attribute, or "" when it is absent.
+pub fn Tag.attr(t: Tag, space: Space, local: str) -> view str {
+    for a in t.attributes {
+        if a.space == space && a.local == local { return a.value }
+    }
+    ""
+}
+
+@derive(Copy)
+struct Frame { bindings: u64, branches: u64 = 0, repeats: bool }
+
+struct Binding { prefix: str, space: Space }
+
+@derive(Copy)
+enum After { Read, Close, Leave }
+
+/// `Open` and `Close` are about the element that `Reader.tag` returns.
+pub enum Event { Open, Close, Text { text: str }, End }
+
+/// Walks the XML of one part and fails on anything that is not well formed.
+pub struct Reader {
+    part: str
+    scanner: xml.Scanner
+    tags: Vec<Tag>
+    names: Vec<Vec<u8>>
+    frames: Vec<Frame>
+    bindings: Vec<Binding>
+    after: After
+    started: bool
+}
+
+fn utf8(data: [u8]) -> Option<Vec<u8>> {
+    if data.starts_with(b"\xEF\xBB\xBF") { return .Some(data[3..].to_vec()) }
+    let little = data.starts_with(b"\xFF\xFE")
+    if !little && !data.starts_with(b"\xFE\xFF") { return .Some(data.to_vec()) }
+    if data.len() % 2 != 0 { return .None }
+    let units: Vec<u16> = Vec.with_capacity(data.len() / 2)
+    for i in 1..data.len() / 2 {
+        let a = data[2 * i].to_u16()
+        let b = data[2 * i + 1].to_u16()
+        units.push(if little { b << 8 | a } else { a << 8 | b })
+    }
+    let text = std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => return .None }
+    .Some(std.bytes.of_str(text))
+}
+
+pub fn Reader.new(part: str, move data: Vec<u8>) -> Reader fails { Fault } {
+    let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: 2 * MAX_XML_BYTES, ..xml.Options.standard() })
+    let .Some(bytes) = utf8(data) else {
+        fail Fault { kind: .BadXml, part: part.clone(), why: "The XML starts as UTF-16 but is not valid UTF-16." }
+    }
+    scanner.push(bytes)
+    scanner.finish()
+    Reader { part: part.clone(), scanner, tags: [], names: [], frames: [], bindings: [], after: .Read, started: false }
+}
+
+pub fn Reader.depth(r: Reader) -> u64 { r.tags.len() }
+
+pub fn Reader.tag(r: Reader) -> view Tag { r.tags[r.tags.len() - 1] }
+
+/// The element `up` levels above the current one.
+pub fn Reader.parent(r: Reader, up: u64) -> Option<view Tag> {
+    if up >= r.tags.len() { return .None }
+    r.tags.get_view(r.tags.len() - 1 - up)
+}
+
+pub fn Reader.inside(r: Reader, up: u64, space: Space, local: str) -> bool {
+    if r.parent(up) is .Some(tag) { tag.named(space, local) } else { false }
+}
+
+/// True in every branch of `mc:AlternateContent` but the first. Each branch stores the same content again.
+pub fn Reader.repeats(r: Reader) -> bool { r.frames[r.frames.len() - 1].repeats }
+
+fn Reader.bad(r: Reader, why: str) -> Fault {
+    Fault { kind: .BadXml, part: r.part.clone(), why: "The XML is not well formed near byte ${r.scanner.offset()}: $why." }
+}
+
+fn Reader.scan_fault(r: Reader, error: xml.Error) -> Fault {
+    match error {
+        .Truncated { .. } => r.bad("it ends in the middle of a tag"),
+        .TooLarge { .. } | .TooManyAttributes { .. } => Fault { kind: .TooLarge, part: r.part.clone(), why: "One XML tag or text is too large." },
+        .Malformed { fault, .. } => r.bad(match fault {
+            .MissingName | .BadName => "a name is missing or not valid",
+            .MissingEquals | .MissingQuote | .BadAttribute => "an attribute is not valid",
+            .InvalidUtf8 => "the text is not valid UTF-8",
+            .InvalidChar => "it holds a character that XML does not allow",
+            .BadMarkup | .InvalidComment | .InvalidPi | .UnexpectedCdataEnd => "the markup is not valid",
+        }),
+        .WrongState { .. } => r.bad("the markup is not valid"),
+    }
+}
+
+fn Reader.space(r: Reader, prefix: [u8]) -> Space fails { Fault } {
+    let i = r.bindings.len()
+    while i > 0 {
+        i -= 1
+        if std.bytes.eq(r.bindings[i].prefix, prefix) { return r.bindings[i].space }
+    }
+    if prefix.is_empty() { return .None }
+    if std.bytes.eq(prefix, b"xml") { return .Other }
+    fail r.bad("the prefix ${std.text.from_utf8_lossy(prefix)} is not declared")
+}
+
+fn Reader.decode(r: Reader, raw: [u8]) -> str fails { Fault } {
+    let at = std.bytes.find_byte(raw, 0, raw.len(), '&')
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), ';')
+        if end == raw.len() || xml.decode(raw[at..end + 1]).len() == end + 1 - at {
+            fail r.bad("an & does not start a valid character reference")
+        }
+        at = std.bytes.find_byte(raw, end, raw.len(), '&')
+    }
+    xml.decode(raw)
+}
+
+fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
+    if r.tags.is_empty() && r.started { fail r.bad("there is a second root element") }
+    if r.tags.len() == MAX_DEPTH {
+        fail Fault { kind: .TooDeep, part: r.part.clone(), why: "The XML nests more than $MAX_DEPTH elements." }
+    }
+    if token.qualified(r.scanner.buffer()).starts_with(b":") { fail r.bad("a name starts with a colon") }
+    r.started = true
+    let bindings = r.bindings.len()
+    let attributes: Vec<Attribute> = []
+    let raw = token.attrs(r.scanner.buffer())
+    while raw.next(r.scanner.buffer()) is .Some(a) {
+        if a.qualified(r.scanner.buffer()).starts_with(b":") { fail r.bad("a name starts with a colon") }
+        let value = r.decode(a.raw_value(r.scanner.buffer()))?
+        let local = std.text.from_utf8_lossy(a.local(r.scanner.buffer()))
+        let prefix = std.text.from_utf8_lossy(a.prefix(r.scanner.buffer()))
+        if prefix == "xmlns" || prefix == "" && local == "xmlns" {
+            r.bindings.push(Binding { prefix: if prefix == "" { "" } else { local }, space: space_of(value) })
+        } else {
+            attributes.push(Attribute { space: .None, local, value })
+        }
+    }
+    let names = token.attrs(r.scanner.buffer())
+    let i: u64 = 0
+    while names.next(r.scanner.buffer()) is .Some(a) {
+        let prefix = a.prefix(r.scanner.buffer())
+        if std.bytes.eq(prefix, b"xmlns") || std.bytes.eq(a.qualified(r.scanner.buffer()), b"xmlns") { continue }
+        if !prefix.is_empty() { attributes[i].space = r.space(prefix)? }
+        i += 1
+    }
+    let space = r.space(token.prefix(r.scanner.buffer()))?
+    let local = std.text.from_utf8_lossy(token.local(r.scanner.buffer()))
+    let repeats = false
+    if !r.frames.is_empty() {
+        let up = r.frames.len() - 1
+        repeats = r.frames[up].repeats
+        if space is .Compatibility && (local == "Choice" || local == "Fallback") && r.tag().named(.Compatibility, "AlternateContent") {
+            repeats = repeats || r.frames[up].branches > 0
+            r.frames[up].branches += 1
+        }
+    }
+    r.names.push(token.qualified(r.scanner.buffer()).to_vec())
+    r.frames.push(Frame { bindings, repeats })
+    r.tags.push(Tag { space, local, attributes })
+}
+
+fn Reader.leave(mut r: Reader) {
+    r.bindings.truncate(r.frames[r.frames.len() - 1].bindings)
+    let last = r.tags.len() - 1
+    r.tags.truncate(last)
+    r.names.truncate(last)
+    r.frames.truncate(last)
+}
+
+pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
+    match r.after {
+        .Close => {
+            r.after = .Leave
+            return .Close
+        },
+        .Leave => {
+            r.leave()
+            r.after = .Read
+        },
+        .Read => {},
+    }
+    while true {
+        let start = r.scanner.offset()
+        let step = try { r.scanner.next()? } catch { e => fail r.scan_fault(e) }
+        let token = match step {
+            .Token { token } => token,
+            .NeedMore | .Eof => {
+                if !r.tags.is_empty() { fail r.bad("it ends before <${r.tag().local}> is closed") }
+                if !r.started { fail r.bad("it has no root element") }
+                return .End
+            },
+        }
+        match token.kind {
+            .StartTag => {
+                r.enter(token)?
+                return .Open
+            },
+            .EmptyTag => {
+                r.enter(token)?
+                r.after = .Close
+                return .Open
+            },
+            .EndTag => {
+                if r.tags.is_empty() || !std.bytes.eq(r.names[r.names.len() - 1], token.qualified(r.scanner.buffer())) {
+                    fail r.bad("</${std.text.from_utf8_lossy(token.qualified(r.scanner.buffer()))}> does not close the open element")
+                }
+                r.after = .Leave
+                return .Close
+            },
+            .Text => {
+                let text = r.decode(token.content(r.scanner.buffer()))?
+                if !r.tags.is_empty() { return .Text { text } }
+                if text.trim() != "" { fail r.bad("there is text outside the root element") }
+            },
+            .Cdata => {
+                if r.tags.is_empty() { fail r.bad("there is text outside the root element") }
+                return .Text { text: std.text.from_utf8_lossy(token.content(r.scanner.buffer())) }
+            },
+            .Pi => if token.named(r.scanner.buffer(), "xml") && start > 0 { fail r.bad("the XML declaration is not at the start") },
+            .Declaration => fail r.bad("office files do not allow a DOCTYPE"),
+            .Comment => {},
+        }
+    }
+    .End
+}

@@ -1,0 +1,85 @@
+namespace solstice
+
+pub struct Root { pub index: u64, pub space: Space, pub local: str }
+
+/// A package whose parts all unpack and whose XML is all well formed.
+pub struct Opened {
+    pub package: Package
+    pub main: str
+    pub roots: Vec<Root>
+}
+
+fn root_of(p: Package, index: u64) -> Root fails { Fault } {
+    let reader = Reader.new(p.name(index), p.read_xml(index)?)?
+    let root = Root { index, space: .None, local: "" }
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if reader.depth() == 1 { root = Root { index, space: reader.tag().space, local: reader.tag().local.clone() } },
+            .Close | .Text { .. } => {},
+        }
+    }
+    root
+}
+
+/// The main part's root comes first.
+pub fn open(data: [u8]) -> Opened fails { Fault } {
+    let package = Package.open(data)?
+    for name in ["[Content_Types].xml", "_rels/.rels"] {
+        if package.find(name) is .None { fail Fault { kind: .MissingPart, part: name.clone(), why: "The zip has no $name, which every office file needs." } }
+    }
+    let is_xml = package.xml_parts(package.find("[Content_Types].xml") ?? 0)?
+    let .Some(target) = package.related("", "officeDocument")? else {
+        fail Fault { kind: .MissingPart, part: "_rels/.rels", why: "No officeDocument relationship says which part is the document." }
+    }
+    let .Some(first) = package.find(target) else {
+        fail Fault { kind: .MissingPart, part: target.clone(), why: "The relationships name $target as the document, but the zip does not hold it." }
+    }
+    let roots: Vec<Root> = [root_of(package, first)?]
+    for i in 0..package.len() {
+        if i == first { continue }
+        if is_xml[i] { roots.push(root_of(package, i)?) } else { package.verify(i)? }
+    }
+    let main = package.name(first)
+    Opened { package, main, roots }
+}
+
+fn fault_problem(fault: Fault) -> Problem {
+    let again = "export the document again from the program that made it"
+    let (kind, fix) = match fault.kind {
+        .BadZip => ("bad_zip", "Get a complete copy of the file, or open it in Word and save it as .docx without a password."),
+        .MissingPart => ("missing_part", "Restore ${fault.part}, or $again."),
+        .BadXml => ("bad_xml", "Correct the XML of ${fault.part} at that place, or $again."),
+        .TooLarge => ("too_large", "Split the document into smaller files, or remove the oversized content."),
+        .TooDeep => ("too_deep", "Remove the elements that are nested inside each other in ${fault.part}, or $again."),
+    }
+    Problem { check: "opens", kind, part: fault.part.clone(), severity: "error", message: fault.why.clone(), fix }
+}
+
+/// The report for a file that no check could look at.
+pub fn unread(file: str, reason: str) -> Report {
+    Report {
+        file: file.clone(), exit: 2,
+        not_checked: [NotChecked { check: check.clone(), reason: reason.clone() } for check in ["opens", "leftovers"]],
+    }
+}
+
+pub fn check(file: str, data: [u8]) -> Report {
+    try {
+        let opened = open(data)?
+        if !(opened.roots[0].space is .Word && opened.roots[0].local == "document") {
+            return unread(file, "${opened.main} is not a Word document, and Solstice reads only Word documents.")
+        }
+        let not_checked: Vec<NotChecked> = []
+        let problems = solstice.word.leftovers(opened, mut not_checked)?
+        Report {
+            file: file.clone(), exit: if problems.is_empty() { 0 } else { 1 },
+            checks: ["opens", "leftovers"], problems, not_checked,
+        }
+    } catch {
+        fault => Report {
+            file: file.clone(), exit: 2, checks: ["opens"], problems: [fault_problem(fault)],
+            not_checked: [NotChecked { check: "leftovers", reason: "The file cannot be read." }],
+        },
+    }
+}

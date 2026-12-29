@@ -1,0 +1,100 @@
+namespace solstice.word
+
+struct Style {
+    paragraph: bool
+    based_on: str = ""
+    vanish: Option<bool> = .None
+    visited: bool = false
+}
+
+/// What the styles part says about hidden text.
+pub struct Styles {
+    hidden_by_default: bool = false
+    styles: Vec<Style> = []
+    ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    pub table_hides: bool = false
+    default_paragraph: str = ""
+    default_character: str = ""
+}
+
+/// An on/off property is on when its value is absent.
+fn is_on(value: str) -> bool { !(value == "0" || value == "false" || value == "off") }
+
+pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fault } {
+    let out = Styles {}
+    let in_table_style = false
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                let tag = reader.tag()
+                if !(tag.space is .Word) { continue }
+                let value = tag.attr(.Word, "val")
+                match tag.local {
+                    "style" => {
+                        let id = tag.attr(.Word, "styleId")
+                        let given = tag.attr(.Word, "type")
+                        let kind = if given == "" { "paragraph" } else { given.to_owned() }
+                        in_table_style = kind == "table"
+                        let default = tag.attr(.Word, "default")
+                        if default != "" && is_on(default) {
+                            if kind == "paragraph" { out.default_paragraph = id.to_owned() }
+                            if kind == "character" { out.default_character = id.to_owned() }
+                        }
+                        out.ids.insert(id.to_owned(), out.styles.len())
+                        out.styles.push(Style { paragraph: kind == "paragraph" })
+                    },
+                    "basedOn" => if reader.inside(1, .Word, "style") { out.styles[out.styles.len() - 1].based_on = value.to_owned() },
+                    "vanish" => if reader.inside(1, .Word, "rPr") {
+                        if in_table_style && is_on(value) { out.table_hides = true }
+                        if reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].vanish = .Some(is_on(value)) }
+                        if reader.inside(2, .Word, "rPrDefault") { out.hidden_by_default = is_on(value) }
+                    },
+                    _ => {},
+                }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    out.inherit()
+    out
+}
+
+fn Styles.find(s: Styles, id: str, paragraph: bool) -> Option<u64> {
+    let .Some(i) = s.ids.get_cloned(id) else { return .None }
+    if s.styles[i].paragraph == paragraph { .Some(i) } else { .None }
+}
+
+/// Gives every style the value it inherits through basedOn. A loop of styles hides nothing.
+fn Styles.inherit(mut s: Styles) {
+    for i in 0..s.styles.len() {
+        let chain: Vec<u64> = []
+        let at = i
+        let value = false
+        while true {
+            if s.styles[at].vanish is .Some(own) {
+                value = own
+                break
+            }
+            if s.styles[at].visited { break }
+            s.styles[at].visited = true
+            chain.push(at)
+            let .Some(up) = s.find(s.styles[at].based_on, s.styles[at].paragraph) else { break }
+            at = up
+        }
+        for c in chain { s.styles[c].vanish = .Some(value) }
+    }
+}
+
+fn Styles.style_hides(s: Styles, id: str, paragraph: bool) -> bool {
+    if s.find(id, paragraph) is .Some(i) { return s.styles[i].vanish ?? false }
+    let default = if paragraph { s.default_paragraph.clone() } else { s.default_character.clone() }
+    if s.find(default, paragraph) is .Some(i) { s.styles[i].vanish ?? false } else { false }
+}
+
+/// Whether a run with these styles is hidden when it has no w:vanish of its own.
+/// w:vanish is a toggle: a paragraph style and a character style that both set it cancel out (ISO 29500-1, 17.7.3).
+pub fn Styles.hide(s: Styles, paragraph: str, character: str) -> bool {
+    s.hidden_by_default || s.style_hides(paragraph, true) != s.style_hides(character, false)
+}

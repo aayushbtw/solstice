@@ -1,0 +1,135 @@
+namespace solstice
+
+pub const MAX_FILE_BYTES: u64 = 268_435_456
+const MAX_PARTS: u64 = 10_000
+const MAX_TOTAL_BYTES: u64 = 536_870_912
+const MAX_XML_BYTES: u64 = 67_108_864
+
+@derive(Copy, Eq)
+pub enum FaultKind { BadZip, MissingPart, BadXml, TooLarge, TooDeep }
+
+/// Why a file cannot be read. `part` is empty when the fault is not in one part.
+pub struct Fault { pub kind: FaultKind, pub part: str = "", pub why: str }
+
+/// A zip package. The archive keeps every part's compressed bytes.
+pub struct Package { archive: zip.Archive }
+
+fn limits(part_bytes: u64) -> zip.Options {
+    zip.Options {
+        max_entries: MAX_PARTS, max_archive_bytes: MAX_FILE_BYTES, max_inflated_bytes: MAX_TOTAL_BYTES,
+        max_entry_bytes: part_bytes, max_inflate_bytes: part_bytes,
+    }
+}
+
+fn zip_fault(error: zip.Error, part: str) -> Fault {
+    let place = if part == "" { "The zip" } else { "The zip entry $part" }
+    match error {
+        .TooManyEntries { count, limit } => Fault { kind: .TooLarge, why: "The zip has $count parts. The limit is $limit." },
+        .ArchiveTooLarge { size, limit } => Fault { kind: .TooLarge, why: "The file has $size bytes. The limit is $limit." },
+        .AggregateTooLarge { limit, .. } => Fault { kind: .TooLarge, why: "The parts unpack to more than $limit bytes in total, which is the limit." },
+        .EntryTooLarge { size, limit } => Fault { kind: .TooLarge, part: part.clone(), why: "The part unpacks to $size bytes. The limit is $limit." },
+        .InflatedTooLarge { limit } => Fault { kind: .TooLarge, part: part.clone(), why: "The part unpacks to more than $limit bytes, which is the limit or its stated size." },
+        .Unsupported { feature: .Encrypted } => Fault { kind: .BadZip, why: "$place is encrypted." },
+        .Unsupported { .. } => Fault { kind: .BadZip, why: "$place uses a zip feature that office files do not allow." },
+        .DuplicateEntry => Fault { kind: .BadZip, why: "The zip has two entries with the same name." },
+        .InvalidName { .. } => Fault { kind: .BadZip, why: "The zip has an entry whose name is empty or not valid UTF-8." },
+        .SizeMismatch | .CrcMismatch => Fault { kind: .BadZip, why: "$place is damaged: its content does not match its recorded size or checksum." },
+        .Truncated | .Malformed | .Overlap | .Missing => Fault { kind: .BadZip, why: "$place is damaged or cut short." },
+    }
+}
+
+pub fn Package.open(data: [u8]) -> Package fails { Fault } {
+    if data.starts_with(b"\xD0\xCF\x11\xE0") {
+        fail Fault { kind: .BadZip, why: "The file is not a zip. It is an older Office file such as .doc, or it is protected by a password." }
+    }
+    if !data.starts_with(b"PK") { fail Fault { kind: .BadZip, why: "The file is not a zip, so it is not a .docx file." } }
+    let archive = try { zip.Archive.from_bytes_with(data, limits(MAX_TOTAL_BYTES))? } catch { e => fail zip_fault(e, "") }
+    Package { archive }
+}
+
+pub fn Package.len(p: Package) -> u64 { p.archive.entries().len() }
+
+pub fn Package.name(p: Package, index: u64) -> str { p.archive.entries()[index].path.clone() }
+
+/// Part names ignore ASCII case and may be percent-encoded, as the Open Packaging Conventions allow.
+fn same_name(name: str) -> str {
+    let plain = ""
+    std.enc.push_percent_decode_lossy(mut plain, name)
+    std.text.ascii_lower_str(plain)
+}
+
+pub fn Package.find(p: Package, name: str) -> Option<u64> {
+    let wanted = same_name(name)
+    for i in 0..p.len() {
+        if same_name(p.name(i)) == wanted { return .Some(i) }
+    }
+    .None
+}
+
+fn is_xml_type(content_type: str) -> bool {
+    let end = std.text.find(content_type, ";") ?? content_type.len()
+    let kind = std.text.ascii_lower_str(content_type[0..end].trim())
+    kind == "application/xml" || kind == "text/xml" || kind.starts_with("application/vnd.") && kind.ends_with("+xml")
+}
+
+/// Which parts hold XML, by their name or by the type that `[Content_Types].xml` gives them.
+pub fn Package.xml_parts(p: Package, types: u64) -> Vec<bool> fails { Fault } {
+    let extensions: std.BTreeSet<str> = std.BTreeSet.new()
+    let names: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let reader = Reader.new(p.name(types), p.read_xml(types)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                let tag = reader.tag()
+                let is_xml = is_xml_type(tag.attr(.None, "ContentType"))
+                if tag.named(.ContentTypes, "Default") && is_xml { extensions.insert(std.text.ascii_lower_str(tag.attr(.None, "Extension").to_owned())) }
+                if tag.named(.ContentTypes, "Override") { names.insert(same_name(tag.attr(.None, "PartName")), is_xml) }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    let out: Vec<bool> = []
+    for i in 0..p.len() {
+        let name = same_name(p.name(i))
+        let extension = if name.contains(".") { name[(std.text.rfind(name, ".") ?? 0) + 1..].clone() } else { "" }
+        out.push(name.ends_with(".xml") || name.ends_with(".rels") || (names.get_cloned("/$name") ?? extensions.contains(extension)))
+    }
+    out
+}
+
+fn Package.read_up_to(p: Package, index: u64, limit: u64) -> Vec<u8> fails { Fault } {
+    try { p.archive.bytes_at(index, limits(limit))? } catch { e => fail zip_fault(e, p.name(index)) }
+}
+
+pub fn Package.read_xml(p: Package, index: u64) -> Vec<u8> fails { Fault } { p.read_up_to(index, MAX_XML_BYTES)? }
+
+/// Unpacks a part that is not XML only to test its size and checksum.
+pub fn Package.verify(p: Package, index: u64) fails { Fault } {
+    let _ = p.read_up_to(index, MAX_TOTAL_BYTES)?
+}
+
+/// The name of the first part that `source` links to with this kind of relationship. The package itself is source "".
+pub fn Package.related(p: Package, source: str, kind: str) -> Option<str> fails { Fault } {
+    let slash = std.text.rfind(source, "/") ?? 0
+    let folder = source[0..slash]
+    let base = if slash == 0 { source.clone() } else { source[slash + 1..].clone() }
+    let path = if folder == "" { "_rels/$base.rels" } else { "$folder/_rels/$base.rels" }
+    let .Some(index) = p.find(path) else { return .None }
+    let reader = Reader.new(p.name(index), p.read_xml(index)?)?
+    while true {
+        match reader.next()? {
+            .End => return .None,
+            .Open => {
+                let tag = reader.tag()
+                if !tag.named(.Relationships, "Relationship") || tag.attr(.None, "TargetMode") == "External" { continue }
+                if !tag.attr(.None, "Type").ends_with("/relationships/$kind") { continue }
+                let target = tag.attr(.None, "Target")
+                let full = if target.starts_with("/") { target[1..].clone() } else { "$folder/$target" }
+                return .Some(std.path.normalize_in(.Posix, if full.starts_with("/") { full[1..].clone() } else { full }))
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    .None
+}

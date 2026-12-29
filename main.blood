@@ -1,13 +1,26 @@
 namespace solstice
 
-/// Exit statuses: 0 clean, 1 problems found, 2 the check could not run.
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
-    if args.len() != 2 || args[0] != "check" {
-        std.sys.Stdio.eprintln("usage: solstice check FILE")
+/// Exit statuses: 0 no problems, 1 problems found, 2 the file could not be read.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let words = [arg.clone() for arg in args if arg != "--json"]
+    if words.len() != 2 || words[0] != "check" || words[1].starts_with("-") {
+        std.sys.Stdio.eprintln("usage: solstice check FILE.docx [--json]")
         return 2
     }
-    std.sys.Stdio.eprintln("${args[1]}: not checked, because solstice has no checks yet")
-    2
+    let file = words[1]
+    let report = try { check(file, std.sys.Fs.read_regular_bounded(file, MAX_FILE_BYTES)?) } catch {
+        std.sys.IoError { kind, .. } => unread(file, match kind {
+            .NotFound => "The file does not exist.",
+            .Denied | .NotPermitted => "Reading the file is not permitted.",
+            .IsDir => "It is a folder, not a file.",
+            .Invalid => "It is not a regular file, or it is larger than $MAX_FILE_BYTES bytes.",
+            _ => "Reading it failed: ${kind.message()}.",
+        }),
+    }
+    try { std.sys.Stdio.write_out(if args.contains("--json") { report.json() } else { report.text() })? } catch {
+        std.sys.IoError { .. } => return 2,
+    }
+    report.exit
 }
 
 pub fn main() -> u8 {

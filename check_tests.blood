@@ -1,0 +1,155 @@
+namespace solstice
+
+@derive(std.Json, Eq, Ord) struct Expected {
+    check: str
+    kind: str
+    @std.Json(omit_empty) part: str = ""
+    @std.Json(omit_empty) paragraph: Option<u64> = .None
+    detail: str
+}
+
+@derive(std.Json) struct Answer { schema: u64, why: str, exit: u8, problems: Vec<Expected> }
+
+const WORD: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+fn summary(problems: Vec<Expected>) -> str {
+    let lines = [std.json.encode(p) for p in problems]
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+fn found(r: Report) -> str {
+    summary([Expected { check: p.check.clone(), kind: p.kind.clone(), part: p.part.clone(), paragraph: p.paragraph, detail: p.detail.clone() } for p in r.problems])
+}
+
+test "every test file gets its expected problems and exit status" {
+    provide { std.sys.Host } {
+        let files: u64 = 0
+        for folder in std.sys.Fs.list(testdata.ROOT)? {
+            for entry in std.sys.Fs.list("${testdata.ROOT}/${folder.name}")? {
+                if !entry.name.ends_with(".docx") { continue }
+                files += 1
+                let path = "${testdata.ROOT}/${folder.name}/${entry.name}"
+                let answer: Answer = std.json.decode(std.sys.Fs.read_text(path.replace(".docx", ".expected.json"))?)?
+                let want = [p.clone() for p in answer.problems if p.check == "opens" || p.check == "leftovers"]
+                let exit = if want.is_empty() { 0 } else { answer.exit }
+                let report = check(path, std.sys.Fs.read(path)?)
+                std.r#test.assert_eq_str("$path problems", found(report), summary(want))
+                std.r#test.assert_eq("$path exit", report.exit, exit)
+            }
+        }
+        assert files > 0
+    }
+}
+
+/// A report on the clean test document with these parts put in.
+fn check_with(parts: Vec<testdata.Part>) -> Report fails { zip.Error } {
+    check("made.docx", testdata.docx(testdata.Case { check: "", name: "", why: "", parts: parts.clone() })?)
+}
+
+fn body(inner: str) -> testdata.Part { testdata.document(inner) }
+
+test "XML that a token scanner accepts but is not well formed is refused" {
+    let open = "<w:document xmlns:w=\"$WORD\">"
+    for text in [
+        "", "text", "$open<w:p></w:document>", "$open</w:document></w:document>", "$open</w:document><w:p/>",
+        "$open<w:p/></w:document>tail", " <?xml version=\"1.0\"?>$open</w:document>", "$open<q:p/></w:document>",
+        "$open<w:p q:id=\"1\"/></w:document>", "$open AT&T </w:document>", "$open&nbsp;</w:document>", "$open<w:p w:id=\"a & b\"/></w:document>",
+        "<!DOCTYPE d [<!ENTITY e \"x\">]>$open&e;</w:document>", "$open<w:p w:id=\"<\"/></w:document>", "$open<w:p></w:P></w:document>",
+        "$open<w:p :xmlns=\"u\" w:b=\"c\"/></w:document>", "$open<:p/></w:document>",
+    ] {
+        let report = check_with([testdata.Part { path: "word/document.xml", text: text.clone() }])?
+        if report.exit != 2 || report.problems[0].kind != "bad_xml" { std.r#test.fail_msg("accepted: $text") }
+    }
+    let good = check_with([testdata.Part { path: "word/document.xml", text: "\u{FEFF}<!--a-->$open &amp;&#65;&#x42;<![CDATA[&]]><w:p/></w:document>\n" }])?
+    assert good.exit == 0
+}
+
+test "a Strict document and a UTF-16 part are read like any other" {
+    let part = body(testdata.inserted(1, "tea"))
+    let strict = check_with([testdata.Part { path: part.path.clone(), text: part.text.replace(WORD, "http://purl.oclc.org/ooxml/wordprocessingml/main") }])?
+    assert strict.problems.len() == 1 && strict.problems[0].detail == "tea"
+
+    let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "", parts: [part.clone()] })?)?
+    let wide: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16(part.text) {
+        wide.push((unit & 0xFF).to_u8())
+        wide.push((unit >> 8).to_u8())
+    }
+    archive.put(part.path, wide, .Deflated)?
+    let report = check("made.docx", archive.to_bytes())
+    assert report.problems.len() == 1 && report.problems[0].detail == "tea"
+}
+
+test "hiding is worked out from both styles, their parents and the defaults" {
+    let vanish = "<w:rPr><w:vanish/></w:rPr>"
+    let extra = "${testdata.style("paragraph", "Note", vanish)}${testdata.style("character", "Ghost", vanish)}${testdata.style("paragraph", "LoopA", testdata.based_on("LoopB"))}${testdata.style("paragraph", "LoopB", testdata.based_on("LoopA"))}"
+    let both = testdata.para("<w:pStyle w:val=\"Note\"/>", "${testdata.run("<w:rStyle w:val=\"Ghost\"/>", "seen")}${testdata.run("", "unseen")}")
+    let circle = testdata.para("<w:pStyle w:val=\"LoopA\"/>", testdata.run("", "seen too"))
+    let report = check_with([testdata.styles(extra), body("$both$circle")])?
+    assert report.problems.len() == 1 && report.problems[0].detail == "unseen"
+
+    let sheet = testdata.styles("")
+    let all = check_with([testdata.Part { path: sheet.path.clone(), text: sheet.text.replace("<w:rPrDefault><w:rPr>", "<w:rPrDefault><w:rPr><w:vanish/>") }])?
+    assert all.problems.len() == 2 && all.problems[0].kind == "hidden_text"
+}
+
+/// Two moved paragraphs, as Word writes the side of a move that `tag` names.
+fn half(tag: str) -> str {
+    let mark = "<w:rPr><w:$tag ${testdata.by(8)}/></w:rPr>"
+    let start = "<w:${tag}RangeStart ${testdata.by(7)} w:name=\"a\"/>"
+    let one = "<w:$tag ${testdata.by(9)}>${testdata.run("", "o")}</w:$tag><w:$tag ${testdata.by(9)}>${testdata.run("", "ne")}</w:$tag>"
+    let two = "<w:$tag ${testdata.by(10)}>${testdata.run("", "two")}</w:$tag>"
+    "${testdata.para(mark, "$start$one")}${testdata.para(mark, two)}<w:${tag}RangeEnd w:id=\"7\"/>"
+}
+
+test "a move over several paragraphs is one problem, and a half without its partner is still one" {
+    let whole = check_with([body("${half("moveFrom")}${half("moveTo")}")])?
+    assert whole.problems.len() == 1 && whole.problems[0].detail == "one\ntwo" && whole.problems[0].paragraph is .Some(3)
+    let orphan = check_with([body(half("moveTo"))])?
+    assert orphan.problems.len() == 1 && orphan.problems[0].kind == "tracked_move"
+}
+
+test "old values inside a tracked change are not read, and changes without text are" {
+    let old = testdata.para("", testdata.run("<w:rPrChange ${testdata.by(1)}><w:rPr><w:vanish/></w:rPr></w:rPrChange>", "shown"))
+    let mark = testdata.para("<w:rPr><w:ins ${testdata.by(2)}/></w:rPr>", "")
+    let section = "<w:p><w:pPr><w:sectPr><w:sectPrChange ${testdata.by(3)}><w:sectPr/></w:sectPrChange></w:sectPr></w:pPr></w:p>"
+    let report = check_with([body("$old$mark$section")])?
+    assert [p.kind.clone() for p in report.problems] == ["tracked_formatting", "tracked_insertion", "tracked_formatting"]
+    assert report.problems[1].message == "Tracked insertion of a paragraph mark."
+}
+
+test "a part is read by its content type, whatever its name" {
+    let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "" })?)?
+    let types = std.text.from_utf8_lossy(archive.bytes("[Content_Types].xml", zip.Options.default())?)
+    let more = "<Default Extension=\"psmdcp\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/><Override PartName=\"/word/my%20header.part\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml; charset=utf-8\"/></Types>"
+    archive.put("[Content_Types].xml", std.bytes.of_str(types.replace("</Types>", more)), .Deflated)?
+    archive.put("été/notes", std.bytes.of_str("dummy"), .Deflated)?
+    archive.put("package/core.psmdcp", std.bytes.of_str("<c:coreProperties xmlns:c=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\"><c:lastModifiedBy>Ada</c:lastModifiedBy></c:coreProperties>"), .Deflated)?
+    archive.put("word/my header.part", std.bytes.of_str("<w:hdr xmlns:w=\"$WORD\">${testdata.para("", testdata.inserted(1, "tea"))}</w:hdr>"), .Deflated)?
+    let report = check("made.docx", archive.to_bytes())
+    assert [p.detail.clone() for p in report.problems] == ["tea", "Ada"]
+}
+
+test "a hidden equation is reported, and hiding by a table is named as not checked" {
+    let equation = "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><w:rPr><w:vanish/></w:rPr><m:t>x+1</m:t></m:r></m:oMath>"
+    let row = "<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    let sheet = testdata.styles(testdata.style("table", "Grid", "<w:rPr><w:vanish/></w:rPr>"))
+    let report = check_with([sheet, body("${testdata.para("", equation)}$row")])?
+    assert report.problems.len() == 1 && report.problems[0].detail == "x+1"
+    assert [n.part.clone() for n in report.not_checked] == ["word/styles.xml", "word/document.xml"]
+}
+
+test "a tracked content control is one problem" {
+    let report = check_with([body("<w:customXmlInsRangeStart ${testdata.by(1)}/><w:p/><w:customXmlInsRangeEnd w:id=\"1\"/><w:customXmlDelRangeStart ${testdata.by(2)}/><w:p/><w:customXmlDelRangeEnd w:id=\"2\"/>")])?
+    assert [p.message.clone() for p in report.problems] == ["Tracked insertion of a content control.", "Tracked deletion of a content control."]
+}
+
+test "content that Solstice does not read is named and does not change the exit status" {
+    let report = check_with([
+        testdata.Part { path: "word/embeddings/sheet1.xlsx", text: "dummy" },
+        body("<w:altChunk xmlns:r=\"urn:r\" r:id=\"rId9\"/>"),
+    ])?
+    assert report.exit == 0
+    assert [n.part.clone() for n in report.not_checked] == ["word/embeddings/sheet1.xlsx", "word/document.xml"]
+}

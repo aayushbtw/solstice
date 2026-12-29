@@ -1,0 +1,392 @@
+namespace solstice.word
+
+enum Kind {
+    Insertion { mark: str }
+    Deletion { mark: str }
+    Move
+    Formatting { element: str }
+    Comment { id: str, part: str, referenced: bool }
+    Hidden { direct: bool }
+    Author { element: str }
+}
+
+struct Found { kind: Kind, paragraph: Option<u64> = .None, detail: str = "" }
+
+/// Which half of a move an element belongs to.
+@derive(Copy, Eq)
+enum Side { From, To }
+
+fn Side.index(s: Side) -> u64 { if s is .From { 0 } else { 1 } }
+
+/// `last` is the paragraph that its text was last seen in.
+struct Half { side: Side, name: str, found: Found, last: Option<u64> }
+
+struct Range { name: str = "", open: bool = false, half: Option<u64> = .None }
+
+struct Paragraph {
+    number: u64
+    style: str = ""
+    text: str = ""
+    formatting: Vec<u64> = []
+    mark: Option<Side> = .None
+    moved: bool = false
+}
+
+struct Run {
+    style: str = ""
+    vanish: Option<bool> = .None
+    text: str = ""
+    has_words: bool = false
+    formatting: Vec<u64> = []
+}
+
+struct Comment { part: str, id: str, text: str, referenced: bool = false }
+
+struct Comments { all: Vec<Comment> = [], ids: std.BTreeMap<str, u64> = std.BTreeMap.new() }
+
+/// What has been seen in one part. The last item of each open list is the innermost one.
+struct Story {
+    found: Vec<Found> = []
+    count: u64 = 0
+    paragraphs: Vec<Paragraph> = []
+    runs: Vec<Run> = []
+    insertions: Vec<u64> = []
+    deletions: Vec<u64> = []
+    halves: Vec<Half> = []
+    moving: Vec<u64> = []
+    ranges: Vec<Range> = [Range {}, Range {}]
+    before_change: u64 = 0
+    in_comment: bool = false
+    comment: Vec<str> = []
+    imports: bool = false
+    hides_row: bool = false
+}
+
+fn Story.number(s: Story) -> Option<u64> {
+    if s.paragraphs.is_empty() { .None } else { .Some(s.paragraphs[s.paragraphs.len() - 1].number) }
+}
+
+fn Story.add(mut s: Story, move kind: Kind) -> u64 {
+    let paragraph = s.number()
+    s.found.push(Found { kind, paragraph })
+    s.found.len() - 1
+}
+
+/// The half that text moved here belongs to. All text inside one move range is one move.
+fn Story.half(mut s: Story, side: Side) -> u64 {
+    let range = side.index()
+    let paragraph = s.number()
+    if s.ranges[range].open && s.ranges[range].half is .Some(i) {
+        if s.halves[i].last != paragraph { s.halves[i].found.detail.push("\n") }
+        s.halves[i].last = paragraph
+        return i
+    }
+    let name = if s.ranges[range].open { s.ranges[range].name.clone() } else { "" }
+    let i = s.halves.len()
+    s.halves.push(Half { side, name, found: Found { kind: .Move, paragraph }, last: paragraph })
+    s.ranges[range].half = .Some(i)
+    i
+}
+
+fn Story.write(mut s: Story, text: str) {
+    if s.runs.is_empty() { return }
+    s.runs[s.runs.len() - 1].text.push(text)
+    if !s.insertions.is_empty() { s.found[s.insertions[s.insertions.len() - 1]].detail.push(text) }
+    if !s.deletions.is_empty() { s.found[s.deletions[s.deletions.len() - 1]].detail.push(text) }
+    if !s.moving.is_empty() { s.halves[s.moving[s.moving.len() - 1]].found.detail.push(text) }
+}
+
+/// The thing that a tracked change marks when it wraps no text, or "" when it wraps content.
+fn mark_of(r: solstice.Reader) -> str {
+    let .Some(up) = r.parent(1) else { return "" }
+    match up.local {
+        "rPr" => "a paragraph mark",
+        "numPr" => "list numbering",
+        "trPr" => "a table row",
+        "tcPr" => "a table cell",
+        "ctrlPr" => "part of an equation",
+        _ => "",
+    }
+}
+
+fn side_of(element: str) -> Side { if element.starts_with("moveFrom") { .From } else { .To } }
+
+/// Whether the current element is a property of a run, which in an equation is an m:r element.
+fn of_run(r: solstice.Reader) -> bool { r.inside(2, .Word, "r") || r.inside(2, .Math, "r") }
+
+fn Story.open(mut s: Story, r: solstice.Reader, mut comments: Comments) {
+    let tag = r.tag()
+    if tag.named(.Math, "r") && !r.repeats() && s.before_change == 0 { s.runs.push(Run {}) }
+    if !(tag.space is .Word) { return }
+    if tag.local == "p" { s.count += 1 }
+    if r.repeats() || s.before_change > 0 { return }
+    let value = tag.attr(.Word, "val")
+    let top_run = s.runs.len()
+    let top_paragraph = s.paragraphs.len()
+    match tag.local {
+        "p" => s.paragraphs.push(Paragraph { number: s.count }),
+        "r" => s.runs.push(Run {}),
+        "pStyle" => if top_paragraph > 0 && r.inside(2, .Word, "p") { s.paragraphs[top_paragraph - 1].style = value.to_owned() },
+        "rStyle" => if top_run > 0 && of_run(r) { s.runs[top_run - 1].style = value.to_owned() },
+        "vanish" => if top_run > 0 && of_run(r) { s.runs[top_run - 1].vanish = .Some(is_on(value)) },
+        "tab" => if r.inside(1, .Word, "r") { s.write("\t") },
+        "br" | "cr" => if r.inside(1, .Word, "r") { s.write("\n") },
+        "noBreakHyphen" => if r.inside(1, .Word, "r") { s.write("-") },
+        "ins" | "cellIns" => s.insertions.push(s.add(.Insertion { mark: mark_of(r) })),
+        "del" | "cellDel" => s.deletions.push(s.add(.Deletion { mark: mark_of(r) })),
+        "customXmlInsRangeStart" => {
+            let _ = s.add(.Insertion { mark: "a content control" })
+        },
+        "customXmlDelRangeStart" => {
+            let _ = s.add(.Deletion { mark: "a content control" })
+        },
+        "moveFromRangeStart" | "moveToRangeStart" => {
+            s.ranges[side_of(tag.local).index()] = Range { name: tag.attr(.Word, "name").to_owned(), open: true }
+        },
+        "moveFromRangeEnd" | "moveToRangeEnd" => s.ranges[side_of(tag.local).index()] = Range {},
+        "moveFrom" | "moveTo" => if r.inside(1, .Word, "rPr") {
+            if top_paragraph > 0 { s.paragraphs[top_paragraph - 1].mark = .Some(side_of(tag.local)) }
+        } else {
+            s.moving.push(s.half(side_of(tag.local)))
+            if top_paragraph > 0 { s.paragraphs[top_paragraph - 1].moved = true }
+        },
+        "commentReference" => if comments.ids.get_cloned(tag.attr(.Word, "id")) is .Some(i) {
+            if !comments.all[i].referenced {
+                comments.all[i].referenced = true
+                let at = s.add(.Comment { id: comments.all[i].id.clone(), part: comments.all[i].part.clone(), referenced: true })
+                s.found[at].detail = comments.all[i].text.clone()
+            }
+        },
+        "comment" => s.in_comment = true,
+        "altChunk" => s.imports = true,
+        "hidden" => if r.inside(1, .Word, "trPr") && is_on(value) { s.hides_row = true },
+        _ => if tag.local.ends_with("Change") || tag.local == "cellMerge" {
+            let at = s.add(.Formatting { element: tag.local.clone() })
+            if r.inside(1, .Word, "rPr") && of_run(r) {
+                s.runs[top_run - 1].formatting.push(at)
+            } else if top_paragraph > 0 && (tag.local == "pPrChange" || tag.local == "rPrChange" && r.inside(2, .Word, "pPr")) {
+                s.paragraphs[top_paragraph - 1].formatting.push(at)
+            }
+            s.before_change = r.depth()
+        },
+    }
+}
+
+fn Story.close(mut s: Story, part: str, r: solstice.Reader, styles: Styles, mut comments: Comments) {
+    let tag = r.tag()
+    if !(tag.space is .Word || tag.named(.Math, "r")) || r.repeats() { return }
+    if s.before_change > 0 {
+        if r.depth() == s.before_change { s.before_change = 0 }
+        return
+    }
+    match tag.local {
+        "p" => {
+            let p = s.paragraphs[s.paragraphs.len() - 1].clone()
+            for at in p.formatting { s.found[at].detail = p.text.clone() }
+            if p.mark is .Some(side) && !p.moved {
+                let _ = s.half(side)
+            }
+            s.paragraphs.truncate(s.paragraphs.len() - 1)
+            if s.in_comment && s.paragraphs.is_empty() { s.comment.push(p.text.clone()) }
+        },
+        "r" => {
+            let run = s.runs.pop() catch { NotFound { .. } => return }
+            for at in run.formatting { s.found[at].detail = run.text.clone() }
+            let style = if s.paragraphs.is_empty() { "" } else { s.paragraphs[s.paragraphs.len() - 1].style.clone() }
+            if run.has_words && (run.vanish ?? styles.hide(style, run.style)) {
+                let at = s.add(.Hidden { direct: run.vanish is .Some(_) })
+                s.found[at].detail = run.text.clone()
+            }
+            if !s.paragraphs.is_empty() { s.paragraphs[s.paragraphs.len() - 1].text.push(run.text) }
+        },
+        "ins" | "cellIns" => s.insertions.truncate(s.insertions.len() - 1),
+        "del" | "cellDel" => s.deletions.truncate(s.deletions.len() - 1),
+        "moveFrom" | "moveTo" => if !r.inside(1, .Word, "rPr") { s.moving.truncate(s.moving.len() - 1) },
+        "comment" => {
+            let id = tag.attr(.Word, "id")
+            if !comments.ids.contains(id) { comments.ids.insert(id.to_owned(), comments.all.len()) }
+            comments.all.push(Comment { part: part.clone(), id: id.to_owned(), text: std.text.join(s.comment, "\n") })
+            s.comment.clear()
+            s.in_comment = false
+        },
+        _ => {},
+    }
+}
+
+/// Adds the moves and puts everything in paragraph order.
+fn Story.finish(move s: Story) -> Vec<Found> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for half in s.halves {
+        if half.side is .From { names.insert(half.name.clone()) }
+    }
+    let found = s.found.clone()
+    for half in s.halves {
+        if half.side is .From || !names.contains(half.name) { found.push(half.found.clone()) }
+    }
+    found.sort_by { a, b => (a.paragraph ?? 0).cmp(b.paragraph ?? 0) }
+    found
+}
+
+fn quoted(text: str) -> str { std.text.fmt_quoted(text) }
+
+fn problem(part: str, f: Found) -> solstice.Problem {
+    let review = "In Word, accept or reject it on the Review tab"
+    let severity = "error"
+    let (kind, message, fix) = match f.kind {
+        .Insertion { mark } => if mark == "" {
+            (
+                "tracked_insertion",
+                if f.detail == "" { "Tracked insertion with no text." } else { "Tracked insertion of ${quoted(f.detail)}." },
+                "$review. In the XML, accept it by replacing the w:ins element with its content, or reject it by removing the w:ins element and its content.",
+            )
+        } else {
+            ("tracked_insertion", "Tracked insertion of $mark.", "$review. In the XML, accept it by removing each empty change element that marks it.")
+        },
+        .Deletion { mark } => if mark == "" {
+            (
+                "tracked_deletion",
+                if f.detail == "" { "Tracked deletion with no text." } else { "Tracked deletion of ${quoted(f.detail)}." },
+                "$review. In the XML, accept it by removing the w:del element and its content, or reject it by replacing the w:del element with its content and renaming w:delText to w:t.",
+            )
+        } else {
+            ("tracked_deletion", "Tracked deletion of $mark.", "$review. In the XML, reject it by removing each empty change element that marks it.")
+        },
+        .Move => (
+            "tracked_move",
+            if f.detail == "" { "Tracked move of a paragraph mark." } else { "Tracked move of ${quoted(f.detail)}." },
+            "$review. In the XML, accept it by removing each w:moveFrom element with its content, replacing each w:moveTo element with its content, and removing the move range markers.",
+        ),
+        .Formatting { element } => (
+            "tracked_formatting",
+            if f.detail == "" { "Tracked formatting change (w:$element)." } else { "Tracked formatting change on ${quoted(f.detail)}." },
+            "$review. In the XML, accept it by removing the w:$element element.",
+        ),
+        .Comment { id, part: home, referenced } => if referenced {
+            (
+                "comment", "Comment: ${quoted(f.detail)}.",
+                "In Word, delete the comment on the Review tab. In the XML, remove the w:comment element with w:id ${quoted(id)} from $home, and the w:commentRangeStart, w:commentRangeEnd and w:commentReference elements with that id.",
+            )
+        } else {
+            (
+                "comment", "Comment that nothing refers to, so Word does not show it: ${quoted(f.detail)}.",
+                "In the XML, remove the w:comment element with w:id ${quoted(id)} from $home.",
+            )
+        },
+        .Hidden { direct } => (
+            "hidden_text", "Hidden text: ${quoted(f.detail)}.",
+            if direct {
+                "In Word, show hidden text, then delete this text or clear Hidden in the Font dialog. In the XML, remove the run, or remove w:vanish from its w:rPr to make the text visible."
+            } else {
+                "A style or the document defaults hide this text. In Word, delete the text or clear Hidden in the Font dialog. In the XML, remove the run, or add <w:vanish w:val=\"0\"/> to its w:rPr to make the text visible."
+            },
+        ),
+        .Author { element } => {
+            severity = "warning"
+            (
+                "author_name", "The document properties name ${quoted(f.detail)} in $element.",
+                "If the name must not be shared, clear it in Word under File > Info, or empty the $element element in $part.",
+            )
+        },
+    }
+    solstice.Problem { check: "leftovers", kind, part: part.clone(), paragraph: f.paragraph, detail: f.detail.clone(), severity, message, fix }
+}
+
+fn authors(part: str, move data: Vec<u8>) -> Vec<Found> fails { solstice.Fault } {
+    let found: Vec<Found> = []
+    let reader = solstice.Reader.new(part, move data)?
+    let name = ""
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => name = "",
+            .Text { text } => name.push(text),
+            .Close => {
+                let tag = reader.tag()
+                let element = if tag.named(.DublinCore, "creator") { "dc:creator" } else if tag.named(.CoreProperties, "lastModifiedBy") { "cp:lastModifiedBy" } else { continue }
+                if name.trim() != "" { found.push(Found { kind: .Author { element }, detail: name.clone() }) }
+            },
+        }
+    }
+    found
+}
+
+fn is_words(tag: solstice.Tag) -> bool { tag.named(.Word, "t") || tag.named(.Word, "delText") || tag.named(.Math, "t") }
+
+fn read_story(part: str, move data: Vec<u8>, styles: Styles, mut comments: Comments) -> Story fails { solstice.Fault } {
+    let story = Story {}
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => story.open(reader, mut comments),
+            .Close => story.close(part, reader, styles, mut comments),
+            .Text { text } => if !reader.repeats() && is_words(reader.tag()) {
+                story.write(text)
+                if !story.runs.is_empty() { story.runs[story.runs.len() - 1].has_words = true }
+            },
+        }
+    }
+    story
+}
+
+fn is_story(root: solstice.Root) -> bool {
+    root.space is .Word && match root.local {
+        "document" | "hdr" | "ftr" | "footnotes" | "endnotes" | "styles" | "numbering" => true,
+        _ => false,
+    }
+}
+
+/// Tracked changes, comments, hidden text and author names in every part that can hold them, linked or not.
+pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> fails { solstice.Fault } {
+    let package = doc.package
+    for i in 0..package.len() {
+        let reason = if package.name(i).contains("/embeddings/") {
+            "Solstice does not look inside embedded files."
+        } else if package.name(i).ends_with("/glossary/document.xml") {
+            "Solstice does not read building blocks."
+        } else {
+            continue
+        }
+        not_checked.push(solstice.NotChecked { check: "leftovers", part: package.name(i), reason })
+    }
+
+    let styles = Styles {}
+    if package.related(doc.main, "styles")? is .Some(name) {
+        if package.find(name) is .Some(i) { styles = Styles.read(name, package.read_xml(i)?)? }
+        if styles.table_hides {
+            not_checked.push(solstice.NotChecked { check: "leftovers", part: name, reason: "A table style hides text, and Solstice does not work out which text." })
+        }
+    }
+
+    let own = [root.clone() for root in doc.roots if !package.name(root.index).contains("/glossary/")]
+    let stories = [root.clone() for root in own if root.space is .Word && root.local == "comments"]
+    for root in own {
+        if is_story(root) { stories.push(root.clone()) }
+    }
+
+    let problems: Vec<solstice.Problem> = []
+    let comments = Comments {}
+    for root in stories {
+        let part = package.name(root.index)
+        let story = read_story(part, package.read_xml(root.index)?, styles, mut comments)?
+        if story.imports {
+            not_checked.push(solstice.NotChecked {
+                check: "leftovers", part: part.clone(), reason: "Solstice does not read the content that w:altChunk imports into this part.",
+            })
+        }
+        if story.hides_row {
+            not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason: "This part has hidden table rows, and Solstice does not report their text." })
+        }
+        for found in story.finish() { problems.push(problem(part, found)) }
+    }
+    for c in comments.all {
+        if c.referenced { continue }
+        problems.push(problem(c.part, Found { kind: .Comment { id: c.id.clone(), part: c.part.clone(), referenced: false }, detail: c.text.clone() }))
+    }
+    for root in own {
+        if !(root.space is .CoreProperties) { continue }
+        let part = package.name(root.index)
+        for found in authors(part, package.read_xml(root.index)?)? { problems.push(problem(part, found)) }
+    }
+    problems
+}

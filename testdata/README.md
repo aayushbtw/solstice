@@ -28,16 +28,17 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 - `problems` lists every problem in the file, for all checks and not only for the check that names the folder. The order has no meaning.
 - `part` is the path inside the zip. It is absent for `bad_zip`.
 - `paragraph` counts every `w:p` element in the part from 1, in document order, including those in tables. It is absent when the problem is not in a paragraph, and for a comment that nothing refers to.
+- `mc:AlternateContent` stores one text box twice, in `mc:Choice` and in `mc:Fallback`. A problem in it is listed once, at its place in the `mc:Choice` copy. `paragraph` still counts every `w:p` element, including those in `mc:Fallback`.
 - `detail` is the text, name, or target at fault, with its spaces kept. It is empty for `empty_heading` and for every kind under `opens`.
 
 ## Kinds
 
 | Check | Kind | Counted once per | `detail` |
 |---|---|---|---|
-| `leftovers` | `tracked_insertion` | `w:ins` element | Inserted text |
-| `leftovers` | `tracked_deletion` | `w:del` element | Deleted text |
+| `leftovers` | `tracked_insertion` | `w:ins`, `w:cellIns` or `w:customXmlInsRangeStart` element | Inserted text |
+| `leftovers` | `tracked_deletion` | `w:del`, `w:cellDel` or `w:customXmlDelRangeStart` element | Deleted text |
 | `leftovers` | `tracked_move` | Move, at the paragraph the text left | Moved text |
-| `leftovers` | `tracked_formatting` | `w:rPrChange` or `w:pPrChange` element | Text of the run or paragraph |
+| `leftovers` | `tracked_formatting` | `w:rPrChange`, `w:pPrChange` or other `w:...Change` element, or `w:cellMerge` | Text of the run or paragraph, or empty for other elements |
 | `leftovers` | `comment` | `w:comment` element, at the paragraph that refers to it, or in the comments part if none does | Comment text |
 | `leftovers` | `hidden_text` | Hidden run that has text | Text of the run |
 | `leftovers` | `author_name` | Filled-in `dc:creator` or `cp:lastModifiedBy` property | Name |
@@ -55,6 +56,7 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `broken_links` | `missing_bookmark` | Link to an absent bookmark | Bookmark name |
 | `fonts` | `font_not_embedded` | Font name in each part, at the first `w:rFonts` that names it | Font name |
 
+- A tracked change to a paragraph mark, a table row, a table cell or a content control holds no text, so its `detail` is empty.
 - The name on a tracked change or comment belongs to that change or comment. It is not also an `author_name` problem.
 - A file that cannot be read has one problem and no others.
 - Contrast answers do not depend on an exact limit. Each problem is below 2:1, and all other text is above 7:1.

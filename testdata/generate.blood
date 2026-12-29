@@ -78,6 +78,12 @@ fn deleted(id: u64, text: str) -> str {
     "<w:del ${by(id)}><w:r><w:delText xml:space=\"preserve\">$text</w:delText></w:r></w:del>"
 }
 
+/// A text box as Word stores it: a drawing, and the same content again for programs that cannot read the drawing.
+fn text_box(content: str) -> str {
+    let inner = "<w:txbxContent>$content</w:txbxContent>"
+    "<w:r><mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><mc:Choice Requires=\"wps\"><w:drawing><wp:inline><wp:extent cx=\"1828800\" cy=\"457200\"/><wp:docPr id=\"1\" name=\"Text Box 1\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"457200\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>$inner</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect xmlns:v=\"urn:schemas-microsoft-com:vml\" style=\"width:144pt;height:36pt\"><v:textbox>$inner</v:textbox></v:rect></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+}
+
 /// Every document starts with the same heading and sentence, so a case's own paragraphs start at 3.
 fn document_with(body: str, section: str) -> Part {
     let start = "${styled("Heading1", "Lighthouse picnic")}${plain("We meet at the red gate at noon and walk to the shore together.")}"
@@ -310,6 +316,16 @@ fn leftovers() -> Vec<Case> {
             parts: [
                 styles(style("paragraph", "StaffNote", "${based_on("Normal")}$vanish")),
                 document(para("<w:pStyle w:val=\"StaffNote\"/>", run("<w:vanish w:val=\"0\"/>", "Staff eat with the guests."))),
+            ],
+        },
+        Case {
+            check: "leftovers", name: "text_box",
+            why: "The file stores one text box twice, in mc:Choice and in mc:Fallback, so its insertion and its hidden run are each one problem, and the fallback copy still adds a paragraph to the count.",
+            parts: [document("${para("", "${run("", "The notice says:")}${text_box(para("", "${run("", "Bring ")}${inserted(1, "a lamp")}${run("<w:vanish/>", " or stay home")}"))}")}${para("", "${run("", "The hut has no light")}${deleted(2, " yet")}${run("", ".")}")}")],
+            problems: [
+                Problem { check: "leftovers", kind: "tracked_insertion", paragraph: .Some(4), detail: "a lamp" },
+                Problem { check: "leftovers", kind: "hidden_text", paragraph: .Some(4), detail: " or stay home" },
+                Problem { check: "leftovers", kind: "tracked_deletion", paragraph: .Some(6), detail: " yet" },
             ],
         },
         Case {

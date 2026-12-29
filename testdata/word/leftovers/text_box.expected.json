@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "why": "The file stores one text box twice, in mc:Choice and in mc:Fallback, so its insertion and its hidden run are each one problem, and the fallback copy still adds a paragraph to the count.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": "a lamp"
+    },
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": " or stay home"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 6,
+      "detail": " yet"
+    }
+  ]
+}
