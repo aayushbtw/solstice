@@ -2,7 +2,7 @@ namespace solstice.word
 
 /// The narrowest column, 1 cm in twentieths of a point.
 const LEAST_WIDTH: u64 = 567
-const NO_VALUE: Vec<str> = ["", "-", "–", "—", "n/a"]
+const NO_VALUE: Vec<str> = ["", "-", "–", "—", "−", "n/a"]
 const PUT_ON_COLUMNS: str = "Put it on each column, such as \"columns\": [{\"align\": \"left\", \"width_percent\": 60}, {\"align\": \"right\", \"width_percent\": 40}]."
 
 @derive(Copy, Eq)
@@ -389,8 +389,11 @@ priv fn read_columns(mut d: solstice.Description, v: solstice.Value, names: Vec<
             settings.percent = d.whole(o, "width_percent", 1, 100)
             settings.at = o.get("width_percent")
             is_right = is_right && settings.percent.is_some() == settings.at.is_some()
-            if o.get("align") is .Some(at) { settings.written = d.raw(at).to_owned() }
             settings.align = pick(mut d, o, "align", [("left", Align.Left), ("center", Align.Center), ("right", Align.Right)])
+            if o.get("align") is .Some(at) {
+                settings.written = d.raw(at).to_owned()
+                is_right = is_right && settings.align.is_some()
+            }
         } else { is_right = false }
         all.push(settings)
     }

@@ -5,7 +5,7 @@ pub const DARKEST_FILL: Color = Color { r: 0xf2, g: 0xf2, b: 0xf2 }
 const PARAGRAPH: str = "{\"type\": \"paragraph\", \"text\": \"The north wall is dry.\"}"
 const PICK_THEME: str = "The theme sets the fonts and sizes. Write \"theme\": \"clean\" or \"theme\": \"classic\"."
 const PUT_ON_PAGE: str = "Put it inside \"page\", such as \"page\": {\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}."
-const PAGE_PLACES: Vec<str> = ["page", "page_size", "size", "orientation", "margins"]
+const PAGE_PLACES: Vec<str> = ["page", "pagesize", "size", "orientation", "margins"]
 const PUT_IN_SUBTITLE: str = "Write it in the subtitle, such as \"subtitle\": \"Harbour office, May 2026\"."
 const PUT_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"The north wall is \", {\"text\": \"unsafe\", \"bold\": true}, \".\"]."
 const NO_STYLE: str = "For a heading, write this block as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"} with its own text. For other looks, the theme decides."
@@ -433,7 +433,7 @@ pub fn read_document(mut d: solstice.Description) -> Option<Document> {
     let accent = read_accent(mut d, o)
     let before = d.count()
     let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
-    let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at) })
+    let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at.lower().replace("_", "")) })
     let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }) } else { [] }
     if d.count() > 0 { return .None }
     let .Span(name) = title[0]

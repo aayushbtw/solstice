@@ -52,6 +52,7 @@ test "columns say where names, looks and widths belong" {
         Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 2}, {"width_percent": 98}]"#, want: r#"bad_value content[0].columns[0].width_percent A column of 2 percent is narrower than 1 cm on this page. | Write at least 7 here, and make a wider column narrower by as much, such as "columns": [{"width_percent": 7}, {"width_percent": 93}]. This page fits 15 columns."# },
         Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 0}, {"align": "centre", "width_percent": 95}]"#, want: r#"bad_value content[0].columns[0].width_percent "width_percent" must be from 1 to 100, not 0. | Write a whole number from 1 to 100, such as "width_percent": 60 here.
 bad_value content[0].columns[1].align "align" cannot be "centre". | Write "align": "center" instead."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 50}, {"align": "centre", "width_percent": 40}]"#, want: r#"bad_value content[0].columns[1].align "align" cannot be "centre". | Write "align": "center" instead."# },
         Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "border": true, "align": "left", "data": []"#, want: r#"unknown_field content[0].border This table has no field "border". | Leave the looks to the theme. Write "theme" and "accent" at the top level to choose them.
 unknown_field content[0].align This table has no field "align". | Put it on each column, such as "columns": [{"align": "left", "width_percent": 60}, {"align": "right", "width_percent": 40}].
 unknown_field content[0].data This table has no field "data". | Move what it holds into "rows", which is already there."# },
@@ -88,7 +89,7 @@ test "a table keeps its caption, its header and its cells, and an empty cell hol
 
 test "a column is right when every filled cell is a number, and align overrides this" {
     let cases: Vec<(str, str)> = [
-        (r#"["1.200,50 €"], ["CHF 1,200"], ["(1,200)"]"#, "right"), (r#"["5"], [""], ["-"], ["–"], ["—"], ["N/A"], ["n/a"]"#, "right"), (r#"["5"], ["555 0100"]"#, "left"),
+        (r#"["1.200,50 €"], ["CHF 1,200"], ["(1,200)"]"#, "right"), (r#"["5"], [""], ["-"], ["–"], ["—"], ["−"], ["N/A"], ["n/a"]"#, "right"), (r#"["5"], ["555 0100"]"#, "left"),
         (r#"[""], ["-"]"#, "left"), (r#"["5\n6"]"#, "left"), (r#"["5"], ["five"]"#, "left"), (r#"[["1,", {"text": "200", "bold": true}]]"#, "right"),
     ]
     for (rows, want) in cases {
@@ -139,7 +140,7 @@ test "too many columns give one mistake, and the fix shows the first page that f
 }
 
 test "a page with a mistake says nothing about narrow columns" {
-    for page in ["\"page\": {\"orientation\": \"sideways\"}", "\"orientation\": \"landscape\"", "\"page\": {}, \"page\": {\"margins\": \"narrow\"}"] {
+    for page in ["\"page\": {\"orientation\": \"sideways\"}", "\"orientation\": \"landscape\"", "\"pageSize\": \"A4\"", "\"page_size\": \"A4\"", "\"page\": {}, \"page\": {\"margins\": \"narrow\"}"] {
         let found = problems("$BEFORE{\"type\": \"table\", \"header\": ${names(20)}, \"rows\": [${names(20)}]}], $page}")?
         std.r#test.assert_msg(found != "" && !found.contains("\n") && !found.contains("1 cm"), found)
     }
