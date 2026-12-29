@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "why": "The list of people names two, but only one of them still has a change in the document, so the other name is left over.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "a lamp"
+    },
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "word/people.xml",
+      "detail": "Sam Sample"
+    }
+  ]
+}
