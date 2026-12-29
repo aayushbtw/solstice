@@ -1,0 +1,44 @@
+namespace solstice.powerpoint
+
+priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
+    if root is .Some(r) {
+        if r.space is .PowerPoint && (r.local == "sld" || r.local == "notes") { return .Named("Solstice does not read the text of PowerPoint files yet.") }
+        if r.space is .PowerPoint && (r.local == "presentationPr" || r.local == "viewPr") || r.space is .Drawing && r.local == "tblStyleLst" { return .NoContent }
+    }
+    solstice.shared_role(name, root)
+}
+
+priv fn is_hidden(package: solstice.Package, index: u64) -> bool fails { solstice.Fault } {
+    let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
+    while !(reader.next()? is .Open) {}
+    let show = reader.tag().attr(.None, "show")
+    show == "0" || show == "false"
+}
+
+priv fn slide_place(number: u64) -> solstice.Place { solstice.Place { section: .Slide(number), spot: .Whole } }
+
+pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
+    let survey = solstice.Survey.new()
+    let slides = listed_slides(file)?
+    let hidden: u64 = 0
+    let known: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    for i in 0..slides.len() {
+        if slides[i] is .Some(index) {
+            if !known.contains(index) { known.insert(index, is_hidden(file.package, index)?) }
+            if known.get_cloned(index) ?? false { hidden += 1 }
+        } else {
+            survey.name(file.main, "", 0, missing_slide(i + 1))
+        }
+    }
+    if !slides.is_empty() { survey.places.push(solstice.Places { first: slide_place(1), last: slide_place(slides.len()) }) }
+    survey.extent = solstice.extent_of(slides.len(), "slide", "slides")
+    survey.holds.push(solstice.Held { one: "hidden slide", many: "hidden slides", count: hidden })
+    survey.name_parts(file, part_role)?
+    survey
+}
+
+pub struct Blocks {}
+
+pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
+
+pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }

@@ -230,6 +230,17 @@ fn format_of(root: Root) -> Option<Format> {
     }
 }
 
+fn unreadable_problem(why: str) -> Problem {
+    Problem { check: "opens", kind: "unreadable", severity: "error", message: why.clone(), fix: "Give the path of an Office file that you may read." }
+}
+
+fn unknown_format_problem(main: str) -> Problem {
+    Problem {
+        check: "opens", kind: "unknown_format", part: main.clone(), severity: "error",
+        message: "$main is not a Word document, an Excel workbook or a PowerPoint presentation.", fix: "Give a .docx, .xlsx or .pptx file.",
+    }
+}
+
 fn new_report(job: Job) -> EditReport {
     EditReport {
         file: job.file.clone(), out: job.out.clone(),
@@ -250,7 +261,7 @@ fn edit_file(job: Job, mode: u16) -> EditReport needs { std.sys.Fs } {
         (opened, signature)
     } catch {
         Unreadable { why } => {
-            report.unopened(Problem { check: "opens", kind: "unreadable", severity: "error", message: why, fix: "Give the path of an Office file that you may read." })
+            report.unopened(unreadable_problem(why))
             return report
         },
         Fault { kind, part, why } => {
@@ -259,10 +270,7 @@ fn edit_file(job: Job, mode: u16) -> EditReport needs { std.sys.Fs } {
         },
     }
     let .Some(format) = format_of(opened.roots[0]) else {
-        report.unopened(Problem {
-            check: "opens", kind: "unknown_format", part: opened.main.clone(), severity: "error",
-            message: "${opened.main} is not a Word document, an Excel workbook or a PowerPoint presentation.", fix: "Give a .docx, .xlsx or .pptx file.",
-        })
+        report.unopened(unknown_format_problem(opened.main))
         return report
     }
     report.format = format.name()

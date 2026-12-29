@@ -181,7 +181,7 @@ priv fn parse_sheet_place(text: str) -> Option<Places> {
 }
 
 /// Reads what `Places.name` prints. In a workbook every text that can be the name of a sheet is one.
-pub fn parse_places(text: str, in_workbook: bool) -> Option<Places> {
+priv fn parse_places(text: str, in_workbook: bool) -> Option<Places> {
     if in_workbook { return parse_sheet_place(text) }
     let r = PlaceReader { text: text.clone() }
     let first = r.place()?
@@ -292,7 +292,7 @@ pub enum CellValue {
 pub struct Number { priv digits: str }
 
 /// Reads a finite number as XML writes one, also `+5`, `.5`, `5.` and `007`, which JSON does not allow.
-pub fn Number.parse(text: str) -> Option<Number> {
+priv fn parse_number(text: str) -> Option<Number> {
     let word = text.trim()
     let sign = if word.starts_with("-") { "-" } else { "" }
     let start: u64 = if sign == "-" || word.starts_with("+") { 1 } else { 0 }
@@ -329,6 +329,8 @@ pub struct ReadReport {
     pub format: Option<Format> = .None
     pub exit: u8 = 0
     pub extent: str
+    /// The places that the file has, whatever is shown.
+    pub places: Vec<Places> = []
     pub shown: Vec<Places> = []
     /// Where to go on after a cut.
     pub next: Option<Place> = .None

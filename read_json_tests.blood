@@ -2,7 +2,7 @@ namespace solstice
 
 const SURVEY_JSON: str = """
     {"schema": 1, "file": "survey.docx", "exit": 0, "format": "word",
-    "shown": ["p1:p13"], "next": "", "holds": {"tables": 1, "footnotes": 1},
+    "places": ["p1:p13"], "shown": ["p1:p13"], "next": "", "holds": {"tables": 1, "footnotes": 1},
     "blocks": [
     {"at": "p1", "type": "heading", "level": 1, "text": "Harbour survey"},
     {"at": "p4", "type": "list_item", "level": 1, "label": "(a)", "text": "Close the gate."},
@@ -28,7 +28,7 @@ fn check_body(body: Body, want: str) needs { std.test.Asserts } fails { std.json
 
 test "the JSON of a Word document is as in the design" {
     let report = ReadReport {
-        file: "survey.docx", format: .Some(.Word), extent: "all of p1 to p13", shown: [Places { first: sure_place("p1"), last: sure_place("p13") }],
+        file: "survey.docx", format: .Some(.Word), extent: "all of p1 to p13", places: [Places { first: sure_place("p1"), last: sure_place("p13") }], shown: [Places { first: sure_place("p1"), last: sure_place("p13") }],
         holds: [Held { one: "table", many: "tables", count: 1 }, Held { one: "footnote", many: "footnotes", count: 1 }, Held { one: "hidden sheet", many: "hidden sheets", count: 0 }],
     }
     let all = harbour_survey()
@@ -39,19 +39,19 @@ test "the JSON of a Word document is as in the design" {
 
 test "the report lists what the file holds, its problems and what was not read" {
     let report = ReadReport {
-        file: "a\u{A0}\"b.xlsx", format: .Some(.Excel), exit: 1, extent: "", next: place_of("'Old prices'!5"), holds: [Held { one: "hidden sheet", many: "hidden sheets", count: 2 }],
+        file: "a\u{A0}\"b.xlsx", format: .Some(.Excel), exit: 1, extent: "", places: [Places { first: sure_place("Costs"), last: sure_place("Costs") }, Places { first: sure_place("'Old prices'"), last: sure_place("'Old prices'") }], next: place_of("'Old prices'!5"), holds: [Held { one: "hidden sheet", many: "hidden sheets", count: 2 }],
         problems: [Problem { check: "read", kind: "unknown_place", severity: "error", message: "There is no {\n  sheet.", fix: "Use Costs." }],
         not_checked: [Unread { part: "a.xml", element: "m:oMath", count: 3, characters: 120, reason: "The structure is lost." }, Unread { part: "b.xml", reason: "R" }],
     }
     let want = """
         {"schema": 1, "file": "a\\u00a0\\"b.xlsx", "exit": 1, "format": "excel",
-        "shown": [], "next": "'Old prices'!5", "holds": {"hidden_sheets": 2},
+        "places": ["Costs", "'Old prices'"], "shown": [], "next": "'Old prices'!5", "holds": {"hidden_sheets": 2},
         "blocks": [],
         "problems": [{"check": "read", "kind": "unknown_place", "detail": "", "severity": "error", "message": "There is no {\\n  sheet.", "fix": "Use Costs."}], "not_checked": [{"part": "a.xml", "element": "m:oMath", "count": 3, "characters": 120, "reason": "The structure is lost."}, {"part": "b.xml", "reason": "R"}]}
 
         """
     std.r#test.assert_eq_str("report", report.json([]), want)
-    std.r#test.assert_eq_str("no format", ReadReport { file: "x.bin", exit: 2, extent: "" }.json([]), "{\"schema\": 1, \"file\": \"x.bin\", \"exit\": 2,\n\"shown\": [], \"next\": \"\", \"holds\": {},\n\"blocks\": [],\n\"problems\": [], \"not_checked\": []}\n")
+    std.r#test.assert_eq_str("no format", ReadReport { file: "x.bin", exit: 2, extent: "" }.json([]), "{\"schema\": 1, \"file\": \"x.bin\", \"exit\": 2,\n\"places\": [], \"shown\": [], \"next\": \"\", \"holds\": {},\n\"blocks\": [],\n\"problems\": [], \"not_checked\": []}\n")
 }
 
 test "a paragraph keeps its exact text and names the rest" {

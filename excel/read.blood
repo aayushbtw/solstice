@@ -1,0 +1,30 @@
+namespace solstice.excel
+
+priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
+    if root is .Some(r) && r.space is .Excel {
+        if r.local == "worksheet" || r.local == "sst" { return .Named("Solstice does not read the cells of Excel files yet.") }
+        if r.local == "calcChain" { return .NoContent }
+    }
+    solstice.shared_role(name, root)
+}
+
+pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
+    let survey = solstice.Survey.new()
+    let hidden: u64 = 0
+    for sheet in Book.read(file)?.sheets {
+        let place = solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }
+        survey.places.push(solstice.Places { first: place.clone(), last: place })
+        if sheet.is_hidden { hidden += 1 }
+        if sheet.is_missing { survey.name(file.main, "", 0, sheet.why) }
+    }
+    survey.extent = solstice.extent_of(survey.places.len(), "sheet", "sheets")
+    survey.holds.push(solstice.Held { one: "hidden sheet", many: "hidden sheets", count: hidden })
+    survey.name_parts(file, part_role)?
+    survey
+}
+
+pub struct Blocks {}
+
+pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
+
+pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }

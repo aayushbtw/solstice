@@ -322,7 +322,7 @@ pub fn ReadReport.json(r: ReadReport, blocks: Vec<str>) -> str {
         if h.count > 0 { holds.raw(h.many.replace(" ", "_"), "${h.count}") }
     }
     let format = if r.format is .Some(f) { ", \"format\": \"${f.name()}\"" } else { "" }
-    let top = with_codes("{\"schema\": 1, \"file\": ${std.json.encode(r.file)}, \"exit\": ${r.exit}$format,\n\"shown\": ${json_texts([p.name() for p in r.shown])}, \"next\": ${std.json.encode(if r.next is .Some(p) { p.name() } else { "" })}, \"holds\": ${holds.object()},")
+    let top = with_codes("{\"schema\": 1, \"file\": ${std.json.encode(r.file)}, \"exit\": ${r.exit}$format,\n\"places\": ${json_texts([p.name() for p in r.places])}, \"shown\": ${json_texts([p.name() for p in r.shown])}, \"next\": ${std.json.encode(if r.next is .Some(p) { p.name() } else { "" })}, \"holds\": ${holds.object()},")
     let list = if blocks.is_empty() { "[]" } else { "[\n${std.text.join(blocks, ",\n")}\n]" }
     let end = with_codes("\"problems\": ${json_list([problem_json(p) for p in r.problems])}, \"not_checked\": ${json_list([unread_json(u) for u in r.not_checked])}}")
     "$top\n\"blocks\": $list,\n$end\n"

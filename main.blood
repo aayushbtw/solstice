@@ -1,6 +1,6 @@
 namespace solstice
 
-const USAGE: str = "$CHECK_USAGE\n$EDIT_USAGE\n$DIFF_USAGE\n$BUILD_USAGE"
+const USAGE: str = "$CHECK_USAGE\n$READ_USAGE\n$EDIT_USAGE\n$DIFF_USAGE\n$BUILD_USAGE"
 
 pub struct Output { pub text: str, pub exit: u8 }
 
@@ -12,6 +12,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let output = match args.get_cloned(0) ?? "" {
             "check" => check_command(rest)?,
+            "read" => read_command(rest)?,
             "edit" => edit_command(rest)?,
             "diff" => diff_command(rest)?,
             "build" => build_command(rest)?,

@@ -1,0 +1,170 @@
+namespace solstice
+
+const READ_USAGE: str = "usage: solstice read FILE [--json]"
+
+const UNREAD_PART: str = "Solstice does not read this part yet."
+
+/// What the first pass finds in the whole file. It keeps no text of the file.
+/// `places` is the main part of the file, such as `p1:p13`, each sheet, or `slide1:slide5`. `extent` says the same in words.
+pub struct Survey {
+    pub places: Vec<Places> = []
+    pub extent: str = ""
+    pub holds: Vec<Held> = []
+    pub not_checked: Vec<Unread> = []
+    priv index: std.BTreeMap<(str, str, str), u64> = std.BTreeMap.new()
+}
+
+/// The reader itself names what it leaves out of a part that it reads.
+pub enum PartRole { Read, NoContent, Named { reason: str } }
+
+pub fn Survey.new() -> Survey { Survey {} }
+
+/// Names content that is not read. The same element of a part, left out for the same reason, adds up in one entry.
+/// With no `element` the entry is about the part or something it lists, and it has no count.
+pub fn Survey.name(mut s: Survey, part: str, element: str, characters: u64, reason: str) {
+    let key = (part.clone(), element.clone(), reason.clone())
+    let count: u64 = if element == "" { 0 } else { 1 }
+    if s.index.get_cloned(key) is .Some(i) {
+        s.not_checked[i].count += count
+        s.not_checked[i].characters += characters
+        return
+    }
+    s.index.insert(key, s.not_checked.len())
+    s.not_checked.push(Unread { part: part.clone(), element: element.clone(), count, characters, reason: reason.clone() })
+}
+
+/// `role` gets the name of a part with a `/` in front and in lower case, and its root element when it is XML.
+pub fn Survey.name_parts(mut s: Survey, file: Opened, role: (str, Option<Root>) -> PartRole) fails { Fault } {
+    let roots: std.BTreeMap<u64, Root> = std.BTreeMap.new()
+    for root in file.roots { roots.insert(root.index, root.clone()) }
+    let types = file.package.find("[Content_Types].xml")
+    for i in 0..file.package.len() {
+        let part = file.package.name(i)
+        let name = "/${same_name(part)}"
+        if types == .Some(i) || folder_of(name).ends_with("/_rels") && name.ends_with(".rels") || file.package.is_folder(i) { continue }
+        let root = roots.get_cloned(i)
+        let reason = match role(name, root) {
+            .Read => continue,
+            .NoContent => "",
+            .Named(reason) => reason,
+        }
+        if root is .None {
+            if reason != "" { s.name(part, "", 0, reason) }
+            continue
+        }
+        let (element, characters) = measure(file.package, i)?
+        if reason != "" || characters > 0 { s.name(part, element, characters, if reason == "" { UNREAD_PART } else { reason }) }
+    }
+}
+
+pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
+    if root is .Some(r) { return if r.space is .Drawing && r.local == "theme" { .NoContent } else { .Named(UNREAD_PART) } }
+    if name.contains("/printersettings/") && name.ends_with(".bin") { return .NoContent }
+    if name.contains("/embeddings/") { return .Named("Solstice does not read embedded files.") }
+    if name.ends_with("/vbaproject.bin") { return .Named("Solstice does not read macros.") }
+    .Named(if name.contains("/media/") { "Solstice does not read pictures, sound or video yet." } else { UNREAD_PART })
+}
+
+/// Copies for older programs count too. White space counts only when it is all that its element holds, because elsewhere it only lays out the XML.
+priv fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
+    let reader = Reader.new(package.name(index), package.read_xml(index)?)?
+    let element = ""
+    let characters: u64 = 0
+    let run: u64 = 0
+    let has_words = false
+    let is_leaf = false
+    while true {
+        let event = reader.next()?
+        if event is .Text { text } {
+            run += std.text.char_count(text)
+            if !std.bytes.trim_ascii(text).is_empty() { has_words = true }
+            continue
+        }
+        if event is .End { break }
+        if has_words || event is .Close && is_leaf { characters += run }
+        run = 0
+        has_words = false
+        is_leaf = event is .Open
+        if element == "" { element = qualified(reader.tag().prefix, reader.tag().local) }
+    }
+    (element, characters)
+}
+
+pub fn extent_of(count: u64, one: str, many: str) -> str { if count == 0 { "no $many" } else { counted(count, one, many) } }
+
+fn Survey.report(move s: Survey, file: str, format: Format, has_blocks: bool) -> ReadReport {
+    let shown: Vec<Places> = if has_blocks { s.places.clone() } else { [] }
+    let start = if s.places.is_empty() { "" } else if has_blocks { "all of " } else { "none of " }
+    ReadReport { file: file.clone(), format: .Some(format), extent: "$start${s.extent}", places: s.places.clone(), shown, holds: s.holds.clone(), not_checked: s.not_checked.clone() }
+}
+
+/// JSON gives one text for each passage, Markdown one for all of them.
+priv fn print_blocks(is_json: bool, next: () -> Option<Passage> fails E) -> Vec<str> fails E {
+    let texts: Vec<str> = []
+    let markdown = Markdown.new()
+    while next()? is .Some(passage) {
+        if is_json { texts.push(passage.json()) } else { markdown.add(passage) }
+    }
+    let text = markdown.finish()
+    if text != "" { texts.push(text) }
+    texts
+}
+
+priv fn blocks_of(file: Opened, format: Format, is_json: bool) -> Vec<str> fails { Fault } {
+    match format {
+        .Word => {
+            let blocks = solstice.word.Blocks.new(file)?
+            print_blocks(is_json) { => blocks.next(file)? }?
+        },
+        .Excel => {
+            let blocks = solstice.excel.Blocks.new(file)?
+            print_blocks(is_json) { => blocks.next(file)? }?
+        },
+        .PowerPoint => {
+            let blocks = solstice.powerpoint.Blocks.new(file)?
+            print_blocks(is_json) { => blocks.next(file)? }?
+        },
+    }
+}
+
+priv fn survey_of(file: Opened, format: Format) -> Survey fails { Fault } {
+    match format {
+        .Word => solstice.word.survey(file)?,
+        .Excel => solstice.excel.survey(file)?,
+        .PowerPoint => solstice.powerpoint.survey(file)?,
+    }
+}
+
+priv fn ReadReport.refuse(mut r: ReadReport, move problem: Problem) {
+    r.exit = 2
+    r.problems.push(problem)
+}
+
+priv fn read_office(file: str, is_json: bool) -> (ReadReport, Vec<str>) needs { std.sys.Fs } {
+    let report = ReadReport { file: file.clone(), extent: "" }
+    try {
+        let opened = open(read_file(file)?)?
+        if format_of(opened.roots[0]) is .Some(format) {
+            report.format = .Some(format)
+            let survey = survey_of(opened, format)?
+            let blocks = blocks_of(opened, format, is_json)?
+            return (survey.report(file, format, !blocks.is_empty()), blocks)
+        }
+        report.refuse(unknown_format_problem(opened.main))
+    } catch {
+        Unreadable { why } => report.refuse(unreadable_problem(why)),
+        Fault { kind, part, why } => report.refuse(fault_problem(Fault { kind, part, why })),
+    }
+    (report, [])
+}
+
+fn read_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let words = [arg.clone() for arg in args if arg != "--json"]
+    for word in words {
+        if word.starts_with("-") { fail BadArguments { why: "There is no option $word.", usage: READ_USAGE } }
+    }
+    if words.len() != 1 { fail BadArguments { why: "read needs one file, not ${words.len()}.", usage: READ_USAGE } }
+    let is_json = args.contains("--json")
+    let (report, blocks) = read_office(words[0], is_json)
+    Output { text: if is_json { report.json(blocks) } else { "${report.markdown()}${std.text.join(blocks, "")}" }, exit: report.exit }
+}
