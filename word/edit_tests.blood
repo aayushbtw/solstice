@@ -1,12 +1,269 @@
 namespace solstice.word
 
-test "every edit of a Word document is refused" {
+const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:n=\"urn:new\"><w:body>"
+const TAIL: str = "</w:body></w:document>"
+
+const BEGIN: str = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+const SEPARATE: str = "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+const KEEP: str = " xml:space=\"preserve\""
+const W: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
+const END: str = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+
+struct Edited { report: solstice.EditReport, was: zip.Archive, out: Option<solstice.Package> }
+
+priv fn r(text: str) -> str { "<w:r><w:t>$text</w:t></w:r>" }
+
+priv fn p(inner: str) -> str { "<w:p>$inner</w:p>" }
+
+/// `inner` between a run of `first` and a run of "gate".
+priv fn between(first: str, inner: str) -> str { p("${r(first)}$inner${r("gate")}") }
+
+priv fn box(inner: str) -> str {
+    "<w:r><mc:AlternateContent><mc:Choice Requires=\"n\"><w:drawing><n:box><w:txbxContent>$inner</w:txbxContent></n:box></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>$inner</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+}
+
+priv fn edit_parts(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> Edited fails { zip.Error, std.sys.IoError, solstice.Fault } {
+    let data = solstice.testdata.docx(solstice.testdata.Case { check: "", name: "", why: "", parts: parts.clone() })?
+    let was = zip.Archive.from_bytes(data)?
     provide { std.sys.MemFs } {
-        std.sys.Fs.write("in", solstice.word_file()?)?
-        let requests = [solstice.Request { verb: .Replace, target: target.clone(), value: "5" } for target in ["A1", "B2"]]
+        std.sys.Fs.write("in", data)?
+        let requests = [solstice.Request { verb: .Replace, target: old.clone(), value: new.clone() } for (old, new) in edits]
         let report = solstice.edit_file(solstice.Job { file: "in", out: "out", requests }, 0)
-        assert report.exit == 1 && !report.written && !std.sys.Fs.exists("out")?
-        assert [p.edit for p in report.problems] == [.Some(1), .Some(2)]
-        for p in report.problems { assert p.kind == "not_supported" && p.message == "Solstice cannot edit Word documents yet." }
+        let out: Option<solstice.Package> = if std.sys.Fs.exists("out")? { .Some(solstice.Package.open(std.sys.Fs.read("out")?)?) } else { .None }
+        Edited { report, was, out }
     }
+}
+
+priv fn edit_body(body: str, edits: Vec<(str, str)>) -> Edited fails { zip.Error, std.sys.IoError, solstice.Fault } {
+    edit_parts([solstice.part("word/document.xml", "$HEAD$body$TAIL")], edits)?
+}
+
+/// Checks the count of one replacement and the body it leaves, or that OUT was not written when the count is 0. Returns the reasons in `not_checked`.
+priv fn assert_edit(label: str, body: str, old: str, new: str, want: str, count: u64) -> Vec<str> needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, std.Malformed, solstice.Fault } {
+    let e = edit_body(body, [(old.clone(), new.clone())])?
+    std.r#test.assert_eq(label, e.report.edits[0].count, count)
+    if e.out is .Some(out) {
+        solstice.same_but(label, out, e.was, [], [solstice.part("word/document.xml", "$HEAD$want$TAIL")])?
+    } else {
+        std.r#test.assert_eq_str(label, std.text.join([q.kind.clone() for q in e.report.problems], " "), "not_found")
+        std.r#test.assert_eq_str(label, body, want)
+    }
+    [n.reason.clone() for n in e.report.not_checked]
+}
+
+priv fn assert_edits(cases: Vec<(str, str, str, str, str, u64)>) needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, std.Malformed, solstice.Fault } {
+    for (label, body, old, new, want, count) in cases {
+        let reasons = assert_edit(label, body, old, new, want, count)?
+        std.r#test.assert_eq("$label not checked", reasons.len(), 0)
+    }
+}
+
+test "text is replaced across runs, cells and links, and formatting stays" {
+    let bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>May</w:t></w:r>"
+    let link: fn(str) -> str = { text => "<w:hyperlink w:anchor=\"x\">${r(text)}</w:hyperlink>" }
+    let table: fn(str) -> str = { text => "<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/>${p(r(text))}</w:tc><w:tc>${p(r("gate"))}</w:tc></w:tr></w:tbl>" }
+    assert_edits([
+        ("runs", p("${r("due in")}${r(".")}$bold${r("2024.")}"), "in.May2024", "in.May2025", p("${r("due in")}${r(".")}$bold${r("2025.")}"), 1),
+        ("table", table("red"), "red", "blue", table("blue"), 1),
+        ("two cells", table("red"), "redgate", "x", table("red"), 0),
+        ("two paragraphs", "${p(r("red"))}${p(r("gate"))}", "redgate", "x", "${p(r("red"))}${p(r("gate"))}", 0),
+        ("link edge", p("${r("the ")}${link("red")}${r("gate")}"), "redgate", "bluegate", p("${r("the ")}${link("blue")}${r("gate")}"), 1),
+        ("no paragraph", r("red"), "red", "blue", r("red"), 0),
+    ])?
+}
+
+test "a match may cross the edges of wrappers that Word does not show" {
+    for name in ["hyperlink", "smartTag", "customXml", "ins", "moveTo", "dir", "bdo"] {
+        let _ = assert_edit(name, p("${r("red")}<w:$name>${r("gate")}</w:$name>"), "redgate", "redgoat", p("${r("red")}<w:$name>${r("goat")}</w:$name>"), 1)?
+    }
+    let control: fn(str) -> str = { text => "<w:sdt><w:sdtPr><w:alias w:val=\"x\"/></w:sdtPr><w:sdtContent>${r(text)}</w:sdtContent><w:sdtEndPr/></w:sdt>" }
+    let _ = assert_edit("sdt", p("${r("red")}${control("gate")}"), "redgate", "redgoat", p("${r("red")}${control("goat")}"), 1)?
+}
+
+test "a match spans invisible elements, which stay" {
+    let names: Vec<str> = [
+        "proofErr", "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd", "lastRenderedPageBreak", "commentReference",
+        "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd", "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart",
+        "customXmlDelRangeEnd", "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd", "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd",
+    ]
+    for name in names {
+        let _ = assert_edit(name, p("<w:r><w:t>red</w:t><w:$name/><w:t>gate</w:t></w:r>"), "redgate", "sky", p("<w:r><w:t>sky</w:t><w:$name/></w:r>"), 1)?
+    }
+}
+
+test "a match does not cross what Word shows between two texts" {
+    for name in ["w:tab", "w:br", "w:cr", "w:noBreakHyphen", "w:softHyphen", "w:sym", "w:footnoteReference", "w:instrText", "w:drawing", "w:pict", "w:object", "mc:AlternateContent", "w:unknown", "n:odd"] {
+        let body = p("<w:r><w:t>red</w:t><$name/><w:t>gate</w:t></w:r>")
+        let _ = assert_edit(name, body, "redgate", "x", body, 0)?
+    }
+    for name in ["w:fldSimple", "w:ruby", "n:odd"] {
+        let body = between("red", "<$name>${r("in")}</$name>")
+        for old in ["redin", "ingate"] { let _ = assert_edit("$name $old", body, old, "x", body, 0)? }
+        let _ = assert_edit("$name inside", body, "in", "out", between("red", "<$name>${r("out")}</$name>"), 1)?
+    }
+}
+
+test "both copies of a text box are edited, one is counted, and it splits the text around it" {
+    let around: fn(str) -> str = { text => between("red", box(p(r(text)))) }
+    assert_edits([
+        ("inside", around("a redgate"), "redgate", "blue", around("a blue"), 1),
+        ("around", around("in"), "redgate", "x", around("in"), 0),
+        ("after", p("${box(p(r("in")))}${r("red")}${r("gate")}"), "redgate", "redgoat", p("${box(p(r("in")))}${r("red")}${r("goat")}"), 1),
+    ])?
+}
+
+test "tracked deletions are not searched, and a match spans them" {
+    let reason = "Solstice does not search tracked deletions or the old place of moved text."
+    for (name, text) in [("del", "delText"), ("moveFrom", "t")] {
+        let gone = "<w:$name><w:r><w:$text>old</w:$text></w:r></w:$name>"
+        let body = p("${r("red")}$gone${r("gate")}")
+        assert assert_edit(name, body, "redgate", "redgoat", p("${r("red")}$gone${r("goat")}"), 1)? == [reason.clone()]
+        assert assert_edit(name, body, "old", "x", body, 0)? == [reason.clone()]
+    }
+    assert assert_edit("blank", p("<w:del><w:r><w:delText> </w:delText></w:r></w:del>${r("red")}"), "red", "blue", p("<w:del><w:r><w:delText> </w:delText></w:r></w:del>${r("blue")}"), 1)?.is_empty()
+}
+
+test "field results are edited, and field codes are not" {
+    let code = ["Solstice does not search field codes."]
+    let red = r("red")
+    let blue = r("blue")
+    let cases: Vec<(str, str, str, u64)> = [
+        ("one field", p("$BEGIN$red$SEPARATE$red$END$red"), p("$BEGIN$red$SEPARATE$blue$END$blue"), 2),
+        ("no result", p("$BEGIN$red$END$red"), p("$BEGIN$red$END$blue"), 1),
+        ("a field in a code", p("$BEGIN$BEGIN$red$SEPARATE$red$END$red$SEPARATE$red$END"), p("$BEGIN$BEGIN$red$SEPARATE$red$END$red$SEPARATE$blue$END"), 1),
+        ("a field in a result", p("$BEGIN$SEPARATE$red$BEGIN$red$SEPARATE$red$END$red$END"), p("$BEGIN$SEPARATE$blue$BEGIN$red$SEPARATE$blue$END$blue$END"), 3),
+        ("many paragraphs", "${p(BEGIN)}${p(red)}${p("$SEPARATE$red")}${p(red)}${p("$END$red")}", "${p(BEGIN)}${p(red)}${p("$SEPARATE$blue")}${p(blue)}${p("$END$blue")}", 3),
+        ("a text box in a code", p("$BEGIN${box(p("$red$SEPARATE$red"))}$red$END"), p("$BEGIN${box(p("$blue$SEPARATE$blue"))}$red$END"), 2),
+        ("a text box with an open field", p("${box(p("$BEGIN$red"))}$red"), p("${box(p("$BEGIN$red"))}$blue"), 1),
+    ]
+    for (label, body, want, count) in cases { assert assert_edit(label, body, "red", "blue", want, count)? == code }
+    assert_edits([("stray marks", p("$SEPARATE$END$red$SEPARATE$BEGIN$SEPARATE$SEPARATE$red"), "red", "blue", p("$SEPARATE$END$blue$SEPARATE$BEGIN$SEPARATE$SEPARATE$blue"), 2)])?
+}
+
+test "content that Word fills or shows in its own way is skipped and named" {
+    let bound: fn(str) -> str = { content => "<w:sdt><w:sdtPr><n:dataBinding/></w:sdtPr><w:sdtContent>$content</w:sdtContent></w:sdt>" }
+    let math = "<m:oMath><m:r><m:t>red</m:t></m:r></m:oMath>"
+    let cases: Vec<(str, str, str)> = [
+        ("bound", bound(r("red")).clone(), "Solstice does not search content controls whose text Word loads from another part."),
+        ("equation", math.clone(), "Solstice does not search equations."), ("equations", "<m:oMathPara>$math</m:oMathPara>", "Solstice does not search equations."),
+        ("drawing", "<w:r><w:drawing><a:p><a:r><a:t>red</a:t></a:r></a:p></w:drawing></w:r>", "Solstice does not search text inside drawings, other than text boxes."),
+        ("WordArt", "<w:r><w:pict><v:textpath string=\"red\"/></w:pict></w:r>", "Solstice does not search WordArt."),
+    ]
+    for (label, inner, reason) in cases {
+        let body = between("red", inner)
+        assert assert_edit(label, body, "red", "blue", between("blue", inner), 1)? == [reason.clone()]
+        assert assert_edit(label, body, "redgate", "x", body, 0)? == [reason.clone()]
+    }
+    let block = bound(p(r("red")))
+    assert assert_edit("bound block", "$block${p(r("red"))}", "red", "blue", "$block${p(r("blue"))}", 1)?.len() == 1
+    let empty = "${bound("<w:r/>")}<m:oMath/><w:r><w:pict><v:textpath string=\"\"/></w:pict></w:r>"
+    assert_edits([("nothing in them", p("$empty${r("red")}"), "red", "blue", p("$empty${r("blue")}"), 1)])?
+}
+
+test "outer spaces are kept in new text and ignored where Word hides them" {
+    let t: fn(str, str) -> str = { attributes, text => p("<w:r><w:t$attributes>$text</w:t></w:r>") }
+    assert_edits([
+        ("added", t("", "red gate"), "red gate", " gate", t(KEEP, " gate"), 1),
+        ("added at the end", t("", "red gate"), "gate", "", t(KEEP, "red "), 1),
+        ("not needed", t("", "red gate"), "red", "blue", t("", "blue gate"), 1),
+        ("there already", t(KEEP, "red gate"), "gate", "", t(KEEP, "red "), 1),
+        ("default", t(" xml:space='default'", "red gate"), "gate", "", t(" xml:space='preserve'", "red "), 1),
+        ("inherited", "<w:p xml:space=\"preserve\">${r("red gate")}</w:p>", "gate", "", "<w:p xml:space=\"preserve\">${r("red ")}</w:p>", 1),
+        ("switched off", "<w:p xml:space=\"preserve\">${t(" xml:space=\"default\"", " red gate")}</w:p>", "gate", "", "<w:p xml:space=\"preserve\">${t(KEEP, "red ")}</w:p>", 1),
+        ("hidden", p("${r("\n\t the red ")}${r("gate")}"), "redgate", "redgoat", p("${r("\n\t the red ")}${r("goat")}"), 1),
+        ("hidden is not text", p("${r("red ")}${r("gate")}"), "red gate", "x", p("${r("red ")}${r("gate")}"), 0),
+        ("shown", p("<w:r><w:t$KEEP>red </w:t></w:r>${r("gate")}"), "red gate", "red goat", p("<w:r><w:t$KEEP>red </w:t></w:r>${r("goat")}"), 1),
+    ])?
+}
+
+test "a run that loses all its text goes, unless something still needs it" {
+    let old = "<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t/><w:t>red</w:t><w:t>gate</w:t></w:r>"
+    let control: fn(str) -> str = { run => p("<w:sdt><w:sdtContent>$run</w:sdtContent></w:sdt>") }
+    assert_edits([
+        ("whole run", p("${r("a")}$old"), "redgate", "", p(r("a")), 1),
+        ("part of a run", p(old), "red", "", p("<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t/><w:t>gate</w:t></w:r>"), 1),
+        ("with a tab", p("<w:r><w:tab/><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:tab/></w:r>"), 1),
+        ("with an unknown element", p("<w:r><w:t>red</w:t><n:t/></w:r>"), "red", "", p("<w:r><n:t/></w:r>"), 1),
+        ("in a content control", control(old), "redgate", "", control("<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t/></w:r>"), 1),
+        ("empty before", p("<w:r><w:t/></w:r>${r("red")}"), "red", "", p("<w:r><w:t/></w:r>"), 1),
+        ("text with an element in it", p("<w:r><w:t>red<n:odd/></w:t><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:t>red<n:odd/></w:t></w:r>"), 1),
+    ])?
+}
+
+test "escaped text is matched as Word shows it and written escaped" {
+    assert_edits([("escapes", p(r("a&amp;&#x62;<!--n--><![CDATA[<c>]]>")), "&b<c", "<&", p(r("a&lt;&amp;&gt;")), 1)])?
+}
+
+test "each edit works on the result of the ones before it" {
+    let e = edit_body(p("${r("red")}${r("gate")}"), [("red", "blue"), ("bluegate", "bluedoor"), ("door", "sea")])?
+    assert [c.count for c in e.report.edits] == [1, 1, 1]
+    let .Some(out) = e.out else { std.r#test.fail_msg("not written"); return }
+    solstice.same_but("chain", out, e.was, [], [solstice.part("word/document.xml", "$HEAD${p("${r("blue")}${r("sea")}")}$TAIL")])?
+
+    let back = edit_body(p("<w:r><w:t> red </w:t></w:r>"), [("red", "blue"), ("blue", "red")])?
+    assert [c.count for c in back.report.edits] == [1, 1]
+    let .Some(same) = back.out else { std.r#test.fail_msg("not written"); return }
+    solstice.same_but("there and back", same, back.was, [], [])?
+}
+
+test "values that Word cannot hold as text are refused, and the other edits still run" {
+    let e = edit_body(p(r("red")), [("a\tb", "x"), ("red", "a\nb"), ("red", "a\rb"), ("red", "\u{1}"), ("red", "blue")])?
+    assert e.out is .None && e.report.exit == 1
+    assert ["${q.kind} ${q.edit ?? 0}" for q in e.report.problems] == ["bad_value 1", "bad_value 2", "bad_value 3", "bad_value 4"]
+    assert e.report.problems[3].message.contains("U+0001")
+    assert [c.count for c in e.report.edits] == [0, 0, 0, 0, 1]
+}
+
+test "a part that cannot be edited is named" {
+    let e = edit_parts([solstice.part("word/document.xml", "${HEAD.replace("UTF-8", "windows-1252")}${p(r("red"))}$TAIL")], [("red", "blue")])?
+    assert e.out is .None && e.report.problems.len() == 1
+    assert e.report.problems[0].kind == "not_supported" && e.report.problems[0].part == "word/document.xml" && e.report.problems[0].message.contains("encoding")
+}
+
+test "headers, footers and notes are found by their links, and each part is counted" {
+    let parts: fn(str) -> Vec<solstice.testdata.Part> = { text => [
+        solstice.part("word/document.xml", "$HEAD${p(r(text))}$TAIL"), solstice.part("word/top.xml", "<w:hdr $W>${p("${r(text)}${r(text)}")}</w:hdr>"),
+        solstice.part("other/last.xml", "<w:ftr $W>${p(r(text))}</w:ftr>"),
+        solstice.part("word/small.xml", "<w:footnotes $W><w:footnote>${p("${r(text)}$BEGIN")}</w:footnote><w:footnote>${p(r(text))}</w:footnote></w:footnotes>"),
+        solstice.part("word/end.xml", "<w:endnotes $W><w:endnote>${p(r(text))}</w:endnote></w:endnotes>"),
+    ] }
+    let links = "${solstice.link("a", "header", "top.xml")}${solstice.link("b", "header", "TOP.xml")}${solstice.link("c", "header", "gone.xml")}${solstice.link("d", "footer", "/other/last.xml")}${solstice.link("e", "footnotes", "small.xml")}${solstice.link("f", "endnotes", "end.xml")}"
+    let before = parts("red")
+    before.push(solstice.part("word/header9.xml", "<w:hdr $W>${p(r("red"))}</w:hdr>"))
+    before.push(solstice.links("word/_rels/document.xml.rels", links))
+    let e = edit_parts(before, [("red", "blue")])?
+    assert ["${c.part} ${c.count}" for c in e.report.edits[0].parts] == ["word/document.xml 1", "word/top.xml 2", "other/last.xml 1", "word/small.xml 2", "word/end.xml 1"]
+    assert e.report.not_checked.is_empty()
+    let .Some(out) = e.out else { std.r#test.fail_msg("not written"); return }
+    solstice.same_but("parts", out, e.was, [], parts("blue"))?
+}
+
+test "linked parts that are not searched are listed once" {
+    let kinds: Vec<(str, str)> = [
+        ("comments", "Solstice does not search comments."), ("chart", "Solstice does not search charts."), ("chartEx", "Solstice does not search charts."),
+        ("diagramData", "Solstice does not search diagrams."), ("aFChunk", "Solstice does not search files that Word imports into the document."),
+        ("subDocument", "Solstice does not search subdocuments."), ("glossaryDocument", "Solstice does not search building blocks."),
+        ("package", "Solstice does not look inside embedded files."), ("oleObject", "Solstice does not look inside embedded files."),
+    ]
+    let parts: Vec<solstice.testdata.Part> = [solstice.part("word/document.xml", "$HEAD${p(r("red"))}$TAIL"), solstice.part("word/top.xml", "<h/>")]
+    let links = "${solstice.link("h", "header", "top.xml")}${solstice.link("d", "diagramDrawing", "top.xml")}${solstice.link("g", "comments", "gone.xml")}"
+    let want: Vec<str> = []
+    for (kind, reason) in kinds {
+        parts.push(solstice.part("word/x$kind.xml", "<x/>"))
+        links.push(solstice.link(kind, kind, "x$kind.xml"))
+        want.push("edit word/x$kind.xml $reason")
+    }
+    parts.push(solstice.links("word/_rels/document.xml.rels", links))
+    parts.push(solstice.part("word/own.xml", "<x/>"))
+    parts.push(solstice.links("word/_rels/top.xml.rels", "${solstice.link("a", "chart", "xchart.xml")}${solstice.link("b", "chart", "own.xml")}"))
+    want.push("edit word/own.xml Solstice does not search charts.")
+    let e = edit_parts(parts, [("red", "blue")])?
+    std.r#test.assert_eq_str("list", std.text.join(["${n.check} ${n.part} ${n.reason}" for n in e.report.not_checked], "\n"), std.text.join(want, "\n"))
+}
+
+test "Strict files and other prefixes are edited" {
+    let document: fn(str) -> str = { text => "<document xmlns=\"http://purl.oclc.org/ooxml/wordprocessingml/main\"><body><p><r><t$text</t></r></p></body></document>" }
+    let e = edit_parts([solstice.part("word/document.xml", document(">red gate"))], [("red", "")])?
+    let .Some(out) = e.out else { std.r#test.fail_msg("not written"); return }
+    solstice.same_but("strict", out, e.was, [], [solstice.part("word/document.xml", document(" xml:space=\"preserve\"> gate"))])?
 }

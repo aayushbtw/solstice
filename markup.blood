@@ -122,7 +122,7 @@ pub fn Reader.tag(r: Reader) -> view Tag { r.tags[r.tags.len() - 1] }
 priv fn Reader.span(r: Reader) -> Span { r.span }
 
 /// The element that the last event closed.
-priv fn Reader.element(r: Reader) -> Option<Element> {
+pub fn Reader.element(r: Reader) -> Option<Element> {
     if !(r.after is .Leave) { return .None }
     let frame = r.frames[r.frames.len() - 1]
     .Some(Element { tag: r.tag().to_owned(), open: frame.open, close: r.span, leaf: frame.leaf })
@@ -352,7 +352,7 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
 
 pub struct Refused { pub why: str }
 
-priv fn refuse_banned(text: str) fails { Refused } {
+pub fn refuse_banned(text: str) fails { Refused } {
     for c in text.chars() {
         if c < 0x20 && c != 0x9 && c != 0xA && c != 0xD || c == 0xFFFE || c == 0xFFFF {
             fail Refused { why: "The new text holds the character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}, which XML does not allow." }
@@ -389,7 +389,7 @@ priv fn Edit.joins(a: Edit, b: Edit) -> bool { a.opens != "" && b.opens != "" &&
 /// Edits to one part, which leave every byte outside them as it was. Overlapping edits are refused by `apply`.
 pub struct Patch { edits: Vec<Edit> }
 
-priv fn Patch.new() -> Patch { Patch { edits: [] } }
+pub fn Patch.new() -> Patch { Patch { edits: [] } }
 
 priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, start: u64, move xml: str) {
     if el.close.start < el.close.end {
@@ -403,13 +403,13 @@ priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, start: u64, move xml: 
 priv fn Patch.set_inner(mut p: Patch, el: Element, xml: str) { p.fill(el, .Replace, el.open.end, xml.clone()) }
 
 /// `set_inner` with plain text. Comments and processing instructions inside the element are dropped.
-priv fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
+pub fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
     if !el.leaf { fail Refused { why: "<${qualified(el.tag.prefix, el.tag.local)}> holds other elements, so its text cannot be replaced." } }
     p.set_inner(el, text_xml(text)?)
 }
 
 /// Takes one call per name. `name` is the name as written, such as `xml:space`.
-priv fn Patch.set_attr(mut p: Patch, el: Element, name: str, value: str) fails { Refused } {
+pub fn Patch.set_attr(mut p: Patch, el: Element, name: str, value: str) fails { Refused } {
     refuse_banned(value)?
     let out = std.bytes.Bytes.with_capacity(value.len())
     xml.escape_attr(mut out, value)
@@ -443,7 +443,7 @@ priv fn Patch.replace(mut p: Patch, span: Span, xml: str) {
     p.edits.push(Edit { at: span, kind: .Replace, xml: xml.clone() })
 }
 
-priv fn Patch.remove(mut p: Patch, el: Element) { p.replace(el.whole(), "") }
+pub fn Patch.remove(mut p: Patch, el: Element) { p.replace(el.whole(), "") }
 
 /// Where the value of `encoding` is in the XML declaration.
 priv fn declared_encoding(source: [u8]) -> Option<Span> fails { Refused } {
@@ -461,7 +461,7 @@ priv fn declared_encoding(source: [u8]) -> Option<Span> fails { Refused } {
 }
 
 /// The new part, or `.None` when there are no edits. A UTF-16 part becomes UTF-8. `r` must be a reader of the part the edits are for.
-priv fn Patch.apply(move p: Patch, r: Reader) -> Option<Vec<u8>> fails { Refused } {
+pub fn Patch.apply(move p: Patch, r: Reader) -> Option<Vec<u8>> fails { Refused } {
     if p.edits.is_empty() { return .None }
     let source = r.scanner.buffer()
     if declared_encoding(source)? is .Some(at) {
