@@ -1,0 +1,60 @@
+namespace solstice
+
+const NOTE_MARK: str = "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr>"
+
+fn note_start(number: u64) -> str { "<w:footnote w:id=\"$number\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>$NOTE_MARK<w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>" }
+
+test "notes count from 1 at their marks, after the two separators" {
+    let word = good_build([
+        paragraph_with([text_item("a"), .Footnote([solstice.word.Span { text: "At noon." }]), text_item("b")]),
+        paragraph_with([.Footnote([solstice.word.Span { text: "Low " }, solstice.word.Span { text: "tide", bold: true }])]),
+    ])?
+    std.r#test.assert_eq_str("body", body_in(word.package)?, "<w:p><w:r><w:t>a</w:t></w:r>$NOTE_MARK<w:footnoteReference w:id=\"1\"/></w:r><w:r><w:t>b</w:t></w:r></w:p><w:p>$NOTE_MARK<w:footnoteReference w:id=\"2\"/></w:r></w:p>")
+    let xml = part_text(word.package, "word/footnotes.xml")?
+    let line = "<w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r>"
+    std.r#test.assert_eq_str("notes", xml[std.text.find(xml, "<w:footnote ")?..].clone(), std.text.join([
+        "<w:footnote w:type=\"separator\" w:id=\"-1\">$line<w:separator/></w:r></w:p></w:footnote>",
+        "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\">$line<w:continuationSeparator/></w:r></w:p></w:footnote>",
+        "${note_start(1)}<w:r><w:t>At noon.</w:t></w:r></w:p></w:footnote>",
+        "${note_start(2)}<w:r><w:t xml:space=\"preserve\">Low </w:t></w:r><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>tide</w:t></w:r></w:p></w:footnote></w:footnotes>",
+    ], ""))
+    assert part_text(word.package, "word/settings.xml")?.contains("<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr><w:compat>")
+    assert word.package.related_all("word/document.xml", "footnotes")? == ["word/footnotes.xml"]
+    assert word.counts.footnotes == 2 && word.counts.links == 0
+}
+
+test "a file without notes has no footnotes part and no footnote settings" {
+    let p = good_build([paragraph_with([text_item("a")])])?.package
+    assert p.find("word/footnotes.xml") is .None && p.find("word/_rels/footnotes.xml.rels") is .None
+    assert p.related_all("word/document.xml", "footnotes")?.is_empty() && !part_text(p, "word/settings.xml")?.contains("footnotePr")
+}
+
+test "a note keeps its addresses in its own part, also one that the text uses" {
+    let inside = "https://example.com/note"
+    let shared = "https://example.com/both"
+    let word = good_build([heading_with("a", .Some("top")), paragraph_with([
+        .Span(web_span("b", shared)), .Footnote([web_span("c", inside), solstice.word.Span { text: " " }, web_span("d", shared), heading_span("e", "top")]), .Span(web_span("f", shared)),
+        .Footnote([web_span("g", inside)]),
+    ])])?
+    assert addresses_of(word.package, "word/document.xml")? == ["link1 $shared"]
+    assert addresses_of(word.package, "word/footnotes.xml")? == ["link2 $shared", "link1 $inside"]
+    let xml = part_text(word.package, "word/footnotes.xml")?
+    let run = "<w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>"
+    assert xml.contains("<w:hyperlink r:id=\"link1\" w:history=\"1\">${run}c</w:t></w:r></w:hyperlink>") && xml.contains("<w:hyperlink r:id=\"link2\" w:history=\"1\">${run}d</w:t></w:r></w:hyperlink>")
+    assert xml.contains("<w:hyperlink w:anchor=\"_Heading1\" w:history=\"1\">${run}e</w:t></w:r></w:hyperlink>") && xml.contains("${note_start(2)}<w:hyperlink r:id=\"link1\"")
+    let body = body_in(word.package)?
+    assert body.contains("<w:hyperlink r:id=\"link1\" w:history=\"1\">${run}b</w:t></w:r></w:hyperlink>$NOTE_MARK") && body.contains("<w:hyperlink r:id=\"link1\" w:history=\"1\">${run}f</w:t></w:r></w:hyperlink>$NOTE_MARK")
+    std.r#test.assert_eq_str("counts", word.counts.line(), "A4 portrait, 1 heading, 1 paragraph, 0 lists, 0 tables, 0 quotes, 0 code blocks, 0 images, 6 links, 2 footnotes.")
+}
+
+test "footnotes look smaller than the text, and their marks stand higher" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let .Some(text) = style_with_id(b, "FootnoteText", "paragraph") else { fail std.NotFound {} }
+        assert value_under(b, text, ["w:rPr", "w:sz"], "w:val") == "18"
+        for (name, value) in [("w:before", "0"), ("w:after", "40"), ("w:line", "240")] { std.r#test.assert_eq_str(name, value_under(b, text, ["w:pPr", "w:spacing"], name), value) }
+        let .Some(mark) = style_with_id(b, "FootnoteReference", "character") else { fail std.NotFound {} }
+        assert value_under(b, mark, ["w:rPr", "w:vertAlign"], "w:val") == "superscript"
+        for style in [text, mark] { assert b.child(style, "w:unhideWhenUsed").is_some() && b.child(style, "w:qFormat").is_none() }
+    }
+}

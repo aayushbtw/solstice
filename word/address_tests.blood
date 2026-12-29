@@ -1,0 +1,67 @@
+namespace solstice.word
+
+test "good web and mail addresses are accepted as they are" {
+    for text in [
+        "https://example.com", "HTTP://Example.com", "http://localhost", "https://example.com.", "https://example.com:1", "https://example.com:65535/", "https://my_wall.example.com/a", "https://größe.example.com/日本",
+        "https://user:pass@example.com/", "https://[::1]:8080/a", "https://203.0.113.7/", "https://203.0.113.7.", "https://a--b.4you.example.com", "https://${"é".repeat(63)}.example.com", "mailto:a/b@example.com", "https://example.com?a=1", "https://example.com#a", "https://example.com/a_(b)/it's;x=1,2!*$&c=+@:%20#d?e/f",
+        "mailto:office@example.com", "MAILTO:a@example.com,b@example.com", "mailto:?subject=Wall", "mailto:a+b@example.com?subject=Wall%20%26%20gate&body=x",
+        "https://example.com/${"a".repeat(2_063)}", "https://example.com/${"日".repeat(2_063)}",
+    ] { std.r#test.assert_eq_str(text, address_fault(text) ?? "", "") }
+}
+
+test "bad addresses are refused, and their corrections are good or absent" {
+    let rows = [
+        ("https://example.com/a b", "https://example.com/a%20b"), (" https://example.com\n", "https://example.com"), ("\u{200b}https://example.com", "https://example.com"),
+        ("https://example.com/a\"<b>\\^`{|}[c]", "https://example.com/a%22%3Cb%3E%5C%5E%60%7B%7C%7D%5Bc%5D"), ("https://example.com/100%", "https://example.com/100%25"), ("https://example.com/%zz%2", "https://example.com/%25zz%252"),
+        ("https://example.com/a#b#c", "https://example.com/a#b%23c"), ("https://example.com/a\u{200b}b\u{a0}", "https://example.com/ab"), ("https://example.com/\u{202e}a", "https://example.com/a"),
+        ("https://example.com/very/long/\n   path", "https://example.com/very/long/path"), ("https://example.com/very \r\n\t long/a b", "https://example.com/verylong/a%20b"), ("https://exam\u{ad}ple.com/a\u{2028}b", "https://example.com/ab"),
+        ("mailto://office@example.com", "mailto:office@example.com"), ("mailto:a@example.com,/ b@example.com", "mailto:a@example.com,b@example.com"),
+        ("https://-a.example.com", ""), ("https://a-.example.com", ""), ("https://example.com-/a", ""), ("https://${"a".repeat(64)}.example.com", ""), ("https://${"é".repeat(64)}.example.com", ""), ("https://1.2.3.999", ""), ("https://1.2.3", ""), ("https://example.123/", ""), ("mailto:a@-example.com", ""),
+        ("https:example.com", "https://example.com"), ("https:/example.com", "https://example.com"), ("https:///example.com", "https://example.com"), ("htps://example.com/a", "https://example.com/a"), ("//example.com/a", "https://example.com/a"),
+        ("www.example.com", "https://www.example.com"), ("example.com/x y", "https://example.com/x%20y"), ("example.com:8080", "https://example.com:8080"), ("localhost:8080/x", "https://localhost:8080/x"), ("203.0.113.7/a", "https://203.0.113.7/a"), ("<https://example.com>", "https://example.com"),
+        ("office@example.com", "mailto:office@example.com"), ("mailto: a@example.com, b@example.com", "mailto:a@example.com,b@example.com"), ("mailto:a@example.com?subject=Gate #3", "mailto:a@example.com?subject=Gate%20%233"), ("mail:office@example.com", "mailto:office@example.com"),
+        ("https://", ""), ("https:///", ""), ("https://?a", ""), ("https://exa mple.com", ""), ("https://a..example.com", ""), ("https://.example.com", ""), ("https://example.com..", ""), ("https://exa%20mple.com", ""), ("https://exa(mple.com", ""),
+        ("https://example.com:", ""), ("https://example.com:0", ""), ("https://example.com:65536", ""), ("https://example.com:99999999999999999999999", ""), ("https://example.com:8a", ""), ("https://a:b:c", ""),
+        ("https://[::1", ""), ("https://[wall]", ""), ("https://[::1]a", ""), ("https://a[::1]", ""), ("https://a@b@example.com", ""), ("https://@", ""),
+        ("mailto:", ""), ("mailto:?", ""), ("mailto:office", ""), ("mailto:a@b@example.com", ""), ("mailto:@example.com", ""), ("mailto:a@", ""), ("mailto:a@example.com,", ""), ("mailto:Office <a@example.com>", ""),
+        ("", ""), (" ", ""), ("wall", ""), ("wall.html", ""), ("docs/wall.pdf", ""), ("../wall", ""), ("v1.2", ""), ("survey.py", ""), ("a/survey.yaml?x=1", ""), ("e.g.", ""), ("ftp://example.com", ""), ("tel:+123", ""), ("javascript:alert(1)", ""), ("C:\\walls", ""), ("example.com:99999", ""),
+        ("https://example.com/a\nhttps://example.com/b", ""), ("https://example.com/\nwww.example.org", ""), ("https://example.com/a\r\noffice@example.com", ""), ("a@example.com\nb@example.com", ""), ("https://example.com/a\n#gate", ""), ("https://example.com\ntel:+123", ""),
+        ("a@example.com,\nb@example.com", "mailto:a@example.com,b@example.com"), ("https:\n//example.com", "https://example.com"), ("https://\nexample.com/a", "https://example.com/a"), ("https://www.\nexample.com/a", "https://www.example.com/a"), ("office\n@example.com", "mailto:office@example.com"), ("https://example.com/a\nwall.html", "https://example.com/awall.html"),
+        ("https://example.com/${"a".repeat(2_064)}", ""), ("https://example.com/${" ".repeat(700)}a", ""),
+    ]
+    for (text, want) in rows {
+        assert address_fault(text).is_some()
+        std.r#test.assert_eq_str(text, corrected_address(text) ?? "", want)
+    }
+}
+
+test "a corrected address is always accepted" {
+    let tokens = ["https:", "http:", "mailto:", "//", "/", "a", "b.com", "example.com", "@", ":", "80", "[", "]", "::1", "?", "#", "%", "%20", " ", "<", ">", ",", ".", "é", "\u{200b}", "\n", "\"", "tel:", "www."]
+    let seed: u64 = 5
+    let count: u64 = 0
+    for i in 0..60_000 {
+        let text = ""
+        for _ in 0..i % 9 + 1 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            text.push(tokens[seed / 65_536 % tokens.len()])
+        }
+        if corrected_address(text) is .Some(address) {
+            count += 1
+            std.r#test.assert_eq_str(text, address_fault(address) ?? "", "")
+            if is_address(text) { std.r#test.assert_eq_str(text, address, text) }
+        }
+    }
+    assert count > 1_000
+}
+
+test "schemes other than http, https and mailto are named" {
+    for (text, want) in [("tel:+123", "tel"), (" FTP://example.com", "ftp"), ("javascript:alert(1)", "javascript"), ("https://a b", ""), ("localhost:x", ""), ("example.com:x", ""), ("1:2", ""), ("a wall: wet", ""), ("", "")] {
+        std.r#test.assert_eq_str(text, other_scheme(text) ?? "", want)
+    }
+}
+
+test "an id keeps its letters and digits, with one hyphen for the rest" {
+    for (text, want) in [("findings", "findings"), ("Größe_2-日本", "Größe_2-日本"), ("#findings", "findings"), ("##a b", "a-b"), ("next  steps!", "next-steps"), ("a & b", "a-b"), ("a - b", "a-b"), ("a.b/c", "a-b-c"), ("-", "-"), ("!", ""), ("", "")] {
+        std.r#test.assert_eq_str(text, id_of(text), want)
+    }
+}

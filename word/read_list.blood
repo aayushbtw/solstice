@@ -22,7 +22,7 @@ pub struct ListItem { pub text: Vec<Inline>, pub inner: Option<ListBlock> = .Non
 
 priv fn item_rule() -> TextRule {
     TextRule {
-        noun: "list item", example: "\"Close the gate\"", line_breaks: true, line_marks: true, item: true,
+        noun: "list item", example: "\"Close the gate\"", line_breaks: true, line_marks: true, links: true, footnotes: true, item: true,
         empty: "Write the words of the item, such as \"Close the gate\". If there is nothing to say, leave out the item, because the theme sets the space between items.",
     }
 }
@@ -47,6 +47,7 @@ priv fn list_shape() -> solstice.Shape {
         hints: all_hints([
             list_hints(), renamed(["content"], "items"), advised(["level", "indent"], NEST),
             advised(["title", "heading", "text"], "Write it in a heading or paragraph block before the list."),
+            advised(ID_NAMES, PUT_ON_HEADING), advised(LINK_NAMES, PUT_LINK_IN_ITEM), advised(NOTE_NAMES, PUT_NOTE_IN_ITEM),
         ]),
     }
 }
@@ -61,6 +62,7 @@ priv fn item_shape() -> solstice.Shape {
             settled(["level", "indent"], "items", "$NEST Write every other item as its text alone."),
             advised(["type"], "An item has no type. Write only its text, or an object such as $INNER_LIST for an item with an inner list."),
             advised(["bold", "italic", "strike", "superscript", "subscript", "code"], PUT_ON_SPAN),
+            advised(ID_NAMES, PUT_ON_HEADING), advised(LINK_NAMES, PUT_LINK_ON_SPAN), advised(NOTE_NAMES, PUT_NOTE_IN_TEXT),
         ]),
     }
 }
@@ -92,12 +94,12 @@ priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option
             all
         },
         .Object => {
-            let shown = accepted(d.raw(v), style, level)
+            let shown = accepted(mut d, d.raw(v).to_owned(), style, level)
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: [$json]." } else { such_as })
             []
         },
         .Str => {
-            let shown: Option<str> = if item_lines((d.string(v) ?? "").replace("\r\n", "\n")) is .Some(lines) { accepted(std.text.join([std.json.encode(line) for line in lines], ", "), style, level) } else { .None }
+            let shown: Option<str> = if item_lines((d.string(v) ?? "").replace("\r\n", "\n")) is .Some(lines) { accepted(mut d, std.text.join([std.json.encode(line) for line in lines], ", "), style, level) } else { .None }
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Write this in its place: [$json]." } else { such_as })
             []
         },
@@ -109,10 +111,12 @@ priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option
 }
 
 /// `json` as a fix shows it, when it holds items that a list at `level` takes and is not too long.
-priv fn accepted(json: str, style: Option<ListStyle>, level: u64) -> Option<str> {
+priv fn accepted(mut d: solstice.Description, json: str, style: Option<ListStyle>, level: u64) -> Option<str> {
     if json.len() > 4 * MAX_FIXED { return .None }
     let again = (try solstice.Description.parse("[$json]")).ok()?
+    std.mem.swap(mut d.link_ids, mut again.link_ids)
     read_items(mut again, again.root(), style, level)
+    std.mem.swap(mut d.link_ids, mut again.link_ids)
     if again.count() == 0 { fitting(json, MAX_FIXED) } else { .None }
 }
 
@@ -123,7 +127,7 @@ priv fn is_list_block(d: solstice.Description, v: solstice.Value) -> bool {
 priv fn opens_list(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> bool {
     for field in d.children(v) {
         let name = known_name(d, field, hints)
-        if LIST_FIELDS.contains(name) || name != "text" && d.kind(field) is .Array | .Object { return true }
+        if LIST_FIELDS.contains(name) || name != "text" && d.kind(field) is .Array | .Object && !means(name, LINK_NAMES) && !means(name, NOTE_NAMES) { return true }
     }
     false
 }
@@ -147,10 +151,20 @@ priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<
 
 /// An item written as an object whose text is a list or a span, but without an inner list.
 priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text: solstice.Value, style: Option<ListStyle>, level: u64) {
-    let shown = accepted(if d.kind(text) is .Array { d.raw(text).to_owned() } else { "[${d.raw(text)}]" }, style, level)
-    if shown is .None { read_inline(mut d, text, item_rule()) }
-    let advice = "Write what ${d.subject(text)} holds as the item itself"
-    let styles = if d.children(v).any({ field => STYLES.contains(known_name(d, field, [])) }) { " Put the styles that stand beside it on the spans in that list." } else { "" }
+    let notes = [field for field in d.children(v) if means(known_name(d, field, []), NOTE_NAMES)]
+    let raw: str = d.raw(text).to_owned()
+    let parts: Vec<str> = [if d.kind(text) is .Array { raw[1..raw.len() - 1].clone() } else { raw }]
+    for note in notes { parts.push("{\"footnote\": ${d.raw(note)}}") }
+    let shown = accepted(mut d, "[${std.text.join(parts, ", ")}]", style, level)
+    if shown is .None {
+        read_inline(mut d, text, item_rule())
+        for note in notes { read_inline(mut d, note, footnote_rule()) }
+    }
+    let advice = "Write what ${d.subject(text)} holds as the item itself${if notes.is_empty() { "" } else { ", with the footnote after the words it belongs to" }}"
+    let beside: Vec<str> = []
+    if d.children(v).any({ field => STYLES.contains(known_name(d, field, [])) }) { beside.push("the styles") }
+    if d.children(v).any({ field => means(known_name(d, field, []), LINK_NAMES) }) { beside.push("the link") }
+    let styles = if beside.is_empty() { "" } else { " Put ${std.text.join(beside, " and ")} that ${if beside == ["the link"] { "stands" } else { "stand" }} beside it on the spans in that list." }
     d.wrong_type(v, "text in quotes or a list in [ ]", "${if shown is .Some(json) { "$advice, like this: $json." } else { "$advice." }}$styles An item with an inner list needs \"items\", such as $INNER_LIST.")
 }
 
@@ -162,7 +176,7 @@ priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solst
         let shown: Option<str> = if o.get("text") is .Some(at) && d.kind(items) is .Array && o.get("style") is .None && o.get("start") is .None {
             let all: Vec<str> = [d.raw(at).to_owned()]
             for item in d.children(items) { all.push(d.raw(item).to_owned()) }
-            accepted(std.text.join(all, ", "), outer, level)
+            accepted(mut d, std.text.join(all, ", "), outer, level)
         } else { .None }
         let beside = "Put its inner items beside it, in the list that holds it."
         d.mistake(v, .BadValue, "This item opens a list at level ${level + 1}, but a list has at most $MAX_LIST_LEVELS levels.", if shown is .Some(json) { "$beside Write this in its place: $json." } else { beside })

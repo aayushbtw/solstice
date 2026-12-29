@@ -29,6 +29,7 @@ priv fn table_shape() -> solstice.Shape {
             renamed(["title", "name", "label", "description"], "caption"), renamed(["cols", "column_settings"], "columns"),
             advised(["align", "alignment", "alignments", "width", "widths", "column_widths", "col_widths", "width_percent"], PUT_ON_COLUMNS),
             advised(["style", "theme", "border", "borders", "color", "background", "shading", "striped", "font", "size", "font_size"], LOOKS),
+            advised(ID_NAMES, PUT_ON_HEADING), advised(LINK_NAMES, PUT_LINK_IN_CELL), advised(NOTE_NAMES, PUT_NOTE_IN_CELL),
         ]),
     }
 }
@@ -55,16 +56,17 @@ priv fn cell_span_hints() -> Vec<solstice.Hint> {
 }
 
 priv fn column_name_rule() -> TextRule {
-    TextRule { noun: "column name", example: "\"Item\"", empty: "Write the name of the column, such as \"Item\".", line_breaks: true, span_hints: cell_span_hints() }
+    TextRule { noun: "column name", example: "\"Item\"", empty: "Write the name of the column, such as \"Item\".", line_breaks: true, links: true, footnotes: true, span_hints: cell_span_hints() }
 }
 
-priv fn cell_rule() -> TextRule { TextRule { noun: "cell", example: "\"North\"", empty: "Write \"\" for an empty cell.", line_breaks: true, allows_empty: true, span_hints: cell_span_hints() } }
+priv fn cell_rule() -> TextRule { TextRule { noun: "cell", example: "\"North\"", empty: "Write \"\" for an empty cell.", line_breaks: true, links: true, footnotes: true, allows_empty: true, span_hints: cell_span_hints() } }
 
 priv fn plain_text(text: Vec<Inline>) -> str {
     let out = ""
     for item in text {
         match item {
             .Span(span) => out.push(span.text),
+            .Footnote(_) => {},
         }
     }
     out
@@ -97,6 +99,7 @@ priv fn is_nested_header(d: solstice.Description, o: solstice.Object, items: Vec
     if !(d.kind(rows) is .Array) { return false }
     let .Some(first) = d.children(rows).get_cloned(0) else { return false }
     let count = d.children(items[0]).len()
+    if d.children(items[0]).any({ part => d.kind(part) is .Object && note_field(d, part, span_shape().hints).is_some() }) { return false }
     count > 1 && d.kind(first) is .Array && d.children(first).len() == count
 }
 
@@ -132,15 +135,16 @@ priv fn row_example(count: u64) -> str {
     fitting("[${std.text.join(cells, ", ")}]", MAX_FIXED) ?? "[\"North\", \"120\"]"
 }
 
-priv fn is_good_row(json: str) -> bool {
-    let .Ok(d) = try solstice.Description.parse(json) else { return false }
+priv fn is_good_row(mut d: solstice.Description, json: str) -> bool {
+    let .Ok(again) = try solstice.Description.parse(json) else { return false }
     let tallies: Vec<Tally> = []
-    let root = d.root()
-    read_row(mut d, root, cell_rule(), mut tallies)
-    d.count() == 0
+    std.mem.swap(mut d.link_ids, mut again.link_ids)
+    read_row(mut again, again.root(), cell_rule(), mut tallies)
+    std.mem.swap(mut d.link_ids, mut again.link_ids)
+    again.count() == 0
 }
 
-priv fn row_of_fields(d: solstice.Description, v: solstice.Value, places: Map<str, u64>, count: u64) -> Option<str> {
+priv fn row_of_fields(mut d: solstice.Description, v: solstice.Value, places: Map<str, u64>, count: u64) -> Option<str> {
     if !(d.kind(v) is .Object) || places.len() != count { return .None }
     let fields = d.children(v)
     if fields.is_empty() || fields.len() != count { return .None }
@@ -156,7 +160,7 @@ priv fn row_of_fields(d: solstice.Description, v: solstice.Value, places: Map<st
         }
     }
     let row = fitting("[${std.text.join(cells, ", ")}]", MAX_FIXED)?
-    if is_good_row(row) { .Some(row) } else { .None }
+    if is_good_row(mut d, row) { .Some(row) } else { .None }
 }
 
 priv fn cells(count: u64) -> str { solstice.counted(count, "cell", "cells") }
@@ -188,7 +192,7 @@ priv fn read_rows(mut d: solstice.Description, o: solstice.Object, names: Vec<st
     let places: Map<str, u64> = Map.new()
     for i in 0..names.len() { places.insert(names[i].clone(), i) }
     if !(d.kind(v) is .Array) {
-        let fix = if row_of_fields(d, v, places, names.len()) is .Some(row) { "Write it like this: [$row]." } else { "Write a list of rows, such as [$example]." }
+        let fix = if row_of_fields(mut d, v, places, names.len()) is .Some(row) { "Write it like this: [$row]." } else { "Write a list of rows, such as [$example]." }
         d.wrong_type(v, "a list in [ ]", fix)
         return rows
     }
@@ -200,7 +204,7 @@ priv fn read_rows(mut d: solstice.Description, o: solstice.Object, names: Vec<st
             rows.push(read_row(mut d, item, rule, mut tallies))
             continue
         }
-        let fix = if row_of_fields(d, item, places, names.len()) is .Some(row) { "Write it like this: $row." } else { "Write a list with one cell for each column, such as $example." }
+        let fix = if row_of_fields(mut d, item, places, names.len()) is .Some(row) { "Write it like this: $row." } else { "Write a list with one cell for each column, such as $example." }
         d.wrong_type(item, "a list in [ ]", fix)
     }
     rows

@@ -11,6 +11,8 @@ namespace solstice
     pub quotes: u64 = 0
     pub code_blocks: u64 = 0
     pub images: u64 = 0
+    pub links: u64 = 0
+    pub footnotes: u64 = 0
 }
 
 fn BuildCounts.line(c: BuildCounts) -> str {
@@ -23,6 +25,8 @@ fn BuildCounts.line(c: BuildCounts) -> str {
         counted(c.quotes, "quote", "quotes"),
         counted(c.code_blocks, "code block", "code blocks"),
         counted(c.images, "image", "images"),
+        counted(c.links, "link", "links"),
+        counted(c.footnotes, "footnote", "footnotes"),
     ]
     "${std.text.join(parts, ", ")}."
 }
@@ -38,6 +42,11 @@ struct WordWriter {
     pictures: view Pictures
     number_lists: Vec<NumberList> = []
     pending_page_break: bool = false
+    headings: std.BTreeMap<str, u64>
+    /// The web addresses of the part that `x` writes, each with its relationship id.
+    addresses: std.BTreeMap<str, str> = std.BTreeMap.new()
+    lost_link: Option<str> = .None
+    notes: Option<Notes> = .None
 }
 
 fn WordWriter.use_font(mut w: WordWriter, name: str) { if !w.fonts.contains(name) { w.fonts.push(name.clone()) } }
@@ -74,7 +83,7 @@ struct BuiltWord { package: Package, counts: BuildCounts, not_checked: Vec<NotCh
 priv fn build_word(doc: solstice.word.Document, pictures: Pictures) -> BuiltWord fails { Fault, Refused } {
     let look = look_of(doc.theme, doc.accent)
     let w = WordWriter {
-        x: word_part("w:document")?,
+        x: linkable_part("w:document")?,
         package: themed(doc.title, doc.language, doc.theme, doc.accent)?,
         counts: BuildCounts {
             page_size: match doc.page.size { .A4 => "A4", .Letter => "Letter" },
@@ -85,14 +94,20 @@ priv fn build_word(doc: solstice.word.Document, pictures: Pictures) -> BuiltWord
         page: doc.page,
         pictures,
         look,
+        headings: heading_numbers(doc.content),
     }
     open_element(mut w.x, "w:body", [])?
     if doc.show_title { write_title(mut w, doc)? }
     write_blocks(mut w, doc.content)?
     write_section(mut w.x, doc.page)?
+    if w.lost_link is .Some(id) { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A link leads to the heading id \"$id\", which no heading has." } }
     w.not_checked.push(NotChecked { check: "fonts", reason: "The file uses ${std.text.join(w.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." })
-    let WordWriter { x, package, counts, not_checked, number_lists, .. } = move w
+    let WordWriter { x, package, counts, not_checked, number_lists, addresses, notes, .. } = move w
+    let has_addresses = !addresses.is_empty() || notes is .Some(n) && !n.addresses.is_empty()
+    if has_addresses { not_checked.push(NotChecked { check: "links", reason: "Solstice does not visit web and mail addresses, so it cannot tell whether they work." }) }
     apply_changes(mut package, [Change { part: "word/document.xml", data: .Some(finish_xml(move x)) }, Change { part: "word/numbering.xml", data: .Some(numbering_part(number_lists)?) }])?
     add_pictures(mut package, pictures.files)?
+    add_relationships(mut package, "word/document.xml", web_links(addresses))?
+    if notes is .Some(n) { add_notes(mut package, move n, doc.language)? }
     BuiltWord { package, counts, not_checked }
 }

@@ -1,0 +1,64 @@
+namespace solstice
+
+const FOOTNOTES_PART: str = "word/footnotes.xml"
+/// The type and the id of the notes that hold the line above the footnotes. Word expects them in every file with footnotes.
+const SEPARATORS: Vec<(str, str)> = [("separator", "-1"), ("continuationSeparator", "0")]
+
+/// The footnotes part while the document is written.
+struct Notes { x: XmlWriter, addresses: std.BTreeMap<str, str> = std.BTreeMap.new() }
+
+priv fn start_notes() -> Notes fails { Refused } {
+    let x = linkable_part("w:footnotes")?
+    for (kind, id) in SEPARATORS {
+        open_element(mut x, "w:footnote", [("w:type", kind.clone()), ("w:id", id.clone())])?
+        open_element(mut x, "w:p", [])?
+        open_element(mut x, "w:pPr", [])?
+        leaf(mut x, "w:spacing", [("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")])?
+        close_element(mut x)
+        open_element(mut x, "w:r", [])?
+        leaf(mut x, "w:$kind", [])?
+        for _ in 0..3 { close_element(mut x) }
+    }
+    Notes { x }
+}
+
+/// The number of a note. `name` is the element for it, in the text or at the start of the note itself.
+priv fn write_note_mark(mut x: XmlWriter, name: str, attributes: [(str, str)]) fails { Refused } {
+    open_element(mut x, "w:r", [])?
+    open_element(mut x, "w:rPr", [])?
+    leaf(mut x, "w:rStyle", [("w:val", "FootnoteReference")])?
+    close_element(mut x)
+    leaf(mut x, name, attributes)?
+    close_element(mut x)
+}
+
+priv fn turn_to(mut w: WordWriter, mut notes: Notes) {
+    std.mem.swap(mut w.x, mut notes.x)
+    std.mem.swap(mut w.addresses, mut notes.addresses)
+}
+
+priv fn write_footnote(mut w: WordWriter, note: Vec<solstice.word.Span>) fails { Refused } {
+    w.counts.footnotes += 1
+    let id = "${w.counts.footnotes}"
+    write_note_mark(mut w.x, "w:footnoteReference", [("w:id", id.clone())])?
+    let notes = std.mem.replace(mut w.notes, .None) ?? start_notes()?
+    turn_to(mut w, mut notes)
+    open_element(mut w.x, "w:footnote", [("w:id", id)])?
+    open_paragraph(mut w, .Some("FootnoteText"))?
+    write_note_mark(mut w.x, "w:footnoteRef", [])?
+    let text: Vec<solstice.word.Inline> = [.Span(solstice.word.Span { text: " " })]
+    for span in note { text.push(.Span(span.clone())) }
+    write_runs(mut w, text)?
+    close_element(mut w.x)
+    close_element(mut w.x)
+    turn_to(mut w, mut notes)
+    w.notes = .Some(notes)
+}
+
+priv fn add_notes(mut p: Package, move notes: Notes, language: str) fails { Fault, Refused } {
+    let Notes { x, addresses } = move notes
+    add_part(mut p, FOOTNOTES_PART, "$WORD_TYPE.footnotes+xml", finish_xml(move x))?
+    add_relationships(mut p, "word/document.xml", [Relationship { id: "notes1", kind: "$OFFICE_LINK/footnotes", target: FOOTNOTES_PART }])?
+    add_relationships(mut p, FOOTNOTES_PART, web_links(addresses))?
+    apply_changes(mut p, [Change { part: "word/settings.xml", data: .Some(themed_settings(language, true)?) }])?
+}
