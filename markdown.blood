@@ -123,12 +123,18 @@ priv fn is_box(text: str, is_last: bool) -> bool {
     is_there && !is_indented(text, is_last) && if start + 3 == text.len() { is_last } else { is_blank(text.byte(start + 3)) }
 }
 
+/// Whether `text` alone on a line would draw a rule, such as `---`.
+priv fn is_rule(text: str) -> bool {
+    let marks = text.replace(" ", "").replace("\t", "")
+    marks.len() >= 3 && ["-", "*", "_"].any({ mark => marks == std.text.repeat(mark, marks.len()) })
+}
+
 priv fn line_mark(text: str, is_last: bool) -> Option<u64> {
     if is_indented(text, is_last) || text.starts_with("\\") && is_indented(text[1..], is_last) { return .Some(0) }
     let start = blanks_end(text)
     if start == text.len() { return .None }
     let first = text.byte(start)
-    if first == '>' || first == '|' || holds_at(text, start, "~~~") { return .Some(start) }
+    if first == '>' || first == '|' || holds_at(text, start, "~~~") || is_last && is_rule(text) { return .Some(start) }
     let mark = start
     let end = start + 1
     if first == '#' {
@@ -170,14 +176,11 @@ priv fn needs_escape(text: str, i: u64, a: Around, in_cell: bool) -> bool {
     }
 }
 
-/// Ends the innermost open `[`. Before a `(` the `]` gets the `\`, because the `[` of a link can stand in an earlier paragraph.
+/// Ends the innermost open `[`. The `]` gets the `\` where its `[` can stand in an earlier paragraph, as for a link or `[a]: b`.
 priv fn Line.close_bracket(mut l: Line, next: u8) {
-    if next == '(' {
-        l.escapes.push(l.out.len())
-        return
-    }
     let last = l.open.len()
-    if last == 0 { return }
+    if next == '(' || last == 0 && next == ':' { l.escapes.push(l.out.len()) }
+    if next == '(' || last == 0 { return }
     if next == ':' && l.start == .Some(l.open[last - 1]) { l.escapes.push(l.open[last - 1]) }
     l.open.truncate(last - 1)
 }

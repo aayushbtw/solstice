@@ -271,6 +271,14 @@ test "a list item gets no box to tick" {
 
 test "no link forms across two paragraphs" {
     check_line(markdown_of([alone(paragraph_at("p1", "See [the form")), alone(paragraph_at("p2", "here](x)"))]), "See [the form <!-- p1 -->\nhere\\](x) <!-- p2 -->\n")
+    check_line(markdown_of([alone(paragraph_at("p1", "[foo")), alone(paragraph_at("p2", "bar]:")), alone(paragraph_at("p3", "a [b]: c"))]), "[foo <!-- p1 -->\nbar\\]: <!-- p2 -->\na [b]: c <!-- p3 -->\n")
+}
+
+test "text does not draw a rule" {
+    for (text, want) in [("---", "\\---"), (" ***", " \\***"), ("_ _\t_", "\\_ _\t_"), ("--", "--"), ("-*-", "-*-"), ("--- a", "--- a")] {
+        check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
+        check_line(markdown_of([alone(Block { body: .Paragraph(Paragraph { kind: .ListItem(1), ..words(text) }) })]), "- $want\n")
+    }
 }
 
 test "a mark can start in one text and end in the next" {
