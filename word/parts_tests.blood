@@ -57,7 +57,7 @@ fn read_part(table: Table, name: str, move data: Vec<u8>) -> XmlPart fails { Fau
 }
 
 fn read_built(data: [u8]) -> Built fails { Fault } {
-    let out = Built { package: Package.open(data)?, table: table(), parts: [] }
+    let out = Built { package: Package.open(data)?, table: element_table(), parts: [] }
     let .Some(types) = out.package.find("[Content_Types].xml") else { return out }
     let is_xml = out.package.xml_parts(types)?
     for i in 0..is_xml.len() {

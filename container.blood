@@ -343,8 +343,17 @@ priv fn uri_path(name: str) -> str {
     out.replace(" ", "%20").replace("#", "%23").replace("?", "%3F").replace(":", "%3A")
 }
 
+/// The Open Packaging Conventions refuse these names, also when they are percent-encoded.
+priv fn is_part_name(name: str) -> bool {
+    let plain = same_name(name)
+    !plain.contains("\\") && std.bytes.of_str(plain).all({ b => b >= ' ' && b != 0x7F }) && plain.split("/").all({ s => s != "" && !s.ends_with(".") })
+}
+
 /// Adds a part and its content type. An Override left over from an earlier part of that name is replaced.
 priv fn add_part(mut p: Package, name: str, content_type: str, data: [u8]) fails { Fault, Refused } {
+    if !is_part_name(name) {
+        fail Fault { kind: .BadZip, part: name.clone(), why: "\"$name\" is not a part name. It has an empty segment, a segment that ends with a dot, a backslash or a control character." }
+    }
     if p.find(name) is .Some(_) { fail Fault { kind: .BadZip, part: name.clone(), why: "The zip already holds a part named $name." } }
     let .Some(types) = p.find("[Content_Types].xml") else {
         fail Fault { kind: .MissingPart, part: "[Content_Types].xml", why: "The zip has no [Content_Types].xml, which every office file needs." }

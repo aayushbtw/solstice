@@ -11,9 +11,9 @@ fn package_rows() -> Rows {
             ("dc", "http://purl.org/dc/elements/1.1/"),
         ],
         parts: [
-            ("", "", "ct:Types:CT_Types"), ("", "$package.relationships+xml", "rel:Relationships:CT_Relationships"),
-            (CORE_LINK, "$package.core-properties+xml", "cp:coreProperties:CT_CoreProperties"),
-            ("$OFFICE_LINK/image", "image/png", ""), ("$OFFICE_LINK/image", "image/jpeg", ""),
+            ("", "", "ct:Types:CT_Types", ""), ("", "$package.relationships+xml", "rel:Relationships:CT_Relationships", ""),
+            (CORE_LINK, "$package.core-properties+xml", "cp:coreProperties:CT_CoreProperties", "package"),
+            ("$OFFICE_LINK/image", "image/png", "", "any"), ("$OFFICE_LINK/image", "image/jpeg", "", "any"),
         ],
         types: PACKAGE_TYPES, values: PACKAGE_VALUES,
     }

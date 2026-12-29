@@ -14,18 +14,18 @@ fn file_checks(data: [u8]) -> Vec<str> {
     out
 }
 
-const BODY: str = """
+const GOOD_BODY: str = """
     <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="1" w:name="tides"/><w:r><w:t>Tides</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>
     <w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t xml:space="preserve">Low water </w:t><w:br w:type="page"/></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:hyperlink w:anchor="Tides"><w:r><w:t>See tides</w:t></w:r></w:hyperlink><w:hyperlink r:id="rId7"><w:r><w:t>Chart</w:t></w:r></w:hyperlink></w:p>
     <w:p><w:pPr><w:pStyle w:val="Sub"/></w:pPr><w:bookmarkStart w:id="2" w:name="gates"/><w:bookmarkEnd w:id="2"/><w:r><w:t>Gates</w:t></w:r></w:p>
     <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:jc w:val="left"/></w:pPr><w:r><w:t>East gate</w:t></w:r></w:p>
     <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGEREF </w:instrText></w:r><w:r><w:instrText>gates</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
     <w:p><w:fldSimple w:instr=" HYPERLINK \\l &quot;_Top&quot; "><w:r><w:t>Top</w:t></w:r></w:fldSimple></w:p>
-    <w:tbl><w:tblPr><w:tblStyle w:val="TableNormal"/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>Wall</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Length</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>None</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:tbl><w:tblPr><w:tblStyle w:val="TableNormal"/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:bookmarkStart w:id="4" w:name="walls"/><w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>Wall</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Length</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>None</w:t></w:r></w:p></w:tc></w:tr><w:bookmarkEnd w:id="4"/></w:tbl>
     <w:sectPr><w:headerReference w:type="default" r:id="rId6"/>
     """
 
-const STYLES: str = """
+const GOOD_STYLES: str = """
     <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
     <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:link w:val="Heading2Char"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
     <w:style w:type="character" w:styleId="Heading2Char"><w:name w:val="Heading 2 Char"/><w:link w:val="Heading2"/></w:style>
@@ -33,18 +33,18 @@ const STYLES: str = """
     <w:style w:type="paragraph" w:styleId="Bullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/></w:style>
     """
 
-const NUMBERING: str = """
+const GOOD_NUMBERING: str = """
     <w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:pStyle w:val="Bullet"/><w:lvlText w:val="-"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>
     <w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>
     """
 
-const FOOTNOTES: str = """
+const GOOD_FOOTNOTES: str = """
     <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
     <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t>At noon.</w:t></w:r></w:p></w:footnote>
     """
 
 /// The document of a picture. Its elements have no rows yet.
-const PICTURE: str = "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"1\" name=\"Kite\" descr=\"A red kite\"/></wp:inline></w:drawing></w:r></w:p><w:p/>"
+const GOOD_PICTURE: str = "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"1\" name=\"Kite\" descr=\"A red kite\"/></wp:inline></w:drawing></w:r></w:p><w:p/>"
 
 /// XML without the line breaks that keep it readable here.
 fn one_line(xml: str) -> str { xml.replace("\n", "") }
@@ -58,14 +58,14 @@ fn swap_once(mut p: Package, name: str, old: str, new: str) needs { std.test.Ass
     replace_part(mut p, at(p, name)?, std.bytes.of_str(text.replace(old, new)))?
 }
 
-fn good() -> Package needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {
+fn good_file() -> Package needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {
     let p = blank("Harbour survey", "en-GB")?
-    swap_once(mut p, "word/document.xml", "<w:p/><w:sectPr>", one_line(BODY))?
+    swap_once(mut p, "word/document.xml", "<w:p/><w:sectPr>", one_line(GOOD_BODY))?
     swap_once(mut p, "word/document.xml", "<w:document ", "<w:document xmlns:r=\"$OFFICE_LINK\" ")?
-    swap_once(mut p, "word/styles.xml", "</w:styles>", "${one_line(STYLES)}</w:styles>")?
+    swap_once(mut p, "word/styles.xml", "</w:styles>", "${one_line(GOOD_STYLES)}</w:styles>")?
     swap_once(mut p, "word/settings.xml", "<w:compat>", "<w:footnotePr><w:footnote w:id=\"-1\"/></w:footnotePr><w:compat>")?
-    add_part(mut p, "word/numbering.xml", "$WORD_TYPE.numbering+xml", root_xml("w:numbering", NUMBERING))?
-    add_part(mut p, "word/footnotes.xml", "$WORD_TYPE.footnotes+xml", root_xml("w:footnotes", FOOTNOTES))?
+    add_part(mut p, "word/numbering.xml", "$WORD_TYPE.numbering+xml", root_xml("w:numbering", GOOD_NUMBERING))?
+    add_part(mut p, "word/footnotes.xml", "$WORD_TYPE.footnotes+xml", root_xml("w:footnotes", GOOD_FOOTNOTES))?
     add_part(mut p, "word/header1.xml", "$WORD_TYPE.header+xml", root_xml("w:hdr", "<w:p><w:bookmarkStart w:id=\"3\" w:name=\"head\"/><w:bookmarkEnd w:id=\"3\"/></w:p>"))?
     add_relationships(mut p, "word/document.xml", [
         Relationship { id: "rId4", kind: "$OFFICE_LINK/numbering", target: "word/numbering.xml" },
@@ -92,11 +92,11 @@ test "a blank file and a file with one paragraph pass the file checks" {
     assert_checks("one paragraph", p, "")
 }
 
-test "a file with headings, a list, a table, links, fields, a header and a footnote passes the file checks" { assert_checks("good", good()?, "") }
+test "a file with headings, a list, a table, links, fields, a header and a footnote passes the file checks" { assert_checks("good", good_file()?, "") }
 
 /// Makes one change to the good file and expects these messages. Without old text, the new text becomes a new part.
 fn assert_planted(faults: Vec<(str, str, str, str)>) needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {
-    let whole = good()?
+    let whole = good_file()?
     for (part, old, new, want) in faults {
         let p = whole.clone()
         if old == "" { put_part(mut p, part, std.bytes.of_str(new))? } else { swap_once(mut p, part, old, new)? }
@@ -104,59 +104,70 @@ fn assert_planted(faults: Vec<(str, str, str, str)>) needs { std.test.Asserts } 
     }
 }
 
-const DOC: str = "word/document.xml"
-const DOC_RELS: str = "word/_rels/document.xml.rels"
-const TYPES: str = "[Content_Types].xml"
+const DOCUMENT_PART: str = "word/document.xml"
+const DOCUMENT_LINKS: str = "word/_rels/document.xml.rels"
+const TYPES_PART: str = "[Content_Types].xml"
 
 test "the file checks find what the element table does not allow" {
-    let body = "$DOC, w:document/w:body[1]"
+    let body = "$DOCUMENT_PART, w:document/w:body[1]"
     assert_planted([
-        (DOC, "<w:b/><w:i/>", "<w:i/><w:b/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:b[1]: the element is out of order. It belongs before w:i."),
-        (DOC, "<w:cantSplit/><w:tblHeader/>", "<w:tblHeader/><w:cantSplit/>", "$body/w:tbl[1]/w:tr[1]/w:trPr[1]/w:cantSplit[1]: the element is out of order. It belongs before w:tblHeader."),
-        (DOC, "<w:b/><w:i/>", "<w:b/><w:b/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:b[2]: there are too many of this element."),
-        (DOC, "<w:b/><w:i/>", "<w:bold/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:bold[1]: the element is not in the table for CT_RPr."),
-        (DOC, "<w:t>Chart</w:t>", "<w:drawing/>", "$body/w:p[2]/w:hyperlink[2]/w:r[1]/w:drawing[1]: the type CT_Drawing is not in the table."),
+        (DOCUMENT_PART, "<w:b/><w:i/>", "<w:i/><w:b/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:b[1]: the element is out of order. It belongs before w:i."),
+        (DOCUMENT_PART, "<w:cantSplit/><w:tblHeader/>", "<w:tblHeader/><w:cantSplit/>", "$body/w:tbl[1]/w:tr[1]/w:trPr[1]/w:cantSplit[1]: the element is out of order. It belongs before w:tblHeader."),
+        (DOCUMENT_PART, "</w:tblGrid>", "</w:tblGrid><w:tblPr/>", "$body/w:tbl[1]/w:tblPr[2]: the element is out of order. It belongs before w:tblGrid."),
+        (DOCUMENT_PART, "<w:b/><w:i/>", "<w:b/><w:b/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:b[2]: there are too many of this element."),
+        (DOCUMENT_PART, "<w:b/><w:i/>", "<w:bold/>", "$body/w:p[2]/w:r[1]/w:rPr[1]/w:bold[1]: the element is not in the table for CT_RPr."),
+        (DOCUMENT_PART, "<w:t>Chart</w:t>", "<w:drawing/>", "$body/w:p[2]/w:hyperlink[2]/w:r[1]/w:drawing[1]: the type CT_Drawing is not in the table."),
         ("word/numbering.xml", "<w:abstractNumId w:val=\"0\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>", "<w:abstractNumId w:val=\"0\"/></w:num><w:nums/>", "word/numbering.xml, w:numbering/w:nums[1]: the element is not in the table for CT_Numbering."),
-        (DOC, "<w:tblPr><w:tblStyle w:val=\"TableNormal\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/></w:tblPr>", "", "$body/w:tbl[1]: w:tblPr is missing."),
+        (DOCUMENT_PART, "<w:tblPr><w:tblStyle w:val=\"TableNormal\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/></w:tblPr>", "", "$body/w:tbl[1]: w:tblPr is missing."),
         ("word/header1.xml", "<w:p><w:bookmarkStart w:id=\"3\" w:name=\"head\"/><w:bookmarkEnd w:id=\"3\"/></w:p>", "", "word/header1.xml, w:hdr: it holds none of the elements that a CT_HdrFtr needs."),
-        (DOC, "<w:br w:type=\"page\"/>", "<w:br w:kind=\"page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: the attribute w:kind is not in the table for CT_Br."),
-        (DOC, "<w:br w:type=\"page\"/>", "<w:br type=\"page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: the attribute type is not in the table for CT_Br."),
-        (DOC, "<w:br w:type=\"page\"/>", "<w:br w:type=\"Page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: w:type=\"Page\" is not a ST_BrType."),
-        (DOC, "<w:jc w:val=\"left\"/>", "<w:jc/>", "$body/w:p[4]/w:pPr[1]/w:jc[1]: the attribute w:val is missing."),
-        (DOC, "<w:trPr><w:cantSplit/>", "<w:trPr>x<w:cantSplit/>", "$body/w:tbl[1]/w:tr[1]/w:trPr[1]: a CT_TrPr holds no text."),
+        (DOCUMENT_PART, "<w:br w:type=\"page\"/>", "<w:br w:kind=\"page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: the attribute w:kind is not in the table for CT_Br."),
+        (DOCUMENT_PART, "<w:br w:type=\"page\"/>", "<w:br type=\"page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: the attribute type is not in the table for CT_Br."),
+        (DOCUMENT_PART, "<w:br w:type=\"page\"/>", "<w:br w:type=\"Page\"/>", "$body/w:p[2]/w:r[1]/w:br[1]: w:type=\"Page\" is not a ST_BrType."),
+        (DOCUMENT_PART, "<w:footnoteReference w:id=\"1\"/>", "<w:endnoteReference w:id=\"1\"/>", "$body/w:p[2]/w:r[2]/w:endnoteReference[1]: the element is not in the table for CT_R."),
+        (DOCUMENT_PART, "<w:footnoteReference w:id=\"1\"/>", "<w:commentReference w:id=\"1\"/>", "$body/w:p[2]/w:r[2]/w:commentReference[1]: the element is not in the table for CT_R."),
+        (DOCUMENT_PART, "<w:bookmarkEnd w:id=\"2\"/>", "<w:bookmarkEnd w:id=\"2\"/><w:commentRangeEnd w:id=\"1\"/><w:moveToRangeEnd w:id=\"1\"/>", "$body/w:p[3]/w:commentRangeEnd[1]: the element is not in the table for CT_P.\n$body/w:p[3]/w:moveToRangeEnd[1]: the element is not in the table for CT_P."),
+        (DOCUMENT_PART, "<w:gridSpan w:val=\"2\"/>", "<w:gridSpan w:val=\"2\"/><w:vMerge/>", "$body/w:tbl[1]/w:tr[2]/w:tc[1]/w:tcPr[1]/w:vMerge[1]: the element is not in the table for CT_TcPr."),
+        ("word/numbering.xml", "<w:lvlJc ", "<w:lvlPicBulletId w:val=\"3\"/><w:lvlJc ", "word/numbering.xml, w:numbering/w:abstractNum[1]/w:lvl[1]/w:lvlPicBulletId[1]: the element is not in the table for CT_Lvl."),
+        (DOCUMENT_PART, "<w:jc w:val=\"left\"/>", "<w:jc/>", "$body/w:p[4]/w:pPr[1]/w:jc[1]: the attribute w:val is missing."),
+        (DOCUMENT_PART, "<w:trPr><w:cantSplit/>", "<w:trPr>x<w:cantSplit/>", "$body/w:tbl[1]/w:tr[1]/w:trPr[1]: a CT_TrPr holds no text."),
         ("word/fontTable.xml", WORD_NS, "http://example.com/w", "word/fontTable.xml: the prefix \"w\" stands for \"http://example.com/w\", which is not in the table."),
         ("docProps/core.xml", "<dc:language>", "<dc:subject>Tides</dc:subject><dc:language>", "docProps/core.xml, cp:coreProperties/dc:language[1]: the element is out of order. It belongs before dc:subject."),
-        (TYPES, "Extension=\"xml\"", "Extension=\"x.y\"", "$TYPES, ct:Types/ct:Default[2]: Extension=\"x.y\" is not a ST_Extension."),
-        (DOC_RELS, "Id=\"rId3\"", "Id=\"3\"", "$DOC_RELS, rel:Relationships/rel:Relationship[3]: Id=\"3\" is not a ST_ID."),
+        (TYPES_PART, "Extension=\"xml\"", "Extension=\"x.y\"", "$TYPES_PART, ct:Types/ct:Default[2]: Extension=\"x.y\" is not a ST_Extension."),
+        (DOCUMENT_LINKS, "Id=\"rId3\"", "Id=\"3\"", "$DOCUMENT_LINKS, rel:Relationships/rel:Relationship[3]: Id=\"3\" is not a ST_ID."),
         ("word/more.xml", "", "<more/>", "word/more.xml: the prefix \"\" stands for \"\", which is not in the table.\nword/more.xml, more: the root element is not in the table.\nword/more.xml: nothing links to the part."),
     ])?
 }
 
 test "the file checks find references that lead nowhere and ids that repeat" {
-    let body = "$DOC, w:document/w:body[1]"
-    let link = "$DOC_RELS, rel:Relationships/rel:Relationship"
-    let types = "$TYPES, ct:Types"
+    let body = "$DOCUMENT_PART, w:document/w:body[1]"
+    let link = "$DOCUMENT_LINKS, rel:Relationships/rel:Relationship"
+    let types = "$TYPES_PART, ct:Types"
     let styles = "word/styles.xml, w:styles"
     let list = "word/numbering.xml, w:numbering"
     let fonts = "<Override PartName=\"/word/fontTable.xml\" ContentType=\"$WORD_TYPE.fontTable+xml\"/>"
     assert_planted([
-        (DOC_RELS, "</Relationships>", "<Relationship Id=\"rId8\" Type=\"$OFFICE_LINK/header\" Target=\"gone.xml\"/></Relationships>", "$link[8]: it links to word/gone.xml, which does not exist."),
-        (DOC_RELS, "<Relationship Id=\"rId3\" Type=\"$OFFICE_LINK/fontTable\" Target=\"fontTable.xml\"/>", "", "word/fontTable.xml: nothing links to the part."),
-        (DOC_RELS, "$OFFICE_LINK/fontTable", "$OFFICE_LINK/fonts", "$link[3]: the kind fonts is not in the table."),
-        (DOC_RELS, "$OFFICE_LINK/fontTable", "$OFFICE_LINK/settings", "$link[3]: word/fontTable.xml has the type \"$WORD_TYPE.fontTable+xml\", which does not fit the kind settings."),
-        (DOC_RELS, " TargetMode=\"External\"", "", "$link[7]: a relationship of the kind hyperlink cannot be internal."),
-        (DOC, "r:id=\"rId6\"", "r:id=\"rId9\"", "$body/w:sectPr[1]/w:headerReference[1]: the relationship rId9 does not exist."),
-        (DOC, "r:id=\"rId6\"", "r:id=\"rId5\"", "$body/w:sectPr[1]/w:headerReference[1]: the relationship rId5 has the kind footnotes, not header."),
-        (DOC, "r:id=\"rId7\"", "r:id=\"rId6\"", "$body/w:p[2]/w:hyperlink[2]: the relationship rId6 has the kind header, not hyperlink."),
+        (DOCUMENT_LINKS, "</Relationships>", "<Relationship Id=\"rId8\" Type=\"$OFFICE_LINK/header\" Target=\"gone.xml\"/></Relationships>", "$link[8]: it links to word/gone.xml, which does not exist."),
+        (DOCUMENT_LINKS, "<Relationship Id=\"rId3\" Type=\"$OFFICE_LINK/fontTable\" Target=\"fontTable.xml\"/>", "", "word/fontTable.xml: nothing links to the part."),
+        (DOCUMENT_LINKS, "$OFFICE_LINK/fontTable", "$OFFICE_LINK/fonts", "$link[3]: the kind fonts is not in the table."),
+        (DOCUMENT_LINKS, "$OFFICE_LINK/fontTable", "$OFFICE_LINK/settings", "$link[3]: word/fontTable.xml has the type \"$WORD_TYPE.fontTable+xml\", which does not fit the kind settings."),
+        (DOCUMENT_LINKS, " TargetMode=\"External\"", "", "$link[7]: a relationship of the kind hyperlink cannot be internal."),
+        (DOCUMENT_PART, "r:id=\"rId6\"", "r:id=\"rId9\"", "$body/w:sectPr[1]/w:headerReference[1]: the relationship rId9 does not exist."),
+        (DOCUMENT_PART, "r:id=\"rId6\"", "r:id=\"rId5\"", "$body/w:sectPr[1]/w:headerReference[1]: the relationship rId5 has the kind footnotes, not header."),
+        (DOCUMENT_PART, "r:id=\"rId7\"", "r:id=\"rId6\"", "$body/w:p[2]/w:hyperlink[2]: the relationship rId6 has the kind header, not hyperlink."),
+        ("word/_rels/header1.xml.rels", "", "<Relationships xmlns=\"$LINKS_NS\"><Relationship Id=\"rId1\" Type=\"$OFFICE_LINK/styles\" Target=\"styles.xml\"/></Relationships>", "word/_rels/header1.xml.rels, rel:Relationships/rel:Relationship[1]: word/header1.xml cannot have a relationship of the kind styles."),
+        ("word/_rels/header1.xml.rels", "", "<Relationships xmlns=\"$LINKS_NS\"><Relationship Id=\"rId1\" Type=\"$OFFICE_LINK/hyperlink\" Target=\"https://example.com\" TargetMode=\"External\"/></Relationships>", ""),
+        ("_rels/.rels", "</Relationships>", "<Relationship Id=\"rId9\" Type=\"$OFFICE_LINK/numbering\" Target=\"word/numbering.xml\"/></Relationships>", "_rels/.rels, rel:Relationships/rel:Relationship[3]: the package cannot have a relationship of the kind numbering."),
+        (DOCUMENT_LINKS, "</Relationships>", "<Relationship Id=\"rId8\" Type=\"$CORE_LINK\" Target=\"../docProps/core.xml\"/></Relationships>", "$link[8]: word/document.xml cannot have a relationship of the kind core-properties."),
         ("word/_rels/gone.xml.rels", "", "<Relationships xmlns=\"$LINKS_NS\"/>", "word/_rels/gone.xml.rels: the part that these relationships belong to does not exist."),
         ("word/photo.png", "", "", "word/photo.png: the part has no content type.\nword/photo.png: nothing links to the part."),
-        (TYPES, fonts.clone(), "", "$link[3]: word/fontTable.xml has the type \"application/xml\", which does not fit the kind fontTable."),
-        (TYPES, fonts.clone(), "$fonts$fonts", "$types/ct:Override[5]: PartName=\"/word/fontTable.xml\" is used twice."),
-        (TYPES, fonts.clone(), "$fonts<Override PartName=\"/word/gone.xml\" ContentType=\"application/xml\"/>", "$types/ct:Override[5]: the part /word/gone.xml does not exist."),
-        (TYPES, "<Default Extension=\"xml\"", "<Default Extension=\"XML\" ContentType=\"application/xml\"/><Default Extension=\"xml\"", "$types/ct:Default[3]: Extension=\"xml\" is used twice."),
-        (DOC, "<w:pStyle w:val=\"Heading1\"/>", "<w:pStyle w:val=\"Heading1\"/><w:rPr><w:rStyle w:val=\"Strong\"/></w:rPr>", "$body/w:p[1]/w:pPr[1]/w:rPr[1]/w:rStyle[1]: there is no character style Strong."),
-        (DOC, "<w:numPr>", "<w:pStyle w:val=\"Heading2Char\"/><w:numPr>", "$body/w:p[4]/w:pPr[1]/w:pStyle[1]: there is no paragraph style Heading2Char."),
-        (DOC, "<w:tblStyle w:val=\"TableNormal\"/>", "<w:tblStyle w:val=\"Normal\"/>", "$body/w:tbl[1]/w:tblPr[1]/w:tblStyle[1]: there is no table style Normal."),
+        (TYPES_PART, fonts.clone(), "", "$link[3]: word/fontTable.xml has the type \"application/xml\", which does not fit the kind fontTable."),
+        (TYPES_PART, fonts.clone(), "$fonts$fonts", "$types/ct:Override[5]: PartName=\"/word/fontTable.xml\" is used twice."),
+        (TYPES_PART, fonts.clone(), "$fonts<Override PartName=\"/word/gone.xml\" ContentType=\"application/xml\"/>", "$types/ct:Override[5]: the part /word/gone.xml does not exist."),
+        (TYPES_PART, "<Default Extension=\"xml\"", "<Default Extension=\"XML\" ContentType=\"application/xml\"/><Default Extension=\"xml\"", "$types/ct:Default[3]: Extension=\"xml\" is used twice."),
+        (DOCUMENT_PART, "<w:pStyle w:val=\"Heading1\"/>", "<w:pStyle w:val=\"Heading1\"/><w:rPr><w:rStyle w:val=\"Strong\"/></w:rPr>", "$body/w:p[1]/w:pPr[1]/w:rPr[1]/w:rStyle[1]: there is no character style Strong."),
+        (DOCUMENT_PART, "<w:numPr>", "<w:pStyle w:val=\"Heading2Char\"/><w:numPr>", "$body/w:p[4]/w:pPr[1]/w:pStyle[1]: there is no paragraph style Heading2Char."),
+        (DOCUMENT_PART, "<w:tblStyle w:val=\"TableNormal\"/>", "<w:tblStyle w:val=\"Normal\"/>", "$body/w:tbl[1]/w:tblPr[1]/w:tblStyle[1]: there is no table style Normal."),
+        ("word/settings.xml", "<w:footnotePr>", "<w:clickAndTypeStyle w:val=\"Body\"/><w:defaultTableStyle w:val=\"Grid\"/><w:footnotePr>", "word/settings.xml, w:settings/w:clickAndTypeStyle[1]: there is no paragraph style Body.\nword/settings.xml, w:settings/w:defaultTableStyle[1]: there is no table style Grid."),
         ("word/styles.xml", "<w:next w:val=\"Normal\"/>", "<w:next w:val=\"Body\"/>", "$styles/w:style[5]/w:next[1]: there is no paragraph style Body."),
         ("word/styles.xml", "<w:link w:val=\"Heading2\"/>", "<w:link w:val=\"Heading9\"/>", "$styles/w:style[7]/w:link[1]: there is no paragraph style Heading9."),
         ("word/styles.xml", "<w:name w:val=\"List Bullet\"/><w:basedOn w:val=\"Normal\"/>", "<w:name w:val=\"List Bullet\"/><w:basedOn w:val=\"NoList\"/>", "$styles/w:style[9]/w:basedOn[1]: there is no paragraph style NoList."),
@@ -167,40 +178,54 @@ test "the file checks find references that lead nowhere and ids that repeat" {
         ("word/numbering.xml", "<w:pStyle w:val=\"Bullet\"/>", "<w:pStyle w:val=\"Bullets\"/>", "$list/w:abstractNum[1]/w:lvl[1]/w:pStyle[1]: there is no paragraph style Bullets."),
         ("word/numbering.xml", "<w:abstractNumId w:val=\"0\"/>", "<w:abstractNumId w:val=\"4\"/>", "$list/w:num[1]: there is no w:abstractNum 4."),
         ("word/numbering.xml", "<w:lvlOverride w:ilvl=\"0\">", "<w:lvlOverride w:ilvl=\"1\">", "$list/w:num[1]/w:lvlOverride[1]: the list has no level 1."),
+        ("word/numbering.xml", "</w:lvlOverride>", "</w:lvlOverride><w:lvlOverride w:ilvl=\"0\"/>", "$list/w:num[1]/w:lvlOverride[2]: w:ilvl=\"0\" is used twice."),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sectPr>", "$body/w:sdt[2]/w:sdtPr[1]/w:id[1]: w:val=\"5\" is used twice."),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId6\"/>", "$body/w:sectPr[1]/w:headerReference[2]: w:type=\"default\" is used twice."),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:sectPr><w:headerReference w:type=\"first\" r:id=\"rId6\"/>", ""),
         ("word/numbering.xml", "</w:numbering>", "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>", "$list/w:num[2]: w:numId=\"1\" is used twice."),
         ("word/numbering.xml", "</w:abstractNum>", "</w:abstractNum><w:abstractNum w:abstractNumId=\"0\"/>", "$list/w:abstractNum[2]: w:abstractNumId=\"0\" is used twice."),
-        (DOC, "<w:numId w:val=\"1\"/>", "<w:numId w:val=\"2\"/>", "$body/w:p[4]/w:pPr[1]/w:numPr[1]: there is no w:num 2."),
-        (DOC, "<w:numId w:val=\"1\"/>", "<w:numId w:val=\"0\"/>", ""),
-        (DOC, "<w:ilvl w:val=\"0\"/>", "<w:ilvl w:val=\"1\"/>", "$body/w:p[4]/w:pPr[1]/w:numPr[1]: the list 1 has no level 1."),
+        (DOCUMENT_PART, "<w:numId w:val=\"1\"/>", "<w:numId w:val=\"2\"/>", "$body/w:p[4]/w:pPr[1]/w:numPr[1]: there is no w:num 2."),
+        (DOCUMENT_PART, "<w:numId w:val=\"1\"/>", "<w:numId w:val=\"0\"/>", ""),
+        (DOCUMENT_PART, "<w:ilvl w:val=\"0\"/>", "<w:ilvl w:val=\"1\"/>", "$body/w:p[4]/w:pPr[1]/w:numPr[1]: the list 1 has no level 1."),
         ("word/numbering.xml", "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:pStyle w:val=\"Bullet\"/><w:lvlText w:val=\"-\"/><w:lvlJc w:val=\"left\"/></w:lvl>", "", "$list/w:num[1]/w:lvlOverride[1]: the list has no level 0.\n$body/w:p[4]/w:pPr[1]/w:numPr[1]: the list 1 has no level 0."),
-        (DOC, "w:anchor=\"Tides\"", "w:anchor=\"Tide\"", "$body/w:p[2]/w:hyperlink[1]: there is no bookmark \"Tide\"."),
-        (DOC, ">gates</w:instrText>", ">gate</w:instrText>", "$body/w:p[5]/w:r[4]/w:fldChar[1]: there is no bookmark \"gate\"."),
-        (DOC, "&quot;_Top&quot;", "Bottom", "$body/w:p[6]/w:fldSimple[1]: there is no bookmark \"Bottom\"."),
-        (DOC, "<w:bookmarkEnd w:id=\"2\"/>", "", "$body/w:p[3]/w:bookmarkStart[1]: the bookmark 2 has no w:bookmarkEnd."),
-        (DOC, "<w:bookmarkEnd w:id=\"2\"/>", "<w:bookmarkEnd w:id=\"2\"/><w:bookmarkEnd w:id=\"8\"/>", "$body/w:p[3]/w:bookmarkEnd[2]: no open bookmark has the id 8."),
+        (DOCUMENT_PART, "w:anchor=\"Tides\"", "w:anchor=\"Tide\"", "$body/w:p[2]/w:hyperlink[1]: there is no bookmark \"Tide\"."),
+        (DOCUMENT_PART, ">gates</w:instrText>", ">gate</w:instrText>", "$body/w:p[5]/w:r[4]/w:fldChar[1]: there is no bookmark \"gate\"."),
+        (DOCUMENT_PART, "&quot;_Top&quot;", "Bottom", "$body/w:p[6]/w:fldSimple[1]: there is no bookmark \"Bottom\"."),
+        (DOCUMENT_PART, "\\l &quot;_Top&quot;", "&quot;https://example.com/a&quot; \\l &quot;part&quot;", ""),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>REF gone</w:instrText></w:r></w:p><w:sectPr>", "$body/w:p[7]/w:r[1]/w:fldChar[1]: the field has no end.\n$body/w:p[7]/w:r[1]/w:fldChar[1]: there is no bookmark \"gone\"."),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p><w:sectPr>", "$body/w:p[7]/w:r[1]/w:fldChar[1]: no field is open here."),
+        (DOCUMENT_PART, "<w:bookmarkEnd w:id=\"2\"/>", "", "$body/w:p[3]/w:bookmarkStart[1]: the bookmark 2 has no w:bookmarkEnd."),
+        (DOCUMENT_PART, "<w:bookmarkEnd w:id=\"2\"/>", "<w:bookmarkEnd w:id=\"2\"/><w:bookmarkEnd w:id=\"8\"/>", "$body/w:p[3]/w:bookmarkEnd[2]: no open bookmark has the id 8."),
         ("word/header1.xml", "<w:bookmarkStart w:id=\"3\" w:name=\"head\"/><w:bookmarkEnd w:id=\"3\"/>", "<w:bookmarkStart w:id=\"2\" w:name=\"head\"/><w:bookmarkEnd w:id=\"2\"/>", "word/header1.xml, w:hdr/w:p[1]/w:bookmarkStart[1]: w:id=\"2\" is used twice."),
         ("word/header1.xml", "w:name=\"head\"", "w:name=\"Gates\"", "word/header1.xml, w:hdr/w:p[1]/w:bookmarkStart[1]: w:name=\"Gates\" is used twice."),
-        (DOC, "<w:footnoteReference w:id=\"1\"/>", "<w:footnoteReference w:id=\"2\"/>", "$body/w:p[2]/w:r[2]/w:footnoteReference[1]: there is no footnote 2."),
-        (DOC, "<w:footnoteReference w:id=\"1\"/>", "<w:footnoteReference w:id=\"-1\"/>", "$body/w:p[2]/w:r[2]/w:footnoteReference[1]: there is no footnote -1."),
+        (DOCUMENT_PART, "<w:footnoteReference w:id=\"1\"/>", "<w:footnoteReference w:id=\"2\"/>", "$body/w:p[2]/w:r[2]/w:footnoteReference[1]: there is no footnote 2."),
+        (DOCUMENT_PART, "<w:footnoteReference w:id=\"1\"/>", "<w:footnoteReference w:id=\"-1\"/>", "$body/w:p[2]/w:r[2]/w:footnoteReference[1]: there is no footnote -1."),
         ("word/settings.xml", "<w:footnote w:id=\"-1\"/>", "<w:footnote w:id=\"0\"/>", "word/settings.xml, w:settings/w:footnotePr[1]/w:footnote[1]: there is no footnote separator 0."),
         ("word/footnotes.xml", "</w:footnotes>", "<w:footnote w:id=\"1\"><w:p/></w:footnote></w:footnotes>", "word/footnotes.xml, w:footnotes/w:footnote[3]: w:id=\"1\" is used twice."),
-        (DOC_RELS, "</Relationships>", "<Relationship Id=\"rId7\" Type=\"$OFFICE_LINK/hyperlink\" Target=\"mailto:a@example.com\" TargetMode=\"External\"/></Relationships>", "$link[8]: Id=\"rId7\" is used twice."),
+        (DOCUMENT_LINKS, "</Relationships>", "<Relationship Id=\"rId7\" Type=\"$OFFICE_LINK/hyperlink\" Target=\"mailto:a@example.com\" TargetMode=\"External\"/></Relationships>", "$link[8]: Id=\"rId7\" is used twice."),
     ])?
 }
 
 test "the file checks find a structure that Word or a screen reader cannot use" {
-    let body = "$DOC, w:document/w:body[1]"
+    let body = "$DOCUMENT_PART, w:document/w:body[1]"
     let nested = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
     assert_planted([
-        (DOC, "<w:pStyle w:val=\"Sub\"/>", "<w:pStyle w:val=\"Sub\"/><w:outlineLvl w:val=\"2\"/>", "$body/w:p[3]: a heading of level 3 follows one of level 1."),
-        (DOC, "<w:pStyle w:val=\"Heading1\"/>", "<w:pStyle w:val=\"Heading1\"/><w:outlineLvl w:val=\"9\"/>", "$body/w:p[3]: the first heading has level 2, not 1."),
-        (DOC, "<w:sectPr>", "<w:p><w:pPr><w:outlineLvl w:val=\"3\"/></w:pPr></w:p><w:sectPr>", "$body/w:p[7]: a heading of level 4 follows one of level 2."),
+        (DOCUMENT_PART, "<w:pStyle w:val=\"Sub\"/>", "<w:pStyle w:val=\"Sub\"/><w:outlineLvl w:val=\"2\"/>", "$body/w:p[3]: a heading of level 3 follows one of level 1."),
+        (DOCUMENT_PART, "<w:pStyle w:val=\"Heading1\"/>", "<w:pStyle w:val=\"Heading1\"/><w:outlineLvl w:val=\"9\"/>", "$body/w:p[3]: the first heading has level 2, not 1."),
+        (DOCUMENT_PART, "<w:sectPr>", "<w:p><w:pPr><w:outlineLvl w:val=\"3\"/></w:pPr></w:p><w:sectPr>", "$body/w:p[7]: a heading of level 4 follows one of level 2."),
+        ("word/styles.xml", "</w:styles>", "<w:style w:type=\"paragraph\" w:default=\"0\" w:styleId=\"Deep\"><w:pPr><w:outlineLvl w:val=\"2\"/></w:pPr></w:style></w:styles>", ""),
+        ("word/styles.xml", "<w:name w:val=\"Sub\"/>", "<w:name w:val=\"Heading 2\"/>", ""),
+        ("word/styles.xml", "<w:name w:val=\"Sub\"/>", "<w:name w:val=\"Heading 3\"/>", "word/styles.xml, w:styles/w:style[8]: the style heading 3 has the outline level \"1\", not 2."),
+        ("word/styles.xml", "<w:name w:val=\"List Bullet\"/>", "<w:name w:val=\"heading 9\"/>", "word/styles.xml, w:styles/w:style[9]: the style heading 9 has the outline level \"\", not 8."),
         ("word/header1.xml", "<w:p>", "<w:p><w:pPr><w:outlineLvl w:val=\"3\"/></w:pPr>", ""),
-        (DOC, "<w:tblHeader/>", "", "$body/w:tbl[1]: the first row is not marked as a header row."),
-        (DOC, "<w:tblHeader/>", "<w:tblHeader w:val=\"0\"/>", "$body/w:tbl[1]: the first row is not marked as a header row."),
-        (DOC, "<w:gridSpan w:val=\"2\"/>", "", "$body/w:tbl[1]/w:tr[2]: the row fills 1 columns, and the table has 2."),
-        (DOC, "<w:tr><w:tc><w:tcPr>", "<w:tr><w:trPr><w:gridBefore w:val=\"1\"/><w:gridAfter w:val=\"2\"/></w:trPr><w:tc><w:tcPr>", "$body/w:tbl[1]/w:tr[2]: the row fills 5 columns, and the table has 2."),
-        (DOC, "<w:t>Wall</w:t></w:r></w:p>", "<w:t>Wall</w:t></w:r></w:p>$nested", "$body/w:tbl[1]/w:tr[1]/w:tc[1]: the cell does not end with a paragraph."),
+        (DOCUMENT_PART, "<w:tblHeader/>", "", "$body/w:tbl[1]: the first row is not marked as a header row."),
+        (DOCUMENT_PART, "<w:tblHeader/>", "<w:tblHeader w:val=\"0\"/>", "$body/w:tbl[1]: the first row is not marked as a header row."),
+        (DOCUMENT_PART, "<w:gridSpan w:val=\"2\"/>", "<w:gridSpan w:val=\"9223372036854775807\"/>", "$body/w:tbl[1]/w:tr[2]/w:tc[1]/w:tcPr[1]/w:gridSpan[1]: w:val=\"9223372036854775807\" is not from 1 to 2."),
+        (DOCUMENT_PART, "<w:gridSpan w:val=\"2\"/>", "<w:gridSpan w:val=\"0\"/>", "$body/w:tbl[1]/w:tr[2]/w:tc[1]/w:tcPr[1]/w:gridSpan[1]: w:val=\"0\" is not from 1 to 2."),
+        (DOCUMENT_PART, "<w:tr><w:tc><w:tcPr>", "<w:tr><w:trPr><w:gridBefore w:val=\"-1\"/><w:gridAfter w:val=\"3\"/></w:trPr><w:tc><w:tcPr>", "$body/w:tbl[1]/w:tr[2]/w:trPr[1]/w:gridBefore[1]: w:val=\"-1\" is not from 0 to 2.\n$body/w:tbl[1]/w:tr[2]/w:trPr[1]/w:gridAfter[1]: w:val=\"3\" is not from 0 to 2."),
+        (DOCUMENT_PART, "<w:gridSpan w:val=\"2\"/>", "", "$body/w:tbl[1]/w:tr[2]: the row fills 1 columns, and the table has 2."),
+        (DOCUMENT_PART, "<w:tr><w:tc><w:tcPr>", "<w:tr><w:trPr><w:gridBefore w:val=\"1\"/><w:gridAfter w:val=\"2\"/></w:trPr><w:tc><w:tcPr>", "$body/w:tbl[1]/w:tr[2]: the row fills 5 columns, and the table has 2."),
+        (DOCUMENT_PART, "<w:t>Wall</w:t></w:r></w:p>", "<w:t>Wall</w:t></w:r></w:p>$nested", "$body/w:tbl[1]/w:tr[1]/w:tc[1]: the cell does not end with a paragraph."),
         ("word/footnotes.xml", "</w:footnotes>", "<w:footnote w:id=\"2\">${nested.replace("<w:tblHeader/>", "")}</w:footnote></w:footnotes>", "word/footnotes.xml, w:footnotes/w:footnote[3]/w:tbl[1]: the first row is not marked as a header row."),
         ("docProps/core.xml", "<dc:title>Harbour survey</dc:title>", "", "The file has no title in dc:title."),
         ("docProps/core.xml", "Harbour survey", " ", "The file has no title in dc:title."),
@@ -213,30 +238,30 @@ test "the file checks find a structure that Word or a screen reader cannot use" 
 
 test "a drawing needs alt text and its own id" {
     let p = blank("Harbour survey", "en-GB")?
-    swap_once(mut p, DOC, "<w:p/>", PICTURE)?
-    swap_once(mut p, DOC, "<w:document ", "<w:document xmlns:wp=\"urn:wp\" ")?
+    swap_once(mut p, DOCUMENT_PART, "<w:p/>", GOOD_PICTURE)?
+    swap_once(mut p, DOCUMENT_PART, "<w:document ", "<w:document xmlns:wp=\"urn:wp\" ")?
     assert structure_faults(read_built(p.archive.to_bytes())?).is_empty()
     let again = p.clone()
-    swap_once(mut again, DOC, "<w:p/>", PICTURE)?
-    assert repeated_values(read_built(again.archive.to_bytes())?) == ["$DOC, w:document/w:body[1]/w:p[2]/w:r[1]/w:drawing[1]/wp:inline[1]/wp:docPr[1]: id=\"1\" is used twice."]
+    swap_once(mut again, DOCUMENT_PART, "<w:p/>", GOOD_PICTURE)?
+    assert repeated_values(read_built(again.archive.to_bytes())?) == ["$DOCUMENT_PART, w:document/w:body[1]/w:p[2]/w:r[1]/w:drawing[1]/wp:inline[1]/wp:docPr[1]: id=\"1\" is used twice."]
     for alt in ["", " descr=\"\"", " descr=\" \""] {
         let bare = p.clone()
-        swap_once(mut bare, DOC, " descr=\"A red kite\"", alt)?
-        assert structure_faults(read_built(bare.archive.to_bytes())?) == ["$DOC, w:document/w:body[1]/w:p[1]/w:r[1]/w:drawing[1]/wp:inline[1]/wp:docPr[1]: the drawing has no alt text in descr."]
+        swap_once(mut bare, DOCUMENT_PART, " descr=\"A red kite\"", alt)?
+        assert structure_faults(read_built(bare.archive.to_bytes())?) == ["$DOCUMENT_PART, w:document/w:body[1]/w:p[1]/w:r[1]/w:drawing[1]/wp:inline[1]/wp:docPr[1]: the drawing has no alt text in descr."]
     }
 }
 
 test "a part whose root does not fit its relationship is found" {
-    let p = good()?
+    let p = good_file()?
     add_part(mut p, "word/footer1.xml", "$WORD_TYPE.footer+xml", root_xml("w:hdr", "<w:p/>"))?
     add_relationships(mut p, "word/document.xml", [Relationship { id: "rId8", kind: "$OFFICE_LINK/footer", target: "word/footer1.xml" }])?
-    assert_checks("footer", p, "$DOC_RELS, rel:Relationships/rel:Relationship[8]: word/footer1.xml starts with w:hdr, which does not fit the kind footer.")
+    assert_checks("footer", p, "$DOCUMENT_LINKS, rel:Relationships/rel:Relationship[8]: word/footer1.xml starts with w:hdr, which does not fit the kind footer.")
 }
 
 test "problems of solstice check and files that cannot be read are reported" {
     assert file_checks(std.bytes.of_str("no zip")) == ["solstice check, : The file is not a zip, so it is not an Office file."]
     assert_planted([("docProps/core.xml", "</dc:language>", "</dc:language><dc:creator>Ada</dc:creator>", "solstice check, docProps/core.xml: The document properties name \"Ada\" in dc:creator.")])?
-    let p = good()?
+    let p = good_file()?
     swap_once(mut p, "word/styles.xml", "</w:styles>", "")?
     let cut = file_checks(p.archive.to_bytes())
     assert cut.len() == 1 && cut[0].starts_with("solstice check, word/styles.xml: The XML is not well formed")

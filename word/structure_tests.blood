@@ -3,7 +3,7 @@ namespace solstice
 /// The outline level of a style, which it can inherit through w:basedOn.
 fn style_level(b: Built, id: str) -> str {
     let chain: Vec<NodeAt> = []
-    let at = style(b, id, "paragraph")
+    let at = style_with_id(b, id, "paragraph")
     while at is .Some(s) {
         if chain.contains(s) { break }
         if b.under(s, ["w:pPr", "w:outlineLvl"]) is .Some(level) { return b.value(level, "w:val") }
@@ -18,7 +18,7 @@ fn heading_level(b: Built, paragraph: NodeAt) -> u64 {
     let given = if b.under(paragraph, ["w:pPr", "w:outlineLvl"]) is .Some(level) { b.value(level, "w:val") } else {
         let id = if b.child(paragraph, "w:pPr") is .Some(p) { b.val(p, "w:pStyle") } else { "" }
         if id == "" {
-            for s in b.all("w:style") { if b.value(s, "w:type") == "paragraph" && b.node(s).attr("w:default") is .Some(_) { id = b.value(s, "w:styleId") } }
+            for s in b.all("w:style") { if is_default_style(b, s, "paragraph") { id = b.value(s, "w:styleId") } }
         }
         style_level(b, id)
     }
@@ -28,6 +28,14 @@ fn heading_level(b: Built, paragraph: NodeAt) -> u64 {
 
 fn heading_faults(b: Built) -> Vec<str> {
     let out: Vec<str> = []
+    for s in b.all("w:style") {
+        let name = std.text.ascii_lower_str(b.val(s, "w:name"))
+        if b.value(s, "w:type") != "paragraph" || !name.starts_with("heading ") { continue }
+        let n = std.text.parse_u64(name[8..]) ?? 0
+        if n < 1 || n > 9 { continue }
+        let level = style_level(b, b.value(s, "w:styleId"))
+        if level != "${n - 1}" { out.push(b.fault(s, "the style $name has the outline level \"$level\", not ${n - 1}")) }
+    }
     let last: u64 = 0
     for s in b.all("w:p") {
         if b.parts[s.part].nodes[0].name != "w:document" { continue }
@@ -40,9 +48,13 @@ fn heading_faults(b: Built) -> Vec<str> {
     out
 }
 
-/// A number in w:val, with a default for an absent element.
-fn number_at(b: Built, s: NodeAt, path: Vec<str>, default: u64) -> u64 {
-    if b.under(s, path) is .Some(at) { std.text.parse_u64(b.value(at, "w:val")) ?? default } else { default }
+/// A number of columns in w:val, from `least` to `columns`. An absent element counts as `least`.
+fn columns_at(b: Built, s: NodeAt, path: Vec<str>, least: u64, columns: u64, mut faults: Vec<str>) -> u64 {
+    let .Some(at) = b.under(s, path) else { return least }
+    let n = std.text.parse_u64(b.value(at, "w:val")) ?? std.u64.MAX
+    if n >= least && n <= columns { return n }
+    faults.push(b.fault(at, "w:val=\"${b.value(at, "w:val")}\" is not from $least to $columns"))
+    least
 }
 
 fn table_faults(b: Built) -> Vec<str> {
@@ -53,9 +65,10 @@ fn table_faults(b: Built) -> Vec<str> {
         if !(header is .Some(h) && solstice.word.is_on(b.value(h, "w:val"))) { out.push(b.fault(t, "the first row is not marked as a header row")) }
         let columns = if b.child(t, "w:tblGrid") is .Some(g) { b.children(g, "w:gridCol").len() } else { 0 }
         for r in rows {
-            let width = number_at(b, r, ["w:trPr", "w:gridBefore"], 0) + number_at(b, r, ["w:trPr", "w:gridAfter"], 0)
-            for c in b.children(r, "w:tc") { width += number_at(b, c, ["w:tcPr", "w:gridSpan"], 1) }
-            if width != columns { out.push(b.fault(r, "the row fills $width columns, and the table has $columns")) }
+            let found = out.len()
+            let width = columns_at(b, r, ["w:trPr", "w:gridBefore"], 0, columns, mut out) + columns_at(b, r, ["w:trPr", "w:gridAfter"], 0, columns, mut out)
+            for c in b.children(r, "w:tc") { width += columns_at(b, c, ["w:tcPr", "w:gridSpan"], 1, columns, mut out) }
+            if out.len() == found && width != columns { out.push(b.fault(r, "the row fills $width columns, and the table has $columns")) }
         }
     }
     for c in b.all("w:tc") {
