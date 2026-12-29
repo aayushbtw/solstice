@@ -1,8 +1,419 @@
 namespace solstice.word
 
-pub fn edit(_opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
-    for i in 0..requests.len() {
-        report.problems.push(solstice.edit_problem("not_supported", .Some(i + 1), "Solstice cannot edit Word documents yet.", "Make this change in Word."))
+/// What an element does to the text around it.
+@derive(Copy, Eq)
+enum Role {
+    Paragraph
+    Run
+    Text
+    /// A match may cross its edges.
+    Through
+    Control
+    Content
+    /// Skipped with all it holds. A match may span it.
+    Hidden
+    Properties
+    Deleted
+    /// Skipped with all it holds. No match spans it.
+    Equation
+    Bound
+    /// No match crosses its edges.
+    Barrier
+    Field
+    Code
+    SimpleField
+    Scope
+    Drawn
+    Art
+    Subdocument
+    /// A w:t that is not directly in a run in a paragraph, or that holds other elements.
+    Stray
+}
+
+fn word_role(local: str) -> Role {
+    match local {
+        "p" => .Paragraph,
+        "r" => .Run,
+        "t" => .Text,
+        "sdt" => .Control,
+        "sdtContent" => .Content,
+        "hyperlink" | "smartTag" | "customXml" | "ins" | "moveTo" | "dir" | "bdo" => .Through,
+        "sdtPr" => .Properties,
+        "del" | "moveFrom" => .Deleted,
+        "fldChar" => .Field,
+        "instrText" => .Code,
+        "fldSimple" => .SimpleField,
+        "subDoc" => .Subdocument,
+        "txbxContent" | "footnote" | "endnote" => .Scope,
+        "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" | "proofErr" | "lastRenderedPageBreak" | "commentReference" => .Hidden,
+        "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "permStart" | "permEnd" => .Hidden,
+        "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => .Hidden,
+        "customXmlInsRangeStart" | "customXmlInsRangeEnd" | "customXmlDelRangeStart" | "customXmlDelRangeEnd" => .Hidden,
+        "customXmlMoveFromRangeStart" | "customXmlMoveFromRangeEnd" | "customXmlMoveToRangeStart" | "customXmlMoveToRangeEnd" => .Hidden,
+        _ => .Barrier,
     }
-    []
+}
+
+fn role_of(tag: solstice.Tag) -> Role {
+    match tag.space {
+        .Word => word_role(tag.local),
+        .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
+        .Drawing if tag.local == "t" => .Drawn,
+        .Other if tag.local == "textpath" && tag.attr(.None, "string") != "" => .Art,
+        _ => .Barrier,
+    }
+}
+
+/// Why text of this role is not searched, or "" when it is.
+fn Role.reason(r: Role) -> str {
+    match r {
+        .Deleted => "Solstice does not search tracked deletions or the old place of moved text.",
+        .Equation => "Solstice does not search equations.",
+        .Bound => "Solstice does not search content controls whose text Word loads from another part.",
+        .Field => "Solstice does not search field codes.",
+        .Drawn => "Solstice does not search text inside drawings, other than text boxes.",
+        .Art => "Solstice does not search WordArt.",
+        .Subdocument => "Solstice does not search subdocuments.",
+        .Stray => "Solstice does not search text that is not directly in a run in a paragraph, or that holds other elements.",
+        _ => "",
+    }
+}
+
+fn unsearched_link(kind: str) -> str {
+    match kind {
+        "comments" => "Solstice does not search comments.",
+        "chart" | "chartEx" => "Solstice does not search charts.",
+        "diagramData" => "Solstice does not search diagrams.",
+        "aFChunk" => "Solstice does not search files that Word imports into the document.",
+        "glossaryDocument" => "Solstice does not search building blocks.",
+        "package" | "oleObject" => "Solstice does not look inside embedded files.",
+        _ => "",
+    }
+}
+
+/// A w:t element. `keeps` is whether Word shows its outer whitespace.
+struct Piece { el: solstice.Element, run: u64, was: str, keeps: bool }
+
+/// Text that a match may span. `texts` holds the current text of each piece.
+struct Stretch { pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
+
+@derive(Copy)
+struct Level { role: Role, keeps: bool, bound: bool = false }
+
+/// `plain` is whether the run can go once its text is gone. `index` is its place in `Walk.runs`.
+@derive(Copy)
+struct OpenRun { index: Option<u64> = .None, plain: bool }
+
+/// Paragraphs and fields in the body, or in one text box or note. `fields` says which open fields are still in their code.
+struct Scope { paragraphs: u64 = 0, fields: Vec<bool> = [], codes: u64 = 0 }
+
+@derive(Copy)
+struct Skip { depth: u64, role: Role }
+
+struct Walk {
+    /// The runs that have text, or None for one that must stay.
+    runs: Vec<Option<solstice.Element>> = []
+    stretches: Vec<Stretch> = []
+    unsearched: Vec<Role> = []
+    stretch: Stretch = Stretch {}
+    levels: Vec<Level> = []
+    open_runs: Vec<OpenRun> = []
+    scopes: Vec<Scope> = [Scope {}]
+    skip: Option<Skip> = .None
+    text: str = ""
+}
+
+fn Walk.break_here(mut w: Walk) {
+    if !w.stretch.pieces.is_empty() { w.stretches.push(std.mem.replace(mut w.stretch, Stretch {})) }
+}
+
+fn Walk.note(mut w: Walk, role: Role, text: str) {
+    if text.trim() != "" && role.reason() != "" && !w.unsearched.contains(role) { w.unsearched.push(role) }
+}
+
+fn Scope.field(mut s: Scope, kind: str) {
+    let last = s.fields.len()
+    match kind {
+        "begin" => {
+            s.fields.push(true)
+            s.codes += 1
+        },
+        "separate" | "end" => if last > 0 {
+            if s.fields[last - 1] { s.codes -= 1 }
+            if kind == "end" { s.fields.truncate(last - 1) } else { s.fields[last - 1] = false }
+        },
+        _ => {},
+    }
+}
+
+/// Whether the current element is in a content control of the same paragraph.
+fn Walk.in_control(w: Walk) -> bool {
+    let i = w.levels.len()
+    while i > 0 {
+        i -= 1
+        match w.levels[i].role {
+            .Content => return true,
+            .Through | .Control => {},
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn Walk.open(mut w: Walk, r: solstice.Reader) {
+    let tag = r.tag()
+    let up = w.levels.len()
+    if w.skip is .Some(skip) {
+        if skip.role is .Properties && tag.local == "dataBinding" && up > 0 { w.levels[up - 1].bound = true }
+        return
+    }
+    let role = role_of(tag)
+    if r.inside(1, .Word, "r") {
+        let stays = !(tag.space is .Word) || match tag.local { "rPr" | "t" | "lastRenderedPageBreak" => false, _ => true }
+        if stays { w.open_runs[w.open_runs.len() - 1].plain = false }
+    } else if role is .Text {
+        let branch = r.inside(1, .Compatibility, "Choice") || r.inside(1, .Compatibility, "Fallback")
+        if !(branch && r.inside(3, .Word, "r")) { role = .Stray }
+    }
+    if role is .Content && up > 0 && w.levels[up - 1].bound { role = .Bound }
+    match role {
+        .Hidden | .Properties | .Deleted | .Equation | .Bound => {
+            if role is .Equation | .Bound { w.break_here() }
+            w.skip = .Some(Skip { depth: r.depth(), role })
+            return
+        },
+        .Paragraph => {
+            w.break_here()
+            w.scopes[w.scopes.len() - 1].paragraphs += 1
+        },
+        .Run => w.open_runs.push(OpenRun { plain: !w.in_control() }),
+        .Text => w.text = "",
+        .Through | .Control | .Content => {},
+        .Scope => {
+            w.break_here()
+            w.scopes.push(Scope {})
+        },
+        .Field => {
+            w.break_here()
+            w.scopes[w.scopes.len() - 1].field(tag.attr(.Word, "fldCharType"))
+        },
+        .Art => {
+            w.break_here()
+            w.note(.Art, tag.attr(.None, "string"))
+        },
+        .SimpleField => {
+            w.break_here()
+            w.note(.Field, tag.attr(.Word, "instr"))
+        },
+        .Subdocument => {
+            w.break_here()
+            w.note(.Subdocument, tag.local)
+        },
+        .Barrier | .Code | .Drawn | .Stray => w.break_here(),
+    }
+    let keeps = up > 0 && w.levels[up - 1].keeps
+    for a in tag.attributes {
+        if a.prefix == "xml" && a.local == "space" { keeps = a.value == "preserve" }
+    }
+    w.levels.push(Level { role, keeps })
+}
+
+fn Walk.read(mut w: Walk, r: solstice.Reader, text: str) {
+    if w.skip is .Some(skip) {
+        if r.tag().local == "t" || r.tag().local == "delText" { w.note(if skip.role.reason() == "" { .Stray } else { skip.role }, text) }
+        return
+    }
+    match w.levels[w.levels.len() - 1].role {
+        .Text => w.text.push(text),
+        .Code => w.note(.Field, text),
+        .Drawn => w.note(.Drawn, text),
+        .Stray => w.note(.Stray, text),
+        _ => {},
+    }
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+fn Walk.add(mut w: Walk, r: solstice.Reader, keeps: bool) {
+    let was = if keeps { w.text.clone() } else { std.text.trim_bytes(w.text, is_space) }
+    let scope = w.scopes.len() - 1
+    if was == "" { return }
+    if w.scopes[scope].paragraphs == 0 {
+        w.note(.Stray, was)
+        return
+    }
+    if w.scopes[scope].codes > 0 {
+        w.note(.Field, was)
+        return
+    }
+    let .Some(el) = r.element() else { return }
+    let at = w.open_runs.len() - 1
+    if !el.leaf {
+        w.open_runs[at].plain = false
+        w.note(.Stray, was)
+        return
+    }
+    let run = w.open_runs[at].index ?? w.runs.len()
+    if run == w.runs.len() { w.runs.push(.None) }
+    w.open_runs[at].index = .Some(run)
+    w.stretch.repeats = r.repeats()
+    w.stretch.texts.push(was.clone())
+    w.stretch.pieces.push(Piece { el, run, was, keeps })
+}
+
+fn Walk.close(mut w: Walk, r: solstice.Reader) {
+    if w.skip is .Some(skip) {
+        if r.depth() == skip.depth { w.skip = .None }
+        return
+    }
+    let last = w.levels.len() - 1
+    let level = w.levels[last]
+    w.levels.truncate(last)
+    match level.role {
+        .Paragraph => {
+            w.break_here()
+            w.scopes[w.scopes.len() - 1].paragraphs -= 1
+        },
+        .Run => {
+            let run = w.open_runs[w.open_runs.len() - 1]
+            w.open_runs.truncate(w.open_runs.len() - 1)
+            if run.plain && run.index is .Some(i) { w.runs[i] = r.element() }
+        },
+        .Text => w.add(r, level.keeps),
+        .Scope => {
+            w.break_here()
+            w.scopes.truncate(w.scopes.len() - 1)
+        },
+        .Barrier | .Field | .Code | .SimpleField | .Drawn | .Art | .Subdocument | .Stray => w.break_here(),
+        .Through | .Control | .Content | .Hidden | .Properties | .Deleted | .Equation | .Bound => {},
+    }
+}
+
+/// One part with text that Solstice edits.
+struct EditStory { part: str, reader: solstice.Reader, runs: Vec<Option<solstice.Element>>, stretches: Vec<Stretch>, unsearched: Vec<Role> }
+
+fn EditStory.read(part: str, move data: Vec<u8>) -> EditStory fails { solstice.Fault } {
+    let walk = Walk {}
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => walk.open(reader),
+            .Close => walk.close(reader),
+            .Text { text } => walk.read(reader, text),
+        }
+    }
+    let Walk { runs, stretches, unsearched, .. } = walk
+    EditStory { part: part.clone(), reader, runs, stretches, unsearched }
+}
+
+/// Replaces in the current texts. Returns the number of matches, and apart from it the number in copies that `mc:AlternateContent` repeats.
+fn EditStory.replace(mut s: EditStory, old: str, new: str) -> (u64, u64) {
+    let count: u64 = 0
+    let repeated: u64 = 0
+    for stretch in mut s.stretches {
+        let found = solstice.replace_in(mut stretch.texts, old, new)
+        if stretch.repeats { repeated += found } else { count += found }
+    }
+    (count, repeated)
+}
+
+fn EditStory.patched(s: EditStory) -> Option<Vec<u8>> fails { solstice.Refused } {
+    let patch = solstice.Patch.new()
+    let emptied: Vec<bool> = Vec.filled(s.runs.len(), true)
+    for stretch in s.stretches {
+        for i in 0..stretch.pieces.len() {
+            if stretch.texts[i] != "" { emptied[stretch.pieces[i].run] = false }
+        }
+    }
+    for i in 0..s.runs.len() {
+        if emptied[i] && s.runs[i] is .Some(run) { patch.remove(run) }
+    }
+    for stretch in s.stretches {
+        for i in 0..stretch.pieces.len() {
+            let piece: view Piece = stretch.pieces[i]
+            let now: view str = stretch.texts[i]
+            if now == piece.was { continue }
+            if now == "" {
+                if !(emptied[piece.run] && s.runs[piece.run] is .Some(_)) { patch.remove(piece.el) }
+                continue
+            }
+            patch.set_text(piece.el, now)?
+            if !piece.keeps && (is_space(now.byte(0)) || is_space(now.byte(now.len() - 1))) { patch.set_attr(piece.el, "xml:space", "preserve")? }
+        }
+    }
+    patch.apply(s.reader)?
+}
+
+/// The document and the headers, footers and notes that it links to, each once.
+fn edit_stories(opened: solstice.Opened) -> Vec<EditStory> fails { solstice.Fault } {
+    let package = opened.package
+    let indexes: Vec<u64> = [opened.roots[0].index]
+    for kind in ["header", "footer", "footnotes", "endnotes"] {
+        for name in package.related_all(opened.main, kind)? {
+            if package.find(name) is .Some(i) && !indexes.contains(i) && opened.roots.any({ root => root.index == i }) { indexes.push(i) }
+        }
+    }
+    [EditStory.read(package.name(i), package.read_xml(i)?)? for i in indexes]
+}
+
+fn refusal(request: solstice.Request, number: u64) -> Option<solstice.Problem> {
+    for text in [request.target.clone(), request.value.clone()] {
+        if text.contains("\t") || text.contains("\n") || text.contains("\r") {
+            return .Some(solstice.edit_problem("bad_value", .Some(number), "OLD or NEW holds a tab or a line break. Word stores those as elements, and Solstice does not find or add them.", "Edit the text on each side of it on its own."))
+        }
+    }
+    try {
+        solstice.refuse_banned(request.value)?
+        .None
+    } catch { solstice.Refused { why } => .Some(solstice.edit_problem("bad_value", .Some(number), why, "Leave that character out of NEW.")) }
+}
+
+fn add_unsearched(package: solstice.Package, stories: Vec<EditStory>, mut report: solstice.EditReport) fails { solstice.Fault } {
+    let linked: Vec<u64> = []
+    for s in stories {
+        for role in s.unsearched { report.not_checked.push(solstice.NotChecked { check: "edit", part: s.part.clone(), reason: role.reason() }) }
+        for link in package.relationships(s.part)? {
+            let reason = unsearched_link(std.path.file_name_in(.Posix, link.kind) ?? "")
+            if reason == "" { continue }
+            let .Some(i) = package.find(link.target) else { continue }
+            if linked.contains(i) { continue }
+            linked.push(i)
+            report.not_checked.push(solstice.NotChecked { check: "edit", part: package.name(i), reason })
+        }
+    }
+}
+
+/// Replaces text in the document, its headers, footers, footnotes and endnotes.
+pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+    let stories = edit_stories(opened)?
+    for i in 0..requests.len() {
+        if refusal(requests[i], i + 1) is .Some(problem) {
+            report.problems.push(problem)
+            continue
+        }
+        let repeated: u64 = 0
+        for s in mut stories {
+            let (count, copies) = s.replace(requests[i].target, requests[i].value)
+            repeated += copies
+            if count > 0 { report.edits[i].parts.push(solstice.PartCount { part: s.part.clone(), count }) }
+        }
+        if repeated > 0 && report.edits[i].parts.is_empty() {
+            report.problems.push(solstice.edit_problem("not_found", .Some(i + 1), "\"${requests[i].target}\" is only in a fallback copy (mc:Fallback), which Word shows when it cannot read the first copy.", "Change it in Word."))
+        }
+    }
+    add_unsearched(opened.package, stories, mut report)?
+    let changes: Vec<solstice.Change> = []
+    for s in stories {
+        try {
+            if s.patched()? is .Some(data) { changes.push(solstice.Change { part: s.part.clone(), data: .Some(data) }) }
+        } catch {
+            solstice.Refused { why } => {
+                let problem = solstice.edit_problem("not_supported", .None, why, "Make this change in Word.")
+                problem.part = s.part.clone()
+                report.problems.push(problem)
+            },
+        }
+    }
+    changes
 }

@@ -1,0 +1,34 @@
+namespace solstice
+
+test "a replacement changes only the characters that differ, in the piece that held them" {
+    let cases: Vec<(str, Vec<str>, str, str, Vec<str>, u64)> = [
+        ("trims both ends", ["due in ", "May 2024", "."], "in May 2024.", "in May 2025.", ["due in ", "May 2025", "."], 1),
+        ("the piece of the first removed character gets the new text", ["Red", " ga", "te"], "d gate", "d door", ["Red", " door", ""], 1),
+        ("a match over three pieces", ["a re", "d", " gate"], "red gate", "blue", ["a blu", "", "e"], 1),
+        ("no shared ends", ["x1", "23", "4y"], "1234", "ab", ["xab", "", "y"], 1),
+        ("inserts after the character before", ["ab", "cd"], "abcd", "abXcd", ["abX", "cd"], 1),
+        ("inserts inside a piece", ["abcd"], "bc", "bXc", ["abXcd"], 1),
+        ("inserts at the start before the character after", ["ab", "cd"], "cd", "Xcd", ["ab", "Xcd"], 1),
+        ("inserts at the end", ["ab", "cd"], "ab", "abX", ["abX", "cd"], 1),
+        ("deletes", ["one ", "two ", "three"], " two", "", ["one", " ", "three"], 1),
+        ("deletes all", ["one", "two"], "onetwo", "", ["", ""], 1),
+        ("empty pieces between", ["", "a", "", "", "b", ""], "ab", "cd", ["", "cd", "", "", "", ""], 1),
+        ("shared first byte", ["caf\u{E9}"], "\u{E9}", "\u{E8}", ["caf\u{E8}"], 1),
+        ("shared last byte", ["a\u{E9}b"], "\u{E9}", "\u{129}", ["a\u{129}b"], 1),
+        ("shared last byte of different lengths", ["\u{20A9}", "z"], "\u{20A9}z", "\u{E9}z", ["\u{E9}", "z"], 1),
+        ("characters of many bytes on both sides", ["\u{1F600}a", "\u{4E2D}"], "\u{1F600}a\u{4E2D}", "\u{1F600}b\u{4E2D}", ["\u{1F600}b", "\u{4E2D}"], 1),
+        ("ends that would overlap", ["aa", "a"], "aa", "a", ["a", "a"], 1),
+        ("ends that would overlap when longer", ["a", "a"], "aa", "aaa", ["a", "aa"], 1),
+        ("matches do not overlap", ["aaa", "aa"], "aa", "b", ["bb", "a"], 2),
+        ("new holds old", ["a", "a"], "a", "aa", ["aa", "aa"], 2),
+        ("many in one piece and across", ["x-x", "-x", "-"], "x-", "y-", ["y-y", "-y", "-"], 3),
+        ("same text", ["a", "ba"], "a", "a", ["a", "ba"], 2),
+        ("no match", ["ab", "c"], "cb", "x", ["ab", "c"], 0),
+        ("no pieces", [], "a", "b", [], 0),
+    ]
+    for (label, pieces, old, new, want, count) in cases {
+        let got = pieces.clone()
+        std.r#test.assert_eq(label, replace_in(mut got, old, new), count)
+        std.r#test.assert_eq_str(label, std.text.join(got, "|"), std.text.join(want, "|"))
+    }
+}

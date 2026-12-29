@@ -1,0 +1,42 @@
+namespace solstice
+
+/// How many bytes `old` and `new` share at the start and at the end, in whole characters that do not overlap.
+fn shared_ends(old: str, new: str) -> (u64, u64) {
+    let start = old.floor_char_boundary(std.bytes.common_prefix_len(old, new))
+    let most = std.num.min(old.len(), new.len()) - start
+    let end: u64 = 0
+    while end < most && old.byte(old.len() - 1 - end) == new.byte(new.len() - 1 - end) { end += 1 }
+    while !old.is_char_boundary(old.len() - end) { end -= 1 }
+    (start, end)
+}
+
+/// Replaces every `old` in the joined text of `pieces` and returns the number of matches. Only the characters that differ change, and the piece count stays.
+/// New text goes where the first removed character was, or else after the character before it. `old` is not empty.
+pub fn replace_in(mut pieces: Vec<str>, old: str, new: str) -> u64 {
+    let joined = std.text.join(pieces, "")
+    let next = joined.find(old) catch { NotFound { .. } => return 0 }
+    let (start, end) = shared_ends(old, new)
+    let removed = old.len() - start - end
+    let middle: view str = new[start..new.len() - end]
+    let back: u64 = if removed == 0 && start > 0 { 1 } else { 0 }
+    let count: u64 = 1
+    let from: u64 = 0
+    for i in 0..pieces.len() {
+        let to = from + pieces[i].len()
+        let at = from
+        let out = ""
+        while next < joined.len() && next + start - back < to {
+            let cut = next + start
+            if cut > at { out.push(joined[at..cut]) }
+            if cut - back >= from { out.push(middle) }
+            at = std.num.min(cut + removed, to)
+            if cut + removed > to { break }
+            next = joined.find_from(old, next + old.len()) ?? joined.len()
+            if next < joined.len() { count += 1 }
+        }
+        out.push(joined[at..to])
+        pieces[i] = out
+        from = to
+    }
+    count
+}

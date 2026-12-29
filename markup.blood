@@ -403,7 +403,7 @@ priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, start: u64, move xml: 
 pub fn Patch.set_inner(mut p: Patch, el: Element, xml: str) { p.fill(el, .Replace, el.open.end, xml.clone()) }
 
 /// `set_inner` with plain text. Comments and processing instructions inside the element are dropped.
-priv fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
+pub fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
     if !el.leaf { fail Refused { why: "<${qualified(el.tag.prefix, el.tag.local)}> holds other elements, so its text cannot be replaced." } }
     p.set_inner(el, text_xml(text)?)
 }
@@ -443,7 +443,7 @@ pub fn Patch.replace(mut p: Patch, span: Span, xml: str) {
     p.edits.push(Edit { at: span, kind: .Replace, xml: xml.clone() })
 }
 
-priv fn Patch.remove(mut p: Patch, el: Element) { p.replace(el.whole(), "") }
+pub fn Patch.remove(mut p: Patch, el: Element) { p.replace(el.whole(), "") }
 
 /// Where the value of `encoding` is in the XML declaration.
 priv fn declared_encoding(source: [u8]) -> Option<Span> fails { Refused } {
