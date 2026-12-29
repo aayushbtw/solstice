@@ -95,7 +95,7 @@ fn pack(parts: Vec<testdata.Part>) -> zip.Archive fails { zip.Error } {
 
 fn saved(p: Package) -> Package fails { Fault, std.sys.IoError } {
     provide { std.sys.MemFs } {
-        save_package(p, "saved")?
+        save_package(p, "saved", 0)?
         Package.open(std.sys.Fs.read("saved")?)?
     }
 }
@@ -213,7 +213,7 @@ test "a package that an edit broke never reaches the file" {
         remove_part(mut no_main, at(no_main, "xl/workbook.xml")?)?
         for (p, want) in [(bad_xml, FaultKind.BadXml), (no_main, FaultKind.MissingPart)] {
             let kind: Option<FaultKind> = try {
-                save_package(p, "out/book.xlsx")?
+                save_package(p, "out/book.xlsx", 0)?
                 .None
             } catch {
                 Fault { kind, .. } => .Some(kind),
@@ -223,7 +223,7 @@ test "a package that an edit broke never reaches the file" {
             assert std.sys.Fs.read("out/book.xlsx")? == b"old".to_vec()
             assert std.sys.Fs.list("out")?.len() == 1
         }
-        save_package(good, "out/book.xlsx")?
+        save_package(good, "out/book.xlsx", 0)?
         assert std.sys.Fs.read("out/book.xlsx")? == good.archive.to_bytes()
         assert std.sys.Fs.list("out")?.len() == 1
     }

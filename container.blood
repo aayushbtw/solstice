@@ -11,6 +11,23 @@ pub enum FaultKind { BadZip, MissingPart, BadXml, TooLarge, TooDeep }
 /// Why a file cannot be read. `part` is empty when the fault is not in one part.
 pub struct Fault { pub kind: FaultKind, pub part: str = "", pub why: str }
 
+/// Why a path cannot be read as a file.
+pub struct Unreadable { pub why: str }
+
+pub fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unreadable } {
+    try { std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES)? } catch {
+        std.sys.IoError { kind, .. } => fail Unreadable {
+            why: match kind {
+                .NotFound => "The file does not exist.",
+                .Denied | .NotPermitted => "Reading the file is not permitted.",
+                .IsDir => "It is a folder, not a file.",
+                .Invalid => "It is not a regular file, or it is larger than $MAX_FILE_BYTES bytes.",
+                _ => "Reading it failed: ${kind.message()}.",
+            },
+        },
+    }
+}
+
 /// A zip package. The archive keeps every part's compressed bytes.
 pub struct Package { archive: zip.Archive }
 
@@ -43,7 +60,7 @@ fn zip_fault(error: zip.Error, part: str) -> Fault {
 
 pub fn Package.open(data: [u8]) -> Package fails { Fault } {
     if data.starts_with(b"\xD0\xCF\x11\xE0") {
-        fail Fault { kind: .BadZip, why: "The file is not a zip. It is an older Office file such as .doc, or it is protected by a password." }
+        fail Fault { kind: .BadZip, why: "The file is not a zip. It is an older Office file such as .doc, .xls or .ppt, or it is protected by a password." }
     }
     if !data.starts_with(b"PK") { fail Fault { kind: .BadZip, why: "The file is not a zip, so it is not an Office file." } }
     let archive = try { zip.Archive.from_bytes_with(data, limits(MAX_TOTAL_BYTES))? } catch { e => fail zip_fault(e, "") }
@@ -227,9 +244,17 @@ priv fn remove_part(mut p: Package, index: u64) fails { Fault } {
 }
 
 /// Writes the package to `path` only if the exact bytes to be written pass `open`.
+/// `mode` is that of the file the package came from. The owner can always read and write the new file.
 /// The `zip` package dates every entry 1980-01-01 and drops zip extra fields, internal attributes and comments.
-priv fn save_package(p: Package, path: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+priv fn save_package(p: Package, path: str, mode: u16) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
     let data = p.archive.to_bytes()
     let _ = open(data)?
-    std.sys.Fs.write_atomic(path, data)?
+    let file = std.sys.AtomicFile.create(path, (mode.to_u32() & 0o666) | 0o600)?
+    try { file.write_all(data)? } catch {
+        error => {
+            std.sys.AtomicFile.abort(move file)
+            fail error
+        },
+    }
+    std.sys.AtomicFile.commit(move file)?
 }

@@ -47,7 +47,7 @@ pub fn open(data: [u8]) -> Opened fails { Fault } {
 fn fault_problem(fault: Fault) -> Problem {
     let again = "export the document again from the program that made it"
     let (kind, fix) = match fault.kind {
-        .BadZip => ("bad_zip", "Get a complete copy of the file, or open it in Word and save it as .docx without a password."),
+        .BadZip => ("bad_zip", "Get a complete copy of the file, or open it in the program that made it and save it as .docx, .xlsx or .pptx without a password."),
         .MissingPart => ("missing_part", "Restore ${fault.part}, or $again."),
         .BadXml => ("bad_xml", "Correct the XML of ${fault.part} at that place, or $again."),
         .TooLarge => ("too_large", "Split the document into smaller files, or remove the oversized content."),
@@ -82,4 +82,17 @@ pub fn check(file: str, data: [u8]) -> Report {
             not_checked: [NotChecked { check: "leftovers", reason: "The file cannot be read." }],
         },
     }
+}
+
+const CHECK_USAGE: str = "usage: solstice check FILE.docx [--json]"
+
+fn check_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let words = [arg.clone() for arg in args if arg != "--json"]
+    for word in words {
+        if word.starts_with("-") { fail BadArguments { why: "There is no option $word.", usage: CHECK_USAGE } }
+    }
+    if words.len() != 1 { fail BadArguments { why: "check needs one file, not ${words.len()}.", usage: CHECK_USAGE } }
+    let file = words[0]
+    let report = try { check(file, read_file(file)?) } catch { Unreadable { why } => unread(file, why) }
+    Output { text: if args.contains("--json") { report.json() } else { report.text() }, exit: report.exit }
 }

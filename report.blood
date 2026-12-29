@@ -5,6 +5,8 @@ namespace solstice
     pub kind: str
     @std.Json(omit_empty) pub part: str = ""
     @std.Json(omit_empty) pub paragraph: Option<u64> = .None
+    /// The 1-based number of the edit that the problem is about.
+    @std.Json(omit_empty) pub edit: Option<u64> = .None
     pub detail: str = ""
     pub severity: str
     pub message: str
@@ -34,19 +36,28 @@ fn place(part: str, paragraph: Option<u64>) -> str {
     out
 }
 
-pub fn Report.text(r: Report) -> str {
-    let lines: Vec<str> = []
-    for p in r.problems {
-        lines.push("${p.severity}${place(p.part, p.paragraph)}: ${p.message} Fix: ${p.fix}")
-    }
-    for n in r.not_checked {
-        lines.push("not checked: ${n.check}${place(n.part, .None)}: ${n.reason}")
-    }
-    let count = r.problems.len()
-    let result = if r.exit == 2 { "could not be read" } else if count == 0 { "no problems" } else if count == 1 { "1 problem" } else { "$count problems" }
-    let checked = if r.checks.is_empty() { "nothing" } else { std.text.join(r.checks, ", ") }
-    lines.push("${r.file}: $result. Checked: $checked.")
+fn counted_problems(count: u64) -> str { if count == 1 { "1 problem" } else { "$count problems" } }
+
+fn Problem.line(p: Problem) -> str {
+    let edit = if p.edit is .Some(n) { " edit $n" } else { "" }
+    "${p.severity}$edit${place(p.part, p.paragraph)}: ${p.message} Fix: ${p.fix}"
+}
+
+fn NotChecked.line(n: NotChecked) -> str { "not checked: ${n.check}${place(n.part, .None)}: ${n.reason}" }
+
+/// One output line for each item, whatever line breaks the items hold.
+fn text_of_lines(lines: Vec<str>) -> str {
     let out = ""
     for line in lines { out.push("${std.text.escape_term_hazards(line)}\n") }
     out
+}
+
+pub fn Report.text(r: Report) -> str {
+    let lines = [p.line() for p in r.problems]
+    for n in r.not_checked { lines.push(n.line()) }
+    let count = r.problems.len()
+    let result = if r.exit == 2 { "could not be read" } else if count == 0 { "no problems" } else { counted_problems(count) }
+    let checked = if r.checks.is_empty() { "nothing" } else { std.text.join(r.checks, ", ") }
+    lines.push("${r.file}: $result. Checked: $checked.")
+    text_of_lines(lines)
 }

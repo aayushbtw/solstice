@@ -1,0 +1,231 @@
+namespace solstice
+
+const REFUSED_TEXT: str = """
+    edit 1: replace "tea\\nplan.docx: written." with "": not made
+    edit 2: set "A1" to "-5%": not made
+    error edit 2: --set does not work on a Word document. Fix: Use --replace OLD NEW.
+    error: --slide does not work on a Word document. Fix: Leave out --slide.
+    out.docx: not written, 2 problems.
+
+    """
+
+const REFUSED_JSON: str = """
+    {
+      "schema": 1,
+      "file": "plan.xlsx",
+      "out": "out.docx",
+      "format": "word",
+      "exit": 1,
+      "written": false,
+      "edits": [
+        {
+          "edit": "set",
+          "target": "A1",
+          "value": "5",
+          "count": 0,
+          "parts": []
+        }
+      ],
+      "problems": [
+        {
+          "check": "edit",
+          "kind": "wrong_option",
+          "edit": 1,
+          "detail": "",
+          "severity": "error",
+          "message": "--set does not work on a Word document.",
+          "fix": "Use --replace OLD NEW."
+        }
+      ],
+      "not_checked": []
+    }
+
+    """
+
+fn word_file() -> Vec<u8> fails { zip.Error } { testdata.docx(testdata.Case { check: "", name: "", why: "" })? }
+
+fn book() -> Vec<u8> fails { zip.Error } { pack(xlsx(CALC_OVERRIDE, CALC_LINK))?.to_bytes() }
+
+fn kinds(r: EditReport) -> Vec<str> { [p.kind.clone() for p in r.problems] }
+
+fn replace_job(out: str, targets: Vec<str>) -> Job {
+    Job { file: "in", out: out.clone(), requests: [Request { verb: .Replace, target: t.clone(), value: "new" } for t in targets] }
+}
+
+/// Finishes an edit of `book` whose format function found `counts` and returned `changes`.
+fn finish_book(out: str, counts: Vec<u64>, changes: Vec<Change>, mode: u16) -> EditReport needs { std.sys.Fs } fails { Fault, zip.Error } {
+    let report = new_report(replace_job(out, ["target ${i + 1}" for i in 0..counts.len()]))
+    for i in 0..counts.len() {
+        for n in 0..counts[i] { report.edits[i].parts.push(PartCount { part: "xl/part${n + 1}.xml", count: 1 }) }
+    }
+    let package = Package.open(book()?)?
+    finish_edit(mut report, mut package, changes, mode)
+    report
+}
+
+test "values are taken as they are, and options go in any order" {
+    let job = parse_edit(["--slide", "3", "--replace", "--json", "-5%", "-o", "-o", "in.docx", "--set", "-o", "", "--replace", "same", "same"])?
+    assert job.file == "in.docx" && job.out == "-o" && job.slide == .Some(3) && !job.json
+    assert ["${r.verb.name()}|${r.target}|${r.value}" for r in job.requests] == ["replace|--json|-5%", "set|-o|", "replace|same|same"]
+    assert parse_edit(["--json", "--replace", "a", "b", "in.docx", "-o", "--json"])?.json
+}
+
+test "bad edit arguments exit 2 with the reason and the usage on stderr" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.docx", word_file()?)?
+        std.sys.Fs.make_dir_all("folder")?
+        let edit: Vec<str> = ["--replace", "a", "b"]
+        let bad: Vec<(Vec<str>, str)> = [
+            (["-o", "out"], "No input file was given."), (["in.docx", "b.docx", "-o", "out"], "edit needs one input file, not two."),
+            (["-in.docx", "-o", "out"], "There is no option -in.docx."), (["in.docx", "--fix", "-o", "out"], "There is no option --fix."),
+            (["", "-o", "out"], "The name of the input file is empty."), (["in.docx"], "No -o OUT was given."),
+            (["in.docx", "-o", "out", "-o", "out"], "-o is given twice."), (["in.docx", "-o", ""], "The OUT of -o is empty."),
+            (["in.docx", "-o", "out", "--slide", "1", "--slide", "1"], "--slide is given twice."),
+            (["in.docx", "-o", "out", "--replace", "", "x"], "The OLD text of --replace is empty."), (["in.docx", "-o", "out", "--set", "", "x"], "The KEY of --set is empty."),
+            (["in.docx", "-o", "in.docx"], "in.docx is the input file. Give -o another name."), (["in.docx", "-o", "./folder/../in.docx"], "./folder/../in.docx is the input file. Give -o another name."),
+            (["in.docx", "-o", "folder"], "folder exists and is not a regular file."),
+        ]
+        for number in ["0", "-1", "+1", "1.5", "two", "", "99999999999999999999"] {
+            bad.push((["in.docx", "-o", "out", "--slide", number.clone()], "--slide needs a whole number of 1 or more, not \"$number\"."))
+        }
+        let cases: Vec<(Vec<str>, str)> = [(["in.docx", "-o", "out"], "No --replace or --set was given.")]
+        for (last, count) in [("-o", "a value"), ("--slide", "a value"), ("--replace", "two values"), ("--set", "two values")] { cases.push((["in.docx", last.clone()], "$last needs $count.")) }
+        cases.push((["in.docx", "--replace", "a"], "--replace needs two values."))
+        for (args, why) in bad {
+            let whole = edit.clone()
+            for arg in args { whole.push(arg.clone()) }
+            cases.push((whole, why.clone()))
+        }
+        for (args, why) in cases {
+            let words: Vec<str> = ["edit"]
+            for arg in args { words.push(arg.clone()) }
+            std.sys.Stdio.Capture.clear_stderr()
+            std.r#test.assert_eq(why, run(words), 2)
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\n$EDIT_USAGE\n")
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Fs.list(".")?.len() == 2
+    }
+}
+
+test "options that do not fit the format are refused, and the content tells the format" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("plan.xlsx", word_file()?)?
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        assert run(["edit", "plan.xlsx", "-o", "out.docx", "--replace", "tea\nplan.docx: written.", "", "--set", "A1", "-5%", "--slide", "1"]) == 1
+        std.r#test.assert_eq_str("text", std.sys.Stdio.Capture.stdout_text()?, REFUSED_TEXT)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["edit", "plan.xlsx", "-o", "out.docx", "--set", "A1", "5", "--json"]) == 1
+        std.r#test.assert_eq_str("json", std.sys.Stdio.Capture.stdout_text()?, REFUSED_JSON)
+        assert std.sys.Fs.read("out.docx")? == b"old".to_vec()
+
+        for (data, format, verb, slide) in [(book()?, "excel", Verb.Replace, Option.Some(1u64)), (pack(pptx())?.to_bytes(), "powerpoint", .Set, .None)] {
+            std.sys.Fs.write("in", data)?
+            let report = edit_file(Job { file: "in", out: "out", requests: [Request { verb, target: "a", value: "b" }], slide }, 0)
+            assert report.format == format && report.exit == 1 && kinds(report) == (if slide is .None { ["wrong_option"] } else { ["wrong_option", "wrong_option"] })
+        }
+        assert !std.sys.Fs.exists("out")?
+    }
+}
+
+test "a file that cannot be opened exits 2 with a problem" {
+    provide { std.sys.MemFs } {
+        let drawing = [part(p.path, p.text.replace(SHEET_NS, "http://schemas.microsoft.com/office/visio/2012/main")) for p in xlsx("", "")]
+        std.sys.Fs.write("drawing", pack(drawing)?.to_bytes())?
+        std.sys.Fs.write("text", b"dummy".to_vec())?
+        for (file, kind) in [("missing", "unreadable"), ("text", "bad_zip"), ("drawing", "unknown_format")] {
+            let job = replace_job("out", ["a"])
+            job.file = file.clone()
+            let report = edit_file(job, 0)
+            assert report.exit == 2 && !report.written && kinds(report) == [kind.clone()] && report.problems[0].check == "opens"
+        }
+        assert !std.sys.Fs.exists("out")?
+    }
+}
+
+test "a signed file is refused" {
+    provide { std.sys.MemFs } {
+        let parts = xlsx(CALC_OVERRIDE, CALC_LINK)
+        let origin = "<Relationship Id=\"rId8\" Type=\"$PACKAGE_NS/relationships/digital-signature/origin\" Target=\"_xmlsignatures/origin.sigs\"/>"
+        parts[1] = links("_rels/.rels", "${link("rId1", "officeDocument", "xl/workbook.xml")}$origin")
+        parts.push(part("_xmlsignatures/origin.sigs", ""))
+        std.sys.Fs.write("in", pack(parts)?.to_bytes())?
+        let report = edit_file(Job { file: "in", out: "out", requests: [Request { verb: .Set, target: "A1", value: "5" }] }, 0)
+        assert report.exit == 1 && kinds(report) == ["signed"] && report.problems[0].part == "_xmlsignatures/origin.sigs"
+        assert !std.sys.Fs.exists("out")?
+    }
+}
+
+test "changed and removed parts reach OUT, and the rest stays" {
+    provide { std.sys.MemFs } {
+        let sheet = xlsx("", "")[4].text.replace("<f>1+2</f><v>3</v>", "<v>4</v>")
+        let changes: Vec<Change> = [Change { part: "xl/calcChain.xml", data: .None }, Change { part: "xl/worksheets/sheet1.xml", data: .Some(std.bytes.of_str(sheet)) }]
+        let report = finish_book("out", [2, 1], changes, 0)?
+        assert report.exit == 0 && report.written && report.problems.is_empty()
+        std.r#test.assert_eq_str("text", report.text(), """
+            edit 1: replace "target 1" with "new": 2 matches (xl/part1.xml 1, xl/part2.xml 1)
+            edit 2: replace "target 2" with "new": 1 match (xl/part1.xml 1)
+            out: written.
+
+            """)
+        let was = pack(xlsx(CALC_OVERRIDE, CALC_LINK))?
+        same_but("out", Package.open(std.sys.Fs.read("out")?)?, was, ["xl/calcChain.xml"], [xlsx_types(""), xlsx_links(""), part("xl/worksheets/Sheet1.xml", sheet)])?
+    }
+}
+
+test "an edit that did not work leaves OUT as it was" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("out", b"old".to_vec())?
+        let missed = finish_book("out", [1, 0], [], 0)?
+        assert missed.exit == 1 && kinds(missed) == ["not_found"] && missed.problems[0].edit == .Some(2)
+        for (name, data, part) in [("xl/workbook.xml", Option.Some(b"<workbook>".to_vec()), "xl/workbook.xml"), ("xl/workbook.xml", .None, "_rels/.rels"), ("xl/gone.xml", .None, "xl/gone.xml")] {
+            let broken = finish_book("out", [1], [Change { part: name.clone(), data: data.clone() }], 0)?
+            assert broken.exit == 1 && !broken.written && kinds(broken) == ["broken_edit"] && broken.problems[0].part == part
+            assert broken.problems[0].message.starts_with("Solstice's edit would have broken the file, so nothing was written. ")
+        }
+        assert std.sys.Fs.read("out")? == b"old".to_vec() && std.sys.Fs.list(".")?.len() == 1
+        let lost = finish_book("gone/out", [1], [], 0)?
+        assert lost.exit == 2 && !lost.written && kinds(lost) == ["not_writable"] && lost.problems[0].message.contains("gone/out")
+    }
+}
+
+test "without file numbers, paths tell whether two files are the same" {
+    let stat = std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
+    assert same_file("./a.docx", stat, "b/../a.docx", stat) && !same_file("a.docx", stat, "b.docx", stat)
+}
+
+test "links to IN are refused, and a link to another file is replaced" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        std.sys.Fs.write("$path/in", book()?)?
+        std.sys.Fs.write("$path/other", b"old".to_vec())?
+        std.sys.Fs.symlink("in", "$path/soft")?
+        std.sys.Fs.symlink("other", "$path/away")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$path/in"), std.path.OsPath.from_str("$path/hard"))?
+        for name in ["in", "soft", "hard"] {
+            let args: Vec<str> = ["$path/in", "-o", "$path/$name", "--set", "A1", "5"]
+            let why = try { edit_command(args)?.text } catch { BadArguments { why, .. } => why }
+            std.r#test.assert_eq_str(name, why, "$path/$name is the input file. Give -o another name.")
+        }
+        let mode = check_paths(Job { file: "$path/in", out: "$path/away", requests: [] })?
+        assert finish_book("$path/away", [1], [], mode)?.written
+        assert std.sys.Fs.stat("$path/away")?.kind is .File && std.sys.Fs.read("$path/other")? == b"old".to_vec()
+    }
+}
+
+test "OUT gets the permissions of IN, and its owner can write it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for (name, before, after) in [("private", 0o600u32, 0o600u16), ("locked", 0o444u32, 0o600u16)] {
+            let file = "${dir.path()}/$name"
+            std.sys.AtomicFile.commit(std.sys.AtomicFile.create(file, before)?)?
+            let mode = check_paths(Job { file: file.clone(), out: "$file.out", requests: [] })?
+            assert finish_book("$file.out", [1], [], mode)?.written
+            let got = std.sys.Fs.stat("$file.out")?.mode & 0o777
+            assert if name == "private" { got == after } else { got & after == after && got & 0o133 == 0 }
+        }
+    }
+}

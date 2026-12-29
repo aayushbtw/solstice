@@ -1,0 +1,8 @@
+namespace solstice.excel
+
+pub fn edit(_opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+    for i in 0..requests.len() {
+        report.problems.push(solstice.edit_problem("not_supported", .Some(i + 1), "Solstice cannot edit Excel workbooks yet.", "Make this change in Excel."))
+    }
+    []
+}
