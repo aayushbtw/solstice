@@ -312,7 +312,6 @@ fn doubts(parts: Vec<solstice.testdata.Part>, edits: Vec<(str, str)>) -> str fai
     std.text.join(["${n.check} ${n.reason.split(" ")[0]}" for n in report.not_checked if n.check != "recalculation"], ", ")
 }
 
-/// Kites has numbers in A1:B3 and a 0 in B9, and Boats has a 5 in A1.
 fn plain_book() -> Vec<solstice.testdata.Part> {
     let numbers = std.text.join(["<row r=\"$i\"><c r=\"A$i\"><v>$i</v></c><c r=\"B$i\"><v>2</v></c></row>" for i in 1..4], "")
     workbook([page(rows("$numbers<row r=\"9\"><c r=\"B9\"><v>0</v></c></row>")), Page { name: "Boats", body: rows("<row r=\"1\"><c r=\"A1\"><v>5</v></c></row>") }], "", "", [])
@@ -320,7 +319,7 @@ fn plain_book() -> Vec<solstice.testdata.Part> {
 
 test "an INDEX that could get 0 as its row or column is named in the report" {
     for (formula, doubt) in [
-        ("=INDEX(A1:B3,B9,1)", true), ("=INDEX(A1:B3,1,B9)", true), ("=INDEX(A1:A3,B9)", true), ("=INDEX(A1:B3,ROW()-5,1)", true), ("=INDEX(A1:B3,MATCH(1,A1:A3,0)-1,1)", true), ("=SUM(INDEX(A1:B3,B9,1)*2)", true), ("=IFERROR(INDEX(A1:B3,B9,1),\"\")", true), ("=LET(x,INDEX(A1:B3,B9,1),x*2)", true),
+        ("=INDEX(A1:B3,B9,1)", true), ("=INDEX(A1:B3,1,B9)", true), ("=INDEX(A1:A3,B9)", true), ("=INDEX(A1:B3,ROW()-5,1)", true), ("=INDEX(A1:B3,MATCH(1,A1:A3,0)-1,1)", true), ("=SUM(INDEX(A1:B3,B9,1)*2)", true), ("=IFERROR(INDEX(A1:B3,B9,1),\"\")", true), ("=LET(x,INDEX(A1:B3,B9,1),x*2)", true), ("=LOOKUP(3,INDEX(A1:B3,B9,1),D1)", true),
         ("=INDEX(A1:B3,2,1)", false), ("=INDEX(A1:B3,MATCH(2,A1:A3,0),1)", false), ("=SUM(INDEX(A1:B3,B9,1))", false), ("=SUM(A1:INDEX(A1:A3,B9))", false), ("=INDEX(A1:B1,B9,1)", false), ("=A1+SUM(A1:B3)", false),
     ] {
         let found = doubts(plain_book(), [("Kites!D5", formula.clone())])?
@@ -369,12 +368,13 @@ fn wide(text: str) -> Vec<u8> {
 }
 
 test "a calculation chain that UTF-16 parts name is refused when it has to go, and other UTF-16 parts work" {
-    let pages: Vec<Page> = [page(formulas(["A1"]))]
-    let parts = workbook(pages, "", "", [("calcChain", "calcChain.xml", root("calcChain", "<c r=\"A1\" i=\"7\"/>"))])
+    let pages: Vec<Page> = [Page { extra: solstice.link("d", "drawing", "../drawing.xml"), ..page(formulas(["A1"])) }]
+    let parts = workbook(pages, "", "", [("", "drawing.xml", "<d/>"), ("calcChain", "calcChain.xml", root("calcChain", "<c r=\"A1\" i=\"7\"/>"))])
     parts[0] = solstice.types(solstice.override_for("xl/calcChain.xml", "spreadsheetml.calcChain"))
     for (name, value, refused) in [
         ("[Content_Types].xml", "=C1", true), ("xl/_rels/workbook.xml.rels", "=C1", true), ("[Content_Types].xml", "5", true), ("xl/_rels/workbook.xml.rels", "5", true),
         ("xl/workbook.xml", "=C1", false), ("xl/worksheets/s0.xml", "=C1", false), ("xl/calcChain.xml", "=C1", false), ("xl/calcChain.xml", "5", false),
+        ("_rels/.rels", "=C1", false), ("xl/worksheets/_rels/s0.xml.rels", "=C1", false), ("xl/worksheets/_rels/s0.xml.rels", "5", false),
     ] {
         let file = solstice.pack(parts)?
         file.put(name, wide([p.text.clone() for p in parts if p.path == name][0]), .Deflated)?
@@ -386,6 +386,9 @@ test "a calculation chain that UTF-16 parts name is refused when it has to go, a
     let file = solstice.pack(parts)?
     file.put("[Content_Types].xml", wide(parts[0].text), .Deflated)?
     assert set_in(file, [("A1", "=C1")])?.report.written
+    let unnamed = solstice.pack(parts)?
+    unnamed.put("[Content_Types].xml", wide(solstice.types("").text), .Deflated)?
+    std.r#test.assert_eq_str("no Override", text_of(set_in(unnamed, [("B1", "=C1")])?, "calcChain.xml")?, "gone")
 }
 
 test "a range can name its sheet on both sides" {

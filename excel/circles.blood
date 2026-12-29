@@ -15,7 +15,6 @@ fn Filled.meets(f: Filled, a: Area) -> bool {
     false
 }
 
-/// What the formula of one order reads on one sheet.
 @derive(Copy)
 struct Read { order: u64, area: Area }
 
@@ -32,8 +31,7 @@ fn Filled.catch_reads(mut f: Filled, mut reads: Vec<Read>, mut caught: Vec<bool>
 fn find_formulas(part: str, move data: Vec<u8>, set: std.BTreeSet<Cell>, mut found: Filled, mut reads: Vec<Read>, mut caught: Vec<bool>) fails { solstice.Fault } {
     let r = solstice.Reader.new(part, move data)?
     found.catch_reads(mut reads, mut caught)
-    // Each look sorts the cells again, so the looks get further apart.
-    let look: u64 = 1_024
+    let next_check: u64 = 1_024
     let here = Cell { row: 0, col: 0 }
     while !reads.is_empty() {
         let event = r.next()?
@@ -48,9 +46,9 @@ fn find_formulas(part: str, move data: Vec<u8>, set: std.BTreeSet<Cell>, mut fou
             let kind = tag.attr(.None, "t")
             if (kind == "array" || kind == "dataTable") && parse_area(tag.attr(.None, "ref")) is .Some(area) && (area.top, area.left) != (area.bottom, area.right) { found.areas.push(area) }
             found.cells.push((here.col, here.row))
-            if found.cells.len() == look {
+            if found.cells.len() == next_check {
                 found.catch_reads(mut reads, mut caught)
-                look *= 2
+                next_check *= 2
             }
         }
     }

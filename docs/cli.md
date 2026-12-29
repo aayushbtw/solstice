@@ -130,7 +130,7 @@ Excel refusal kinds:
 | `shared_formula`, `data_table` | Other cells depend on the formula in that cell. |
 | `merged_cell` | The cell is covered by a merged cell. |
 | `table_header`, `table_totals`, `pivot_table` | The cell belongs to a table header, totals row, or pivot table. |
-| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. `unsupported_part` also means that the calculation chain has to go, but `[Content_Types].xml` or a `.rels` part is UTF-16. |
+| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. `unsupported_part` also means that the calculation chain has to go, but `[Content_Types].xml` or a `.rels` part that names it is UTF-16. |
 
 Solstice does not evaluate formulas yet, so a new formula has no value until Excel or another program calculates the workbook. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
 

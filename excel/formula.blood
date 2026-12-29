@@ -19,7 +19,6 @@ struct Binding { name: str, kind: Kind, fixed: bool = true }
 /// `fixed` is as for `Binding`. `call` is the function when the argument is one call and nothing else.
 struct Argument { kind: Kind, text: str, fixed: bool = true, call: str = "" }
 
-/// A call of a function and where it is in the text.
 struct Call { name: str = "", start: u64 = 0, end: u64 = 0 }
 
 /// What only a calculation can show about a formula. `reads` holds the places that it reads, each a sheet and an area. `strays` is set when it can also read cells that are in none of them, and `zero` when a 0 for an INDEX would give more than one value.
@@ -37,7 +36,6 @@ struct Parser {
     doubts: Doubts = Doubts {}
     /// Where each INDEX starts that could get 0.
     zeros: std.Set<u64> = std.Set.new()
-    /// The call that ended last.
     last: Call = Call {}
     /// How often the formula has read something that can change.
     reads: u64 = 0
@@ -463,7 +461,6 @@ fn Parser.sheet_name(p: Parser, w: World) -> (u64, u64) fails { Refusal } {
     (w.book.sheet(name)?, end + 2)
 }
 
-/// A place after a sheet name.
 fn Parser.qualified(mut p: Parser, w: World) -> Kind fails { Refusal } {
     let (sheet, from) = p.sheet_name(w)?
     p.on_sheet(w, sheet, from)?
@@ -524,7 +521,8 @@ fn Parser.definition(mut p: Parser, w: World) -> Kind fails { Refusal } {
     }
     let end = word_end(p.text, 0)
     let (sheet, from) = if c == '\'' { p.sheet_name(w)? } else if byte_at(p.text, end) == '!' { (w.book.sheet(p.text[0..end])?, end + 1) } else { fail p.no_value() }
-    let kind = p.on_sheet(w, sheet, from)?
+    p.copy_to(from)
+    let kind = if p.across(w, sheet)? is .Some(k) { k } else if p.place(sheet)? is .Some(k) { k } else { fail p.no_value() }
     for side in p.text[from..].clone().split(":") {
         let parts = side.split("!")
         let place = parts[parts.len() - 1].clone()
@@ -642,8 +640,8 @@ fn Parser.function(mut p: Parser, w: World, known: Function, start: u64, placing
         } else if takes != 0 { check_argument(f.name, args.len() + 1, takes, kind)? }
         if p.placing { p.end_asking(asked, kind)? }
         let call = if p.last.start == from && p.text[p.last.end..p.at].trim() == "" { p.last.name.clone() } else { "" }
-        // The result of these two has the size of an argument.
-        if call == "INDEX" && (takes == 'v' || takes == 'a') && f.name != "INDEX" && f.name != "XLOOKUP" { p.zeros.remove(from) }
+        // What these three return or read depends on the size of an argument.
+        if call == "INDEX" && (takes == 'v' || takes == 'a') && !"INDEX LOOKUP XLOOKUP".split(" ").contains(f.name) { p.zeros.remove(from) }
         args.push(Argument { kind, text: p.text[from..p.at].trim().clone(), fixed: p.reads == reads, call })
         if p.peek() == ')' { break }
         if p.peek() != ',' { fail p.no_end() }
@@ -687,7 +685,7 @@ fn check_argument(name: str, number: u64, takes: u8, kind: Kind) fails { Refusal
 fn Argument.is_zero(a: Argument) -> bool {
     if a.kind is .Empty { return true }
     // `inf` can be a parameter, but `parse_f64` reads it as a number.
-    if (try std.num.parse_f64(a.text)).ok() is .Some(n) && n >= 1.0 && n <= 1_048_576.0 { false } else { a.fixed }
+    if (try std.num.parse_f64(a.text)).ok() is .Some(n) && n >= 1.0 && n <= MAX_NUMBER { false } else { a.fixed }
 }
 
 /// Whether the index could work out to 0. The functions here never give 0.

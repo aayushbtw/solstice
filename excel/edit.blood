@@ -92,11 +92,31 @@ fn formula_elsewhere(opened: solstice.Opened, edited: Vec<str>) -> bool fails { 
     false
 }
 
-/// Refuses each part that names other parts in UTF-16, because `solstice.remove_part` can only change UTF-8.
-fn refuse_wide_names(opened: solstice.Opened, mut report: solstice.EditReport) fails { solstice.Fault } {
+/// Whether `remove_part` would cut an element from this part, when it removes the parts with the names in `gone`.
+fn names_any(package: solstice.Package, index: u64, gone: Vec<str>) -> bool fails { solstice.Fault } {
+    let name = package.name(index)
+    let folder = solstice.folder_of(solstice.folder_of(name))
+    let r = solstice.Reader.new(name, package.read_xml(index)?)?
+    while true {
+        let event = r.next()?
+        if event is .End { break }
+        if !(event is .Open) { continue }
+        let tag = r.tag()
+        if tag.named(.ContentTypes, "Override") && gone.contains(solstice.same_name(tag.attr(.None, "PartName"))) { return true }
+        if solstice.linked(tag, folder) is .Some(target) && gone.contains(solstice.same_name("/$target")) { return true }
+    }
+    false
+}
+
+/// Refuses to remove the part `chain` when a UTF-16 part names it.
+fn refuse_wide_names(opened: solstice.Opened, chain: str, mut report: solstice.EditReport) fails { solstice.Fault } {
+    let name = opened.package.name(opened.package.find(chain) ?? 0)
+    let gone: Vec<str> = [solstice.same_name("/$name"), solstice.same_name("/${solstice.rels_of(name)}")]
     for i in 0..opened.package.len() {
-        let name = std.text.ascii_lower_str(opened.package.name(i))
-        if name != "[content_types].xml" && !name.ends_with(".rels") || !solstice.is_utf16(opened.package.read_xml(i)?) { continue }
+        let part = solstice.same_name("/${opened.package.name(i)}")
+        let is_links = part.ends_with(".rels") && solstice.folder_of(part).ends_with("/_rels")
+        if part != "/[content_types].xml" && !is_links || gone.contains(part) { continue }
+        if !solstice.is_utf16(opened.package.read_xml(i)?) || !names_any(opened.package, i, gone)? { continue }
         refuse_part(mut report, opened.package.name(i), "The edit removes the calculation chain from the file, and Solstice can only do that when this part is UTF-8, not UTF-16.")
     }
 }
@@ -143,7 +163,7 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
             }
             part = opened.package.related(opened.main, "calcChain")? ?? ""
             if prune_chain(opened, work.gone, work.added)? is .Some(change) {
-                if change.data is .None { refuse_wide_names(opened, mut report)? }
+                if change.data is .None { refuse_wide_names(opened, change.part, mut report)? }
                 work.changes.push(change)
             }
             part = opened.main.clone()
