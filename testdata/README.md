@@ -41,7 +41,8 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `leftovers` | `tracked_formatting` | `w:rPrChange`, `w:pPrChange` or other `w:...Change` element, or `w:cellMerge` | Text of the run or paragraph, or empty for other elements |
 | `leftovers` | `comment` | `w:comment` element, at the paragraph that refers to it, or in the comments part if none does | Comment text |
 | `leftovers` | `hidden_text` | Hidden run that has text | Text of the run |
-| `leftovers` | `author_name` | Filled-in `dc:creator` or `cp:lastModifiedBy` property | Name |
+| `leftovers` | `author_name` | Filled-in `dc:creator`, `cp:lastModifiedBy` or `Manager` property, or name in the people part that no tracked change or comment still has | Name |
+| `leftovers` | `company_name` | Filled-in `Company` property | Name |
 | `opens` | `bad_zip` | File | Empty |
 | `opens` | `missing_part` | File | Empty |
 | `opens` | `bad_xml` | File | Empty |
@@ -57,7 +58,7 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `fonts` | `font_not_embedded` | Font name in each part, at the first `w:rFonts` that names it | Font name |
 
 - A tracked change to a paragraph mark, a table row, a table cell or a content control holds no text, so its `detail` is empty.
-- The name on a tracked change or comment belongs to that change or comment. It is not also an `author_name` problem.
+- The name on a tracked change or comment belongs to that change or comment. It is not also an `author_name` problem, even when the people part lists it.
 - A file that cannot be read has one problem and no others.
 - Contrast answers do not depend on an exact limit. Each problem is below 2:1, and all other text is above 7:1.
 - The page is white. Automatic color is black on a light background and white on a dark one.
