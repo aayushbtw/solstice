@@ -128,9 +128,9 @@ test "a build writes OUT and reports the counts, as text and as JSON" {
 
 test "fonts names Consolas only when there is code" {
     let plain = build_text(describe("", r#"{"type": "paragraph", "text": "a"}"#))?
-    assert plain.fonts == ["Calibri"]
+    assert plain.not_checked[1].reason.starts_with("The file uses Calibri. ")
     let coded = build_text(describe("\"theme\": \"classic\", ", r#"{"type": "paragraph", "text": [{"text": "a", "code": true}, {"text": "b", "code": true}]}"#))?
-    assert coded.fonts == ["Georgia", "Consolas"]
+    assert coded.not_checked[1].reason.starts_with("The file uses Georgia and Consolas. ")
 }
 
 test "mistakes exit 1 with every one of them, and OUT stays as it was" {

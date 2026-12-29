@@ -1,6 +1,6 @@
 namespace solstice
 
-/// Writes text, with each line break as a `w:br`. XML drops spaces at the ends of a `w:t` that does not ask to keep them.
+/// Writes text, with each line break as a `w:br`. Word drops spaces at the ends of a `w:t` that does not ask to keep them.
 priv fn write_lines(mut x: XmlWriter, text: str) fails { Refused } {
     let lines = text.split("\n")
     for i in 0..lines.len() {

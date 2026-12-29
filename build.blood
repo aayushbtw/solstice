@@ -121,10 +121,7 @@ priv fn finish_build(mut r: BuildReport, word: BuiltWord, mode: u16) needs { std
         },
     }
     r.built = .Some(word.counts.clone())
-    r.not_checked = [
-        NotChecked { check: "layout", reason: "Word lays out the pages, so page breaks and page count are unknown." },
-        NotChecked { check: "fonts", reason: "The file uses ${std.text.join(word.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." },
-    ]
+    r.not_checked = word.not_checked.clone()
 }
 
 fn build_file(job: BuildJob, mode: u16) -> BuildReport needs { std.sys.Fs } {

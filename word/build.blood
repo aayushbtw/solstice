@@ -23,6 +23,7 @@ struct WordWriter {
     look: Look
     counts: BuildCounts
     fonts: Vec<str>
+    not_checked: Vec<NotChecked>
     pending_page_break: bool = false
 }
 
@@ -49,7 +50,7 @@ priv fn write_title(mut w: WordWriter, doc: solstice.word.Document) fails { Refu
     close_element(mut w.x)
 }
 
-struct BuiltWord { package: Package, counts: BuildCounts, fonts: Vec<str> }
+struct BuiltWord { package: Package, counts: BuildCounts, not_checked: Vec<NotChecked> }
 
 priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refused } {
     let look = look_of(doc.theme, doc.accent)
@@ -61,13 +62,15 @@ priv fn build_word(doc: solstice.word.Document) -> BuiltWord fails { Fault, Refu
             orientation: match doc.page.orientation { .Portrait => "portrait", .Landscape => "landscape" },
         },
         fonts: [look.font.clone()],
+        not_checked: [NotChecked { check: "layout", reason: "Word lays out the pages, so page breaks and page count are unknown." }],
         look,
     }
     open_element(mut w.x, "w:body", [])?
     if doc.show_title { write_title(mut w, doc)? }
     write_blocks(mut w, doc.content)?
     write_section(mut w.x, doc.page)?
-    let WordWriter { x, package, counts, fonts, .. } = move w
+    w.not_checked.push(NotChecked { check: "fonts", reason: "The file uses ${std.text.join(w.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." })
+    let WordWriter { x, package, counts, not_checked, .. } = move w
     apply_changes(mut package, [Change { part: "word/document.xml", data: .Some(finish_xml(move x)) }])?
-    BuiltWord { package, counts, fonts }
+    BuiltWord { package, counts, not_checked }
 }

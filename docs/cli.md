@@ -145,7 +145,7 @@ Solstice does not evaluate formulas yet, so a new formula has no value until Exc
 
 Builds a new `.docx` file from a UTF-8 JSON description.
 
-`OUT` must end in `.docx` (case-insensitive) and cannot be the same file as `IN` or an existing non-regular file. Solstice replaces an existing `OUT` only after a successful build, and writes `OUT` with the permissions of `IN`.
+`OUT` must end in `.docx` (case-insensitive) and cannot be the same file as `IN` or an existing non-regular file. Solstice replaces an existing `OUT` only after a successful build, and gives `OUT` the read and write permissions of `IN`. You can always read and write `OUT` yourself.
 
 Example description:
 
@@ -191,7 +191,7 @@ Blocks supported today:
 
 Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including lists, tables, images, links, footnotes, quotes, code blocks, headers, footers, and tables of contents.
 
-Where spans are allowed (`subtitle`, `heading.text`, and `paragraph.text`), `text` accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+Where spans are allowed (`subtitle`, `heading.text`, and `paragraph.text`), `text` accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused, and so is a paragraph line that starts with a mark such as `- ` or `# `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
 
 Exit codes:
 
@@ -207,7 +207,7 @@ JSON fields:
 - `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
 - `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown) and `fonts` (names the fonts used and states that none are embedded).
 
-Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, and `too_large`. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB or nests deeper than 100 levels, and exits `1` when the finished file would be too large to read back.
+Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, and `too_large`. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB (above 256 MiB the kind is `unreadable`) or nests deeper than 100 levels, and exits `1` when the finished file would be too large to read back.
 
 ## `diff`
 
