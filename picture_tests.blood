@@ -28,6 +28,8 @@ priv fn answer(data: Vec<u8>, room: u64) -> str needs { std.sys.Fs } fails { std
     answer_at("picture.bin", room)
 }
 
+priv fn read_picture(path: str, room: u64) -> Picture needs { std.sys.Fs } fails { BadPicture } { checked_picture(read_picture_data(path, path, room)?)? }
+
 priv fn answer_at(path: str, room: u64) -> str needs { std.sys.Fs } {
     try {
         let p = read_picture(path, room)?
@@ -147,6 +149,7 @@ test "on disk, a link is followed, and a folder, a device and a file without per
         std.sys.Fs.symlink("gone.png", "$path/broken.png")?
         assert answer_at("$path/link.png", ROOM) == "Png 5x3"
         assert answer_at("$path/broken.png", ROOM).starts_with("bad_image: The image file does not exist.")
+        std.r#test.assert_eq_str("long", answer_at("$path/${"a".repeat(300)}.png", ROOM), "bad_image: Reading the image file failed: File name too long. Save a copy of the image under a short, ordinary name, and give that path.")
         assert answer_at("$path/a.png/b.png", ROOM).starts_with("bad_image: The image file does not exist.")
         assert answer_at(path, ROOM).starts_with("bad_image: The path of the image is a folder")
         std.r#test.assert_eq_str("device", answer_at("/dev/zero", ROOM), "bad_image: The path of the image is a device, a pipe or a socket, not a regular file. Save the image as an ordinary file, and give its path.")
@@ -234,6 +237,12 @@ test "a JPEG that relies on a rotation tag is refused in both byte orders" {
         }
         let later = all_bytes([jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"), jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/\x00"), [0xFF, 0xFF], jpeg_segment(0xE1, exif(true, 3, 1, 6))])
         assert answer(with_segments(small_jpeg(), later), ROOM)?.starts_with("bad_image: The JPEG is stored turned")
+        for first in [bytes(b"Exif\x00\x00"), exif(true, 4, 1, 6), exif(false, 3, 1, 0), exif(true, 3, 1, 9)] {
+            let both = all_bytes([jpeg_segment(0xE1, first), jpeg_segment(0xE1, exif(false, 3, 1, 6))])
+            assert answer(with_segments(small_jpeg(), both), ROOM)?.starts_with("bad_image: The JPEG is stored turned")
+        }
+        let upright = all_bytes([jpeg_segment(0xE1, exif(true, 3, 1, 1)), jpeg_segment(0xE1, exif(true, 3, 1, 6))])
+        assert answer(with_segments(small_jpeg(), upright), ROOM)? == "Jpeg 9x4"
     }
 }
 

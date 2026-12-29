@@ -62,6 +62,34 @@ test "a path that cannot name a file is refused before any file is read" {
     }
 }
 
+test "a file address that names a drive or another computer gets no plain path" {
+    let general = "Write the path of a PNG or JPEG file, such as \"path\": \"wall.png\"."
+    for address in ["file:///C:/x/a.png", "file:///c%3A/x/a.png", "file:///C|/x/a.png", "file:C:/x/a.png", "file://C:/x/a.png", "file://server/share/a.png", "file:////server/share/a.png", "file:%5C%5Cserver/share/a.png", "file:file:a.png", "file:%20file:a.png"] {
+        std.r#test.assert_eq_str(address, problems("$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": \"$address\"}]}")?, "bad_value content[0].path \"path\" must be a plain path, not the address \"$address\". | $general")
+    }
+    for (address, path) in [("file:photos/a.png", "photos/a.png"), ("file:///C:a.png", "/C:a.png"), ("file:/tmp/c:/a.png", "/tmp/c:/a.png")] {
+        assert problems("$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": \"$address\"}]}")?.ends_with(" | Write \"path\": \"$path\" instead.")
+    }
+}
+
+@timeout(ms: 5000)
+test "a file address inside 100,000 others is refused quickly" {
+    let found = problems("$BEFORE{\"type\": \"image\", \"alt\": \"A wall\", \"path\": \"${"file:".repeat(100_000)}\"}]}")?
+    assert found.starts_with("bad_value content[0].path ") && found.ends_with(" | Write the path of a PNG or JPEG file, such as \"path\": \"wall.png\".")
+}
+
+test "the fix for a missing file shows a path with backslashes or percent codes as it should be" {
+    let rest = "If no image is there either, correct the path, or save the image there."
+    for (path, want) in [
+        (r"im\a.png", "Write / between folders: \"path\": \"im/a.png\". $rest"),
+        ("im/sub%20dir/a.png", "Write the path without percent codes: \"path\": \"im/sub dir/a.png\". $rest"),
+        (r"im\sub%20dir\a.png", "Write / between folders and no percent codes: \"path\": \"im/sub dir/a.png\". $rest"),
+        ("im%5Ca.png", "Write / between folders and no percent codes: \"path\": \"im/a.png\". $rest"),
+        ("a%E2%80%AEb.png", "Write the path without percent codes: \"path\": \"a\\u202eb.png\". $rest"),
+    ] { std.r#test.assert_eq_str(path, missing_file_fix(path), want) }
+    for path in ["im/a.png", "100%.png", "a%00.png", "a%FF.png", r"\\server\a.png"] { std.r#test.assert_eq_str(path, missing_file_fix(path), "Correct the path, or save the image there.") }
+}
+
 test "other names for path still ask for the file" {
     for name in ["src", "url", "file", "image", "filename", "fileName", "source"] {
         let fields = "\"$name\": \"wall.png\", \"alt\": \"A wall\""

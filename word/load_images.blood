@@ -8,11 +8,13 @@ priv fn picture_at(p: Pictures, path: str) -> Option<view Picture> {
     p.files.get_view(at)
 }
 
-/// Returns the place of the image in `files`. Equal files are stored once, and `room` falls only for one that is new.
-priv fn Pictures.add(mut p: Pictures, move picture: Picture, mut room: u64) -> u64 {
-    if p.files.find_index({ f => f.data.len() == picture.data.len() && std.bytes.eq(f.data, picture.data) }) is .Some(at) { return at }
-    room -= picture.data.len()
-    p.files.push(move picture)
+/// Returns the place in `files` of the image at `path`, which the description calls `name`. Equal files are checked and stored once, and `room` falls only for one that is new.
+priv fn store_picture(mut p: Pictures, path: str, name: str, mut room: u64) -> u64 needs { std.sys.Fs } fails { BadPicture } {
+    let data = read_picture_data(path, name, room)?
+    if p.files.find_index({ f => f.data.len() == data.len() && std.bytes.eq(f.data, data) }) is .Some(at) { return at }
+    let size = data.len()
+    p.files.push(checked_picture(move data)?)
+    room -= size
     p.files.len() - 1
 }
 
@@ -30,7 +32,7 @@ priv fn load_images(mut d: Description, requests: Vec<solstice.word.ImageRequest
                 if out_stat is .Some(b) && followed(path) is .Some(a) && same_file(path, a, out, b) {
                     fail bad_picture("The build writes its result to this file, which would destroy the image.", "Give -o another name, or give the path of another file.")
                 }
-                loaded.by_path.insert(r.path.clone(), loaded.add(read_picture(path, room)?, mut room))
+                loaded.by_path.insert(r.path.clone(), store_picture(mut loaded, path, r.path, mut room)?)
             } catch { bad => refused.insert(r.path.clone(), bad) }
         }
         if refused.get_view(r.path) is .Some(bad) { d.mistake(r.at, bad.kind, "${quoted(r.path)}: ${bad.message}", bad.fix) }

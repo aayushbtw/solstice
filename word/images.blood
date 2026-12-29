@@ -42,13 +42,42 @@ priv fn alt_rule() -> TextRule {
     TextRule { noun: "description", example: "\"Crack across the north wall\"", empty: "Describe what the image shows, such as \"Crack across the north wall\".", spans: false }
 }
 
-priv fn path_of_file_address(address: str) -> str {
+priv fn is_file_address(text: str) -> bool { text.trim().lower().starts_with("file:") }
+
+priv fn is_on_drive(path: str) -> bool {
+    let rest: view str = if path.starts_with("/") { path[1..] } else { path }
+    if rest.len() < 2 || !std.text.is_ascii_alpha(rest.byte(0)) || rest.byte(1) != ':' && rest.byte(1) != '|' { return false }
+    rest.len() == 2 || rest.byte(2) == '/' || rest.byte(2) == '\\'
+}
+
+/// `.None` when the address names a drive or another computer.
+priv fn path_of_file_address(address: str) -> Option<str> {
     let rest: view str = address["file:".len()..]
-    if rest.starts_with("//") { rest = rest[2..] }
+    let has_host = rest.starts_with("//")
+    if has_host { rest = rest[2..] }
     if rest.lower().starts_with("localhost/") { rest = rest["localhost".len()..] }
+    if has_host && !rest.starts_with("/") { return .None }
     let path = ""
     std.enc.push_percent_decode_lossy(mut path, rest)
-    path
+    if is_on_drive(path) || path.starts_with("\\\\") { .None } else { .Some(path) }
+}
+
+/// JSON text for `path`, or `.None` when it cannot name a file or is too long to show whole.
+priv fn usable_path(path: str) -> Option<str> {
+    if is_file_address(path) || path_flaw(path) is .Some(_) { .None } else { fitting(std.json.encode(path), MAX_FIXED) }
+}
+
+/// The fix for a path with no file.
+pub fn missing_file_fix(path: str) -> str {
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, path)
+    if decoded.contains("\u{FFFD}") { decoded = path.clone() }
+    let plain = decoded.replace("\\", "/")
+    if plain != path && usable_path(plain) is .Some(json) {
+        let advice = if decoded == path { "/ between folders" } else if plain == decoded { "the path without percent codes" } else { "/ between folders and no percent codes" }
+        return "Write $advice: \"path\": $json. If no image is there either, correct the path, or save the image there."
+    }
+    "Correct the path, or save the image there."
 }
 
 priv fn has_scheme(text: str) -> bool {
@@ -72,9 +101,8 @@ priv fn path_flaw(path: str) -> Option<(solstice.MistakeKind, str, str)> {
     let shown = solstice.quoted(path)
     let text = path.trim().lower()
     if text.starts_with("data:") { return .Some((.BadValue, "\"path\" holds an image itself, not the path of a file: $shown.", "Save the image as a PNG or JPEG file, and write its path, such as $PATH.")) }
-    if text.starts_with("file:") {
-        let plain = path_of_file_address(path.trim())
-        let json: Option<str> = if path_flaw(plain) is .None { fitting(std.json.encode(plain), MAX_FIXED) } else { .None }
+    if is_file_address(text) {
+        let json: Option<str> = if path_of_file_address(path.trim()) is .Some(plain) { usable_path(plain) } else { .None }
         return .Some((.BadValue, "\"path\" must be a plain path, not the address $shown.", if json is .Some(found) { "Write \"path\": $found instead." } else { "Write the path of a PNG or JPEG file, such as $PATH." }))
     }
     if has_scheme(text) || text.starts_with("//") || is_bare_address(text) {

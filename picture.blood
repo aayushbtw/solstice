@@ -14,12 +14,13 @@ priv struct BadPicture { kind: MistakeKind, message: str, fix: str }
 
 priv fn bad_picture(message: str, fix: str) -> BadPicture { BadPicture { kind: .BadImage, message: message.clone(), fix: fix.clone() } }
 
-priv fn unreadable_picture(kind: std.sys.IoKind) -> BadPicture {
+/// `name` is the path as the description has it.
+priv fn unreadable_picture(kind: std.sys.IoKind, name: str) -> BadPicture {
     match kind {
-        .NotFound | .NotDir => bad_picture("The image file does not exist. A relative path starts at the folder of the description.", "Correct the path, or save the image there."),
+        .NotFound | .NotDir => bad_picture("The image file does not exist. A relative path starts at the folder of the description.", solstice.word.missing_file_fix(name)),
         .Denied | .NotPermitted => bad_picture("Reading the image file is not permitted.", "Give yourself permission to read it, or save a copy that you may read."),
         .IsDir => bad_picture("The path of the image is a folder, not a file.", "Give the path of one PNG or JPEG file in that folder."),
-        _ => bad_picture("Reading the image file failed: ${kind.message()}.", "Save a copy of the image as an ordinary file, and give the path of the copy."),
+        _ => bad_picture("Reading the image file failed: ${kind.message()}.", "Save a copy of the image under a short, ordinary name, and give that path."),
     }
 }
 
@@ -27,11 +28,11 @@ priv fn special_file() -> BadPicture {
     bad_picture("The path of the image is a device, a pipe or a socket, not a regular file.", "Save the image as an ordinary file, and give its path.")
 }
 
-priv fn read_picture_file(path: str, room: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, BadPicture } {
+priv fn read_picture_file(path: str, name: str, room: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, BadPicture } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let stat = std.sys.Fs.stat_fd(fd)?
-    if stat.kind is .Dir { fail unreadable_picture(.IsDir) }
+    if stat.kind is .Dir { fail unreadable_picture(.IsDir, name) }
     if !(stat.kind is .File) { fail special_file() }
     if stat.len > room {
         fail BadPicture {
@@ -117,7 +118,7 @@ priv fn jpeg_orientation(data: [u8]) -> Option<u16> {
         let length = r.u16_be()?.to_u64()
         if length < 2 { return .None }
         let segment = r.take(length - 2)?
-        if marker == 0xE1 && segment.starts_with(b"Exif\x00\x00") { return exif_orientation(segment[6..]) }
+        if marker == 0xE1 && segment.starts_with(b"Exif\x00\x00") && exif_orientation(segment[6..]) is .Some(value) && value >= 1 && value <= 8 { return .Some(value) }
     }
     .None
 }
@@ -143,16 +144,20 @@ priv fn decoded_size(data: [u8], max_chunks: u64) -> (u64, u64) fails { BadPictu
     (pixels.w.to_u64(), pixels.h.to_u64())
 }
 
-/// Reads one PNG or JPEG file and checks it whole. `room` is how many bytes it may have.
-priv fn read_picture(path: str, room: u64) -> Picture needs { std.sys.Fs } fails { BadPicture } {
-    let data = try { read_picture_file(path, room)? } catch {
+/// Reads an image file, which may have `room` bytes. `name` is the path as the description has it.
+priv fn read_picture_data(path: str, name: str, room: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { BadPicture } {
+    try { read_picture_file(path, name, room)? } catch {
         std.sys.IoError { kind, .. } => {
             // A socket cannot be opened, so only its path tells what it is.
             let is_special = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Other } catch { std.sys.IoError { .. } => false }
-            fail if is_special { special_file() } else { unreadable_picture(kind) }
+            fail if is_special { special_file() } else { unreadable_picture(kind, name) }
         },
         bad => fail bad,
     }
+}
+
+/// Checks the whole of a PNG or JPEG file.
+priv fn checked_picture(move data: std.bytes.Bytes) -> Picture fails { BadPicture } {
     if data.is_empty() { fail bad_picture("The image file is empty.", "Export or download the image again.") }
     if data.view_of().starts_with(b"\x89PNG") {
         // A PNG has more bytes than chunks. The default limit refuses large files that are cut into small chunks.
@@ -163,7 +168,7 @@ priv fn read_picture(path: str, room: u64) -> Picture needs { std.sys.Fs } fails
     if data.view_of().starts_with(b"\xFF\xD8") {
         let (width, height) = decoded_size(data, image.DEFAULT_MAX_CHUNKS)?
         let turn = jpeg_orientation(data) ?? 1
-        if turn >= 2 && turn <= 8 {
+        if turn != 1 {
             fail bad_picture(
                 "The JPEG is stored turned or mirrored, and relies on a rotation tag that not every program follows.",
                 "Save it upright: open it in an image editor, rotate or flip it until it looks right, and export it without the tag.",

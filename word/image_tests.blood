@@ -166,6 +166,23 @@ test "OUT cannot be an image of the document, also through a link" {
     }
 }
 
+test "a file with the content of a stored image is not decoded again" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("a.png", b"no image".to_vec())?
+        let room: u64 = 100
+        let pictures = Pictures { by_path: std.BTreeMap.new() }
+        assert (try store_picture(mut pictures, "a.png", "a.png", mut room)) is .Err(_)
+        pictures.files.push(Picture { kind: .Png, width: 1, height: 1, data: read_picture_data("a.png", "a.png", room)? })
+        assert store_picture(mut pictures, "./a.png", "./a.png", mut room)? == 0 && pictures.files.len() == 1 && room == 100
+    }
+}
+
+test "a missing file with backslashes in its path gets the path with / between folders" {
+    provide { std.sys.MemFs } {
+        std.r#test.assert_eq_str("backslash", problem_lines(build_images(image_json(r#""path": "im\\a.png""#))?), r#"bad_image content[0].path: "im\\a.png": The image file does not exist. A relative path starts at the folder of the description. Write / between folders: "path": "im/a.png". If no image is there either, correct the path, or save the image there."#)
+    }
+}
+
 test "together the images may not pass the size limit, and equal ones count once" {
     let png = small_png()
     let jpeg = small_jpeg()
