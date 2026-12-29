@@ -1,0 +1,62 @@
+namespace solstice
+
+/// Writes one XML part. Element and attribute names are trusted literals. Every value goes through `escape_value`.
+/// `in_tag` is true while the last start tag still lacks its `>`.
+struct XmlWriter { out: std.bytes.Bytes, names: Vec<str> = [], in_tag: bool = false }
+
+/// The only way for a value to get into the XML. A parser reads back exactly `value`, from text and from an attribute.
+priv fn escape_value(mut out: std.bytes.Bytes, value: str) fails { Refused } {
+    refuse_banned(value)?
+    xml.escape_attr(mut out, value)
+}
+
+/// A writer without an XML declaration, for elements that go into an existing part.
+priv fn xml_fragment() -> XmlWriter { XmlWriter { out: std.bytes.Bytes.new() } }
+
+priv fn start_xml() -> XmlWriter {
+    let x = xml_fragment()
+    x.out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+    x
+}
+
+priv fn end_tag(mut x: XmlWriter) {
+    if x.in_tag { x.out.push_str(">") }
+    x.in_tag = false
+}
+
+priv fn open_element(mut x: XmlWriter, name: str, attributes: [(str, str)]) fails { Refused } {
+    end_tag(mut x)
+    x.out.push_str("<$name")
+    for (key, value) in attributes {
+        x.out.push_str(" $key=\"")
+        escape_value(mut x.out, value)?
+        x.out.push_str("\"")
+    }
+    x.names.push(name.clone())
+    x.in_tag = true
+}
+
+/// Closes the element that was opened last. Without content it becomes an empty tag.
+priv fn close_element(mut x: XmlWriter) {
+    let name = x.names[x.names.len() - 1].clone()
+    x.names.truncate(x.names.len() - 1)
+    x.out.push_str(if x.in_tag { "/>" } else { "</$name>" })
+    x.in_tag = false
+}
+
+/// An element without content.
+priv fn leaf(mut x: XmlWriter, name: str, attributes: [(str, str)]) fails { Refused } {
+    open_element(mut x, name, attributes)?
+    close_element(mut x)
+}
+
+priv fn write_text(mut x: XmlWriter, value: str) fails { Refused } {
+    end_tag(mut x)
+    escape_value(mut x.out, value)?
+}
+
+/// Closes every element that is still open.
+priv fn finish_xml(move x: XmlWriter) -> Vec<u8> {
+    while !x.names.is_empty() { close_element(mut x) }
+    std.bytes.Bytes.into_vec(move x.out)
+}

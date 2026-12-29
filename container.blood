@@ -288,3 +288,96 @@ priv fn save_package(p: Package, path: str, mode: u16) needs { std.sys.Fs } fail
     }
     std.sys.AtomicFile.commit(move file)?
 }
+
+const TYPES_NS: str = "http://schemas.openxmlformats.org/package/2006/content-types"
+const LINKS_NS: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+priv fn put_part(mut p: Package, name: str, data: [u8]) fails { Fault } {
+    p.archive.put(name, data, .Deflated) catch { e => fail zip_fault(e, name) }
+}
+
+priv fn empty_relationships() -> Vec<u8> fails { Refused } {
+    let x = start_xml()
+    leaf(mut x, "Relationships", [("xmlns", LINKS_NS)])?
+    finish_xml(move x)
+}
+
+/// A package without a main part, so `open` refuses it until one is added and linked.
+priv fn empty_package() -> Package fails { Fault, Refused } {
+    let p = Package { archive: zip.Archive.new() }
+    let x = start_xml()
+    open_element(mut x, "Types", [("xmlns", TYPES_NS)])?
+    leaf(mut x, "Default", [("Extension", "rels"), ("ContentType", "application/vnd.openxmlformats-package.relationships+xml")])?
+    leaf(mut x, "Default", [("Extension", "xml"), ("ContentType", "application/xml")])?
+    put_part(mut p, "[Content_Types].xml", finish_xml(move x))?
+    put_part(mut p, "_rels/.rels", empty_relationships()?)?
+    p
+}
+
+/// The part with one new `local` element per row at the end of its root, and without the elements that `doomed` picks.
+priv fn with_rows(part: str, move data: Vec<u8>, local: str, rows: Vec<Vec<(str, str)>>, doomed: Tag -> bool fails E) -> Vec<u8> fails { Fault, Refused, E } {
+    let reader = Reader.new(part, move data)?
+    let patch = Patch.new()
+    while !(reader.next()? is .End) {
+        let .Some(el) = reader.element() else { continue }
+        if reader.depth() > 1 {
+            if doomed(el.tag)? { patch.remove(el) }
+            continue
+        }
+        let x = xml_fragment()
+        for row in rows { leaf(mut x, qualified(el.tag.prefix, local), row)? }
+        patch.append(el, std.text.from_utf8_lossy(finish_xml(move x)))
+    }
+    patch.apply(reader)? ?? []
+}
+
+/// A part name as a URI path. Percent escapes and letters outside ASCII stay, so `same_name` reads back the same part.
+priv fn uri_path(name: str) -> str {
+    let out = ""
+    let pieces = name.split("%")
+    for i in 0..pieces.len() {
+        let hex = pieces[i].len() > 1 && std.text.is_ascii_hexdigit(pieces[i].byte(0)) && std.text.is_ascii_hexdigit(pieces[i].byte(1))
+        if i > 0 { out.push(if hex { "%" } else { "%25" }) }
+        out.push(pieces[i])
+    }
+    out.replace(" ", "%20").replace("#", "%23").replace("?", "%3F").replace(":", "%3A")
+}
+
+/// Adds a part and its content type. An Override left over from an earlier part of that name is replaced.
+priv fn add_part(mut p: Package, name: str, content_type: str, data: [u8]) fails { Fault, Refused } {
+    if p.find(name) is .Some(_) { fail Fault { kind: .BadZip, part: name.clone(), why: "The zip already holds a part named $name." } }
+    let .Some(types) = p.find("[Content_Types].xml") else {
+        fail Fault { kind: .MissingPart, part: "[Content_Types].xml", why: "The zip has no [Content_Types].xml, which every office file needs." }
+    }
+    let wanted = same_name("/$name")
+    let row: Vec<(str, str)> = [("PartName", uri_path("/$name")), ("ContentType", content_type.clone())]
+    let listed = with_rows(p.name(types), p.read_xml(types)?, "Override", [row]) { tag =>
+        tag.named(.ContentTypes, "Override") && same_name(tag.attr(.None, "PartName")) == wanted
+    }?
+    put_part(mut p, name, data)?
+    replace_part(mut p, types, listed)?
+}
+
+/// Links `source` to other parts of the package. The package itself is source "". The caller picks ids that `source` does not use yet.
+priv fn add_relationships(mut p: Package, source: str, links: Vec<Relationship>) fails { Fault, Refused } {
+    if links.is_empty() { return }
+    let index = p.find(rels_of(source))
+    let part = if index is .Some(i) { p.name(i) } else { rels_of(source) }
+    let ids: std.BTreeSet<str> = std.BTreeSet.new()
+    let rows: Vec<Vec<(str, str)>> = []
+    for l in links {
+        if ids.contains(l.id) { fail repeated_id(part, l.id) }
+        ids.insert(l.id.clone())
+        let target = uri_path(std.path.relative_in(.Posix, folder_of(source), l.target))
+        rows.push([("Id", l.id.clone()), ("Type", l.kind.clone()), ("Target", target)])
+    }
+    let data = if index is .Some(i) { p.read_xml(i)? } else { empty_relationships()? }
+    let linked_up = with_rows(part, move data, "Relationship", rows) { tag =>
+        let id = tag.attr(.None, "Id")
+        if tag.named(.Relationships, "Relationship") && ids.contains(id) { fail repeated_id(part, id) }
+        false
+    }?
+    if index is .Some(i) { replace_part(mut p, i, linked_up)? } else { put_part(mut p, part, linked_up)? }
+}
+
+priv fn repeated_id(part: str, id: str) -> Fault { Fault { kind: .BadXml, part: part.clone(), why: "The relationship id $id is used twice." } }
