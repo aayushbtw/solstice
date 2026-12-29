@@ -2,9 +2,9 @@
 
 Solstice is a command-line tool for Office (Word, Excel, PowerPoint) and PDF files. It is built to leave untouched parts of a file byte-identical.
 
-Today, Solstice checks `.docx` files for tracked changes, comments, hidden text, and author names. It reports where each problem is and how to fix it. The `edit` command replaces text in `.docx` files and sets cell values in `.xlsx` and `.xlsm` files. It refuses formulas and every edit of a PowerPoint file. Those come next.
+Today, Solstice checks `.docx` files for tracked changes, comments, hidden text, and author names. It reports where each problem is and how to fix it. The `diff` command lists what was lost between two versions of a Word, Excel, or PowerPoint file. The `edit` command replaces text in `.docx` files and sets cell values in `.xlsx` and `.xlsm` files. It refuses formulas and every edit of a PowerPoint file. Those come next.
 
-> **Experimental.** Only the `opens` and `leftovers` checks and text replacement for `.docx` files and the cell values of Excel files work today, and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
+> **Experimental.** Only the `opens` and `leftovers` checks and text replacement for `.docx` files, the cell values of Excel files, and `diff` work today, and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
 
 ```sh
 ./solstice check testdata/word/leftovers/comment_no_relationship.docx
@@ -39,13 +39,14 @@ Solstice also replaces text in `.docx` files with `edit --replace`:
 - Solstice does not search comments, charts, diagrams, equations, WordArt, text in drawings other than text boxes, field codes, tracked deletions, embedded or imported files, subdocuments, building blocks, or content controls whose text Word loads from another part. It lists those under `not_checked` when the file has them.
 - Solstice does not search document properties, alternative text, link addresses, or list labels, and does not list them under `not_checked`.
 
+`diff` compares two `.docx`, `.xlsx`, or `.pptx` files and never writes a file. It lists lost shapes, text boxes, charts, pictures, sparklines, conditional formats, data validations, slicers, timelines, chart styles, macros, comments, threaded comments, pivot tables, form controls, printer settings, and any other lost part. When a file stores the same content twice for older programs, it reads only the first copy. It does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items still there, VML parts, or parts nothing links to. Solstice names those under `not_checked`, with a separate entry for any changed VML part.
+
 ## Next: editing
 
 The [Edit Office files](https://github.com/aayushbtw/solstice/milestone/2) milestone covers lossless editing for Word, Excel, and PowerPoint files (see the [roadmap and decisions](https://github.com/aayushbtw/solstice/issues/15) issue for later milestones):
 
 - Lossless package writing and XML byte-span patching ([#8](https://github.com/aayushbtw/solstice/issues/8), [#9](https://github.com/aayushbtw/solstice/issues/9)).
 - PowerPoint text replacement and Excel formulas for the `edit` command ([#10](https://github.com/aayushbtw/solstice/issues/10), [#12](https://github.com/aayushbtw/solstice/issues/12), [#13](https://github.com/aayushbtw/solstice/issues/13)).
-- `diff` command to report structural content dropped between two Office files ([#14](https://github.com/aayushbtw/solstice/issues/14)).
 - Verification against real Microsoft Word, Excel, and PowerPoint ([#6](https://github.com/aayushbtw/solstice/issues/6)).
 
 Files that Solstice saves keep unchanged parts byte for byte, but every zip entry gets the fixed date 1980-01-01, because Blood's `zip` package writes that date.
@@ -128,6 +129,20 @@ When two edits name the same cell, the last one counts.
 | `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part has an encoding other than UTF-8 or UTF-16. |
 
 Solstice does not calculate formulas. When a workbook has formulas, it tells the next program that opens the file to recalculate all of them. Until then, stored formula results may be out of date. `not_checked` says so, and it also names charts and pivot tables, whose stored values may be out of date.
+
+### `diff`
+
+Usage: `./solstice diff BEFORE AFTER [--json]`
+
+- `0`: nothing lost.
+- `1`: something lost.
+- `2`: a file could not be read, the two files are not the same type, or the arguments were wrong.
+
+With `--json`, the output has these fields:
+
+- `schema`, `before`, `after`, `exit`: format version (`1`), input paths, and exit status.
+- `lost`: items with `kind`, `part`, and optional `id` and `name`. `kind` is one of `shape`, `text_box`, `chart`, `picture`, `sparkline`, `conditional_format`, `data_validation`, `slicer`, `timeline`, `chart_style`, `macros`, `comment`, `threaded_comment`, `pivot_table`, `form_control`, `printer_settings`, or `part`. For `part`, `name` holds the relationship kind.
+- `not_checked`: what Solstice did not compare, or why the files could not be compared (`check`, optional `part`, `reason`). A missing calculation chain appears here because Excel rebuilds it.
 
 ## License
 
