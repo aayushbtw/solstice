@@ -131,7 +131,7 @@ test "a part is read by its content type, whatever its name" {
     assert [p.detail.clone() for p in report.problems] == ["tea", "Ada"]
 }
 
-const REST: str = "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, custom XML data, macros, digital signatures and printer settings."
+const REST: str = "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings."
 
 fn unchecked(r: Report) -> Vec<(str, str)> needs { std.test.Asserts } {
     let all = [(n.part.clone(), n.reason.clone()) for n in r.not_checked]

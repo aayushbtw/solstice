@@ -701,7 +701,7 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
         }
     }
     add_thumbnails(package, mut not_checked)?
-    not_checked.push(solstice.NotChecked { check: "leftovers", reason: "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, custom XML data, macros, digital signatures and printer settings." })
+    not_checked.push(solstice.NotChecked { check: "leftovers", reason: "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings." })
     problems.append_move(embedded)
     problems
 }

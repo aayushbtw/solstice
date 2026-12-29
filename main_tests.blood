@@ -4,7 +4,7 @@ const EDITED: str = "testdata/word/leftovers/deletion_in_header.docx"
 
 const EDITED_TEXT: str = """
     error word/header1.xml paragraph 1: Tracked deletion of " draft two". Fix: In Word, accept or reject it on the Review tab. In the XML, accept it by removing the w:del element and its content, or reject it by replacing the w:del element with its content and renaming w:delText to w:t.
-    not checked: leftovers: Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, custom XML data, macros, digital signatures and printer settings.
+    not checked: leftovers: Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings.
     testdata/word/leftovers/deletion_in_header.docx: 1 problem. Checked: opens, leftovers.
 
     """
@@ -33,7 +33,7 @@ const EDITED_JSON: str = """
       "not_checked": [
         {
           "check": "leftovers",
-          "reason": "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, custom XML data, macros, digital signatures and printer settings."
+          "reason": "Solstice looks at nothing else in the file. Examples are other document properties such as the title, a template or mail merge source without a folder, field codes, alt text, link addresses, paths of other linked files, pictures, charts, diagrams, embedded files outside an embeddings folder, custom XML data, macros, digital signatures and printer settings."
         }
       ]
     }
