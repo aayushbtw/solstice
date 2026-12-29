@@ -1,0 +1,122 @@
+# CLI reference
+
+Every command accepts `--json` for machine-readable output. Anything Solstice skips is listed under `not_checked` rather than passing silently.
+
+## `check`
+
+```sh
+./solstice check FILE.docx [--json]
+```
+
+Runs two checks on `.docx` files:
+
+- `opens` catches broken zip archives, missing required parts, malformed XML, and oversized or deeply nested content.
+- `leftovers` catches tracked changes, comments, hidden text, and author names across the body, headers, footers, footnotes, endnotes, comments, styles, numbering, and core properties, including unlinked parts. When a file stores the same content twice for older programs, it reads only the first copy. It skips embedded files, building blocks, `w:altChunk` imports, hidden table rows, and table styles that hide text, and lists them under `not_checked`.
+
+Exit codes:
+
+- `0` means no problems were found.
+- `1` means problems were found.
+- `2` means the file could not be read or the arguments were wrong.
+
+JSON fields:
+
+- `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
+- `checks`: checks that ran. A clean result says nothing about checks not listed here.
+- `problems`: items with `check`, `kind`, `detail`, `severity`, `message`, `fix`, and optional `part` and `paragraph`. `severity` is `warning` for author names and `error` for everything else. See [../testdata/README.md](../testdata/README.md) for kinds and paragraph counting.
+- `not_checked`: checks or parts Solstice did not look at (`check`, optional `part`, `reason`). These do not change the exit status.
+
+## `edit`
+
+```sh
+./solstice edit IN -o OUT (--replace OLD NEW | --set KEY VALUE)... [--slide N] [--json]
+```
+
+`--replace` is for Word and PowerPoint files, `--set` is for Excel files, and `--slide` is for PowerPoint files. Solstice detects the format from the contents of `IN`, not from its filename. Values after an option are taken verbatim, so a value can be empty or start with `-`. Every argument must be valid UTF-8.
+
+`OUT` cannot be the same file as `IN`. Solstice replaces an existing `OUT` only when every edit succeeds. It refuses digitally signed files because any edit invalidates the signature. Saved files keep unchanged parts byte-identical, except every zip entry gets the fixed date `1980-01-01` from Blood's `zip` package.
+
+Exit codes:
+
+- `0` means every edit succeeded and `OUT` was written.
+- `1` means an edit was refused, found nothing, or would have broken the file (`OUT` was not written).
+- `2` means `IN` could not be read, `OUT` could not be written, or the arguments were wrong.
+
+JSON fields:
+
+- `schema`, `file`, `out`, `exit`: format version (`1`), input path, output path, and exit status.
+- `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
+- `written`: whether `OUT` was written.
+- `edits`: one item per edit in input order with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. For Excel, `wrote` describes how Solstice parsed the value (such as `number 5` or `date 2026-01-05, stored as 46027`), and is absent when refused.
+- `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `broken_edit`, `not_writable`, and the Excel kinds below.
+- `not_checked`: content Solstice did not search, or stored results that may be out of date (`recalculation`).
+
+### Word (`--replace`)
+
+```sh
+./solstice edit testdata/word/fonts/embedded.docx -o out.docx --replace "red gate" "blue gate"
+```
+
+Searches the body, headers, footers, footnotes, endnotes, tables, links, content controls, and text boxes. Matching is exact and case-sensitive.
+
+- Only the characters that differ between `OLD` and `NEW` change, keeping surrounding formatting intact. New text takes the formatting of the first replaced character. Inserted text takes the formatting of the character before it, or the character after it at the start of a match.
+- A match can cross formatting changes and tracked deletions. It cannot cross a paragraph end, tab, line break, field edge, footnote mark, or picture.
+- When a text box is stored twice, Solstice edits both copies and counts it once.
+- Field results (such as a table of contents) are edited, though Word may recompute them. Deleted tracked text stays in the file, and edits are not recorded as tracked changes.
+- `bad_value` means `OLD` or `NEW` contains a tab or line break, or `NEW` contains a character XML does not allow.
+- Comments, charts, diagrams, equations, WordArt, non-textbox drawings, field codes, tracked deletions, embedded or imported files, subdocuments, building blocks, and data-bound content controls are not searched and are listed under `not_checked` when present.
+- Document properties, alt text, link URLs, and list labels are not searched and are not listed under `not_checked`.
+
+### Excel (`--set`)
+
+```sh
+./solstice edit plan.xlsx -o new.xlsx --set "'My sheet'!B2" 12.5 --set "'My sheet'!B3" 2026-01-05
+```
+
+`KEY` names one cell, such as `Sheet1!B2` or `'It''s'!B2`. The sheet name can be omitted when the workbook has only one sheet. When two edits name the same cell, the last one wins.
+
+How `VALUE` is stored:
+
+- Empty string clears the cell while keeping its format.
+- `TRUE` or `FALSE` is stored as a boolean.
+- A plain number such as `-12.5` or `1e6` (up to 15 significant digits) is stored as a number.
+- `YYYY-MM-DD` is stored as a date. A General-formatted cell gets a date format. Cells with a non-date format (such as time or percentage) are refused.
+- `'` followed by text is stored as literal text without the leading `'` (for example, `'007`).
+- Other text is stored as a string, except values that look like ambiguous numbers, dates, times, or errors (`007`, `1,000`, `5%`, `10:30`, `5-Jan-2026`, `nan`, `#N/A`) are refused.
+- Values starting with `=` are refused until formula writing is added.
+
+Excel refusal kinds:
+
+| Kind | Reason |
+| --- | --- |
+| `bad_reference`, `sheet_needed`, `unknown_sheet`, `not_a_worksheet` | `KEY` does not name one cell of one worksheet. |
+| `bad_value` | `VALUE` is ambiguous or cannot be stored by Excel. |
+| `number_format` | A date would not display as a date in that cell. |
+| `shared_formula`, `array_formula`, `data_table` | Other cells depend on the formula in that cell. |
+| `merged_cell` | The cell is covered by a merged cell. |
+| `table_header`, `table_totals`, `pivot_table` | The cell belongs to a table header, totals row, or pivot table. |
+| `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. |
+
+Solstice does not evaluate formulas yet. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
+
+## `diff`
+
+```sh
+./solstice diff BEFORE AFTER [--json]
+```
+
+Compares two `.docx`, `.xlsx`, or `.pptx` files without writing anything. Lists lost shapes, text boxes, charts, pictures, sparklines, conditional formats, data validations, slicers, timelines, chart styles, macros, comments, threaded comments, pivot tables, form controls, printer settings, and any other lost part.
+
+When a file stores the same content twice for older programs, `diff` reads only the first copy. An item replaced by another with the same id or name counts as still present. Text, cell values, formulas, formatting, external links, content controls, item ranges/settings, VML parts, and unlinked parts are not compared and are listed under `not_checked` (with a separate entry for any changed VML part).
+
+Exit codes:
+
+- `0` means nothing was lost.
+- `1` means something was lost.
+- `2` means a file could not be read, the files are different types, or the arguments were wrong.
+
+JSON fields:
+
+- `schema`, `before`, `after`, `exit`: format version (`1`), input paths, and exit status.
+- `lost`: items with `kind`, `part`, and optional `id` and `name`. `kind` is one of `shape`, `text_box`, `chart`, `picture`, `sparkline`, `conditional_format`, `data_validation`, `slicer`, `timeline`, `chart_style`, `macros`, `comment`, `threaded_comment`, `pivot_table`, `form_control`, `printer_settings`, or `part` (where `name` holds the relationship kind).
+- `not_checked`: what Solstice did not compare, or why the files could not be compared (`check`, optional `part`, `reason`). A missing calculation chain appears here because Excel rebuilds it.
