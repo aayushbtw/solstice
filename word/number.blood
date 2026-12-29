@@ -1,0 +1,94 @@
+namespace solstice.word
+
+const WRITTEN_CURRENCIES: Vec<str> = ["kr.", "kr", "zł", "kč", "ft", "lei", "rs.", "rs", "tl"]
+
+priv fn plain_marks(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            0xA0 | 0x202F | 0x2009 => out.push(" "),
+            0x2212 | 0x2013 => out.push("-"),
+            _ => out.push_char(c),
+        }
+    }
+    out.trim_matches(" ")
+}
+
+priv fn is_digits(text: str) -> bool { text != "" && all_bytes(text, { c => std.text.is_ascii_digit(c) }) }
+
+priv fn is_grouped(text: str, mark: str) -> bool {
+    let groups = text.split(mark)
+    let last = groups.len() - 1
+    if last == 0 || !groups.all({ g => is_digits(g) }) || groups[0].starts_with("0") || groups[last].len() != 3 { return false }
+    let is_by_two = mark == "," && last > 1 && groups[0].len() <= 2
+    let size: u64 = if is_by_two && groups[1].len() == 2 { 2 } else { 3 }
+    if groups[0].len() > size { return false }
+    for i in 1..last { if groups[i].len() != size { return false } }
+    true
+}
+
+priv fn is_whole(text: str) -> bool { is_digits(text) && (text == "0" || !text.starts_with("0")) || [" ", ".", ","].any({ mark => is_grouped(text, mark) }) }
+
+priv fn is_amount(text: str) -> bool {
+    if is_whole(text) { return true }
+    let .Some(at) = std.bytes.rfind_byte(text, '.') else { return is_decimal(text, std.bytes.rfind_byte(text, ',')) }
+    is_decimal(text, .Some(std.num.max(at, std.bytes.rfind_byte(text, ',') ?? 0)))
+}
+
+priv fn is_decimal(text: str, mark: Option<u64>) -> bool {
+    let .Some(at) = mark else { return false }
+    is_digits(text[at + 1..]) && (at == 0 || is_whole(text[..at].clone()) && std.bytes.find_byte_opt(text[..at], text.byte(at)) is .None)
+}
+
+priv fn currency_len(text: str, at: u64) -> u64 {
+    let c = text.decode_char(at)
+    if solstice.excel.is_currency(c.c) { return c.len }
+    let letters: u64 = 0
+    while letters < 3 && at + letters < text.len() && std.text.is_ascii_alpha(text.byte(at + letters)) { letters += 1 }
+    if letters > 0 && at + letters < text.len() && text.byte(at + letters) == '$' { return letters + 1 }
+    if at + 3 <= text.len() && [at, at + 1, at + 2].all({ i => text.byte(i) >= 'A' && text.byte(i) <= 'Z' }) { return 3 }
+    for name in WRITTEN_CURRENCIES {
+        let end = at + name.len()
+        if end <= text.len() && text.is_char_boundary(end) && text[at..end].lower() == name { return name.len() }
+    }
+    0
+}
+
+fn is_number(cell: str) -> bool {
+    let text = plain_marks(cell)
+    let at: u64 = 0
+    let is_signed = false
+    let is_open = false
+    let has_unit = false
+    while at < text.len() {
+        let c = text.byte(at)
+        let unit = currency_len(text, at)
+        if c == ' ' {
+            at += 1
+        } else if (c == '+' || c == '-' || c == '(') && !is_signed {
+            is_signed = true
+            is_open = c == '('
+            at += 1
+        } else if unit > 0 && !has_unit {
+            has_unit = true
+            at += unit
+        } else { break }
+    }
+    let end = at
+    while end < text.len() && (std.text.is_ascii_digit(text.byte(end)) || text.byte(end) == ' ' || text.byte(end) == '.' || text.byte(end) == ',') { end += 1 }
+    if !is_amount(text[at..end].trim_end()) { return false }
+    while end < text.len() {
+        let c = text.byte(end)
+        let unit = if c == '%' { 1 } else { currency_len(text, end) }
+        if c == ' ' {
+            end += 1
+        } else if c == ')' && is_open {
+            is_open = false
+            end += 1
+        } else if unit > 0 && !has_unit {
+            has_unit = true
+            end += unit
+        } else { return false }
+    }
+    !is_open
+}

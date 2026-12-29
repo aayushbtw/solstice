@@ -1,20 +1,32 @@
 namespace solstice
 
+@derive(Eq)
+priv struct ParagraphSettings { style: Option<str> = .None, keep_next: bool = false, spacing: Vec<(str, str)> = [], align: solstice.word.Align = .Left }
+
 /// Leaves `w:pPr` open for the properties that come after the page break.
-priv fn open_properties(mut w: WordWriter, style: Option<str>) fails { Refused } {
+priv fn open_properties(mut w: WordWriter, style: Option<str>, keep_next: bool) fails { Refused } {
     open_element(mut w.x, "w:p", [])?
     open_element(mut w.x, "w:pPr", [])?
     if style is .Some(id) { leaf(mut w.x, "w:pStyle", [("w:val", id.clone())])? }
+    if keep_next { leaf(mut w.x, "w:keepNext", [])? }
     if w.pending_page_break { leaf(mut w.x, "w:pageBreakBefore", [])? }
     w.pending_page_break = false
 }
 
-priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } {
-    if style is .None && !w.pending_page_break {
+priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } { open_paragraph_with(mut w, ParagraphSettings { style: style.clone() })? }
+
+priv fn open_paragraph_with(mut w: WordWriter, s: ParagraphSettings) fails { Refused } {
+    if s == (ParagraphSettings {}) && !w.pending_page_break {
         open_element(mut w.x, "w:p", [])?
         return
     }
-    open_properties(mut w, style)?
+    open_properties(mut w, s.style, s.keep_next)?
+    if !s.spacing.is_empty() { leaf(mut w.x, "w:spacing", s.spacing)? }
+    match s.align {
+        .Left => {},
+        .Center => leaf(mut w.x, "w:jc", [("w:val", "center")])?,
+        .Right => leaf(mut w.x, "w:jc", [("w:val", "right")])?,
+    }
     close_element(mut w.x)
 }
 

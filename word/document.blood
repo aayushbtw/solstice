@@ -5,6 +5,7 @@ pub const DARKEST_FILL: Color = Color { r: 0xf2, g: 0xf2, b: 0xf2 }
 const PARAGRAPH: str = "{\"type\": \"paragraph\", \"text\": \"The north wall is dry.\"}"
 const PICK_THEME: str = "The theme sets the fonts and sizes. Write \"theme\": \"clean\" or \"theme\": \"classic\"."
 const PUT_ON_PAGE: str = "Put it inside \"page\", such as \"page\": {\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}."
+const PAGE_PLACES: Vec<str> = ["page", "pagesize", "size", "orientation", "margins"]
 const PUT_IN_SUBTITLE: str = "Write it in the subtitle, such as \"subtitle\": \"Harbour office, May 2026\"."
 const PUT_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"The north wall is \", {\"text\": \"unsafe\", \"bold\": true}, \".\"]."
 const NO_STYLE: str = "For a heading, write this block as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"} with its own text. For other looks, the theme decides."
@@ -33,6 +34,28 @@ pub enum Margins { Normal, Narrow, Wide }
 @derive(Copy, Eq)
 pub struct Page { pub size: PageSize = .A4, pub orientation: Orientation = .Portrait, pub margins: Margins = .Normal }
 
+/// Lengths in twentieths of a point. `ends` are the margins above and below the text, `sides` those beside it.
+@derive(Copy)
+pub struct Sheet { pub width: u64, pub height: u64, pub ends: u64, pub sides: u64 }
+
+pub fn Page.sheet(p: Page) -> Sheet {
+    let (short, long): (u64, u64) = match p.size {
+        .A4 => (11906, 16838),
+        .Letter => (12240, 15840),
+    }
+    let (ends, sides): (u64, u64) = match p.margins {
+        .Normal => (1440, 1440),
+        .Narrow => (720, 720),
+        .Wide => (1440, 2880),
+    }
+    match p.orientation {
+        .Portrait => Sheet { width: short, height: long, ends, sides },
+        .Landscape => Sheet { width: long, height: short, ends, sides },
+    }
+}
+
+pub fn Page.text_width(p: Page) -> u64 { p.sheet().width - 2 * p.sheet().sides }
+
 @derive(Eq)
 pub struct HeadingBlock { pub level: u64, pub text: Vec<Inline> }
 
@@ -44,6 +67,7 @@ pub enum Body {
     Heading(HeadingBlock)
     Paragraph(ParagraphBlock)
     List(ListBlock)
+    Table(TableBlock)
 }
 
 @derive(Eq)
@@ -99,6 +123,7 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
         solstice.Shape { name: "paragraph", fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)], hints: all_hints([advised(["style", "heading", "level"], NO_STYLE), text_hints()]) },
         solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: advised(["text", "content"], "Put the text in a paragraph block after the page break.") },
         list_shape(),
+        table_shape(),
     ]
 }
 
@@ -184,7 +209,7 @@ priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after:
     d.wrong_type(v, "an object in { }", fix)
 }
 
-priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool) -> Vec<Block> {
+priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>) -> Vec<Block> {
     let shapes = block_shapes()
     let blocks: Vec<Block> = []
     let outline = Outline {}
@@ -206,6 +231,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
             match found.shape.name {
                 "heading" => read_heading(mut d, v, found, mut outline),
                 "list" => read_list(mut d, found),
+                "table" => read_table(mut d, v, found, page),
                 _ => read_paragraph(mut d, v, found, mut outline),
             }
         } else {
@@ -224,17 +250,17 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     blocks
 }
 
-priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool) -> Vec<Block> {
+priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool, page: Option<Page>) -> Vec<Block> {
     let example = "[$PARAGRAPH]"
     let count = d.count()
     match d.kind(v) {
         .Array => {
             let items = d.children(v)
             if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no blocks.", "Write at least one block, such as $example.") }
-            read_blocks(mut d, items, show_title)
+            read_blocks(mut d, items, show_title, page)
         },
         .Object => {
-            let blocks = read_blocks(mut d, [v], show_title)
+            let blocks = read_blocks(mut d, [v], show_title, page)
             let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Put [ ] around it." })
             blocks
@@ -408,8 +434,10 @@ pub fn read_document(mut d: solstice.Description) -> Option<Document> {
     let language = read_language(mut d, o)
     let theme = pick(mut d, o, "theme", [("clean", Theme.Clean), ("classic", Theme.Classic)]) ?? .Clean
     let accent = read_accent(mut d, o)
+    let before = d.count()
     let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
-    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title) } else { [] }
+    let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at.lower().replace("_", "")) })
+    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }) } else { [] }
     if d.count() > 0 { return .None }
     let .Span(name) = title[0]
     .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, content })
