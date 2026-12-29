@@ -77,7 +77,7 @@ priv fn Inside.add(mut i: Inside, content: Vec<Inline>) {
     }
 }
 
-priv fn look_json(l: Look) -> str {
+priv fn look_json(l: NamedLook) -> str {
     let f = JsonFields {}
     f.text("kind", match l.kind {
         .Struck => "struck",

@@ -228,8 +228,8 @@ test "the comment of a paragraph names what the text does not show" {
         kind: .Heading(8), label: "(a)",
         content: [.Text("\u{A0}\u{2011}\u{AD}"), .Symbol { font: "Wingdings", code: "F0FC" }, .Link { to: "b", inside: [.Symbol { font: "Symbol", code: "F0B7" }] }, field_of("PAGE", [.Text("3")]), field_of("TOC", [])],
         looks: [
-            Look { kind: .Struck, text: "x" }, Look { kind: .Hidden, text: "-->\ny" }, Look { kind: .Raised, text: "7", with: "10" }, Look { kind: .Raised, text: "8" }, Look { kind: .Lowered, text: "2", with: "H" },
-            Look { kind: .SymbolFont, text: "ü", with: "Wingdings" }, Look { kind: .Reading, text: "b", with: "a" },
+            NamedLook { kind: .Struck, text: "x" }, NamedLook { kind: .Hidden, text: "-->\ny" }, NamedLook { kind: .Raised, text: "7", with: "10" }, NamedLook { kind: .Raised, text: "8" }, NamedLook { kind: .Lowered, text: "2", with: "H" },
+            NamedLook { kind: .SymbolFont, text: "ü", with: "Wingdings" }, NamedLook { kind: .Reading, text: "b", with: "a" },
         ],
     }
     check_line(line_of(p), "###### \u{A0}\u{2011}\u{AD}�[�](b)3 <!-- p1, level 8, label \"(a)\", no-break spaces, no-break hyphens, soft hyphens, struck through \"x\", hidden \"--\\> y\", raised \"7\" after \"10\", raised \"8\", lowered \"2\" after \"H\", \"ü\" in symbol font Wingdings, reading \"a\" over \"b\", symbol Wingdings F0FC, symbol Symbol F0B7, field PAGE \"3\", field TOC -->")
@@ -243,7 +243,7 @@ test "a cell keeps its paragraphs, tables and remarks on one line" {
     check_line(cell_of([paragraph_at("p1", "a\\"), paragraph_at("p2", "b\\")]), "| a\\\\<br>b\\ |")
     check_line(cell_of([paragraph_at("p1", "["), paragraph_at("p2", "](a)")]), "| \\[<br>](a) |")
     check_line(cell_of([paragraph_at("p1", "\\|")]), "| \\\\\\| |")
-    check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .Heading(2), looks: [Look { kind: .Struck, text: "a|\\|" }], ..words("a") })), paragraph_at("p2", "b")]), "| a <!-- heading 2, struck through \"a\\|\\\\\\|\" --><br>b |")
+    check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .Heading(2), looks: [NamedLook { kind: .Struck, text: "a|\\|" }], ..words("a") })), paragraph_at("p2", "b")]), "| a <!-- heading 2, struck through \"a\\|\\\\\\|\" --><br>b |")
     check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .ListItem(1), label: "1.", ..words("a") }))]), "| a <!-- label \"1.\" --> |")
     let inner = block_at("t2", .Table { rows: 0, columns: 0 })
     check_line(cell_of([inner.clone(), paragraph_at("p1", "")]), "| <!-- table t2 --> |")

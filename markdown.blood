@@ -299,7 +299,7 @@ priv fn odd_characters(text: str) -> Vec<str> {
 
 priv fn beside(text: str, link: str, with: str) -> str { if with == "" { "\"$text\"" } else { "\"$text\" $link \"$with\"" } }
 
-priv fn look_name(l: Look) -> str {
+priv fn look_name(l: NamedLook) -> str {
     match l.kind {
         .Struck => "struck through \"${l.text}\"",
         .Hidden => "hidden \"${l.text}\"",

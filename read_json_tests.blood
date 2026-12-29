@@ -62,7 +62,7 @@ test "a paragraph keeps its exact text and names the rest" {
             .Picture { part: "word/media/image1.png" }, .Symbol { font: "Wingdings", code: "F0FC" }, .Text("�"),
             field_of("IF", [.Text("c"), link_to("d", "e"), field_of("PAGE", [.Text("3")])]), .Link { to: "f", inside: [field_of("TOC", [])] },
         ],
-        looks: [Look { kind: .Raised, text: "7", with: "10" }, Look { kind: .SymbolFont, text: "x", with: "Symbol" }, Look { kind: .Struck, text: "y" }],
+        looks: [NamedLook { kind: .Raised, text: "7", with: "10" }, NamedLook { kind: .SymbolFont, text: "x", with: "Symbol" }, NamedLook { kind: .Struck, text: "y" }],
     }
     check_json(alone(block_at("p1", .Paragraph(p))), "{\"at\": \"p1\", \"type\": \"paragraph\", \"label\": \"(a)\", \"text\": \"a\\u00a0\\u2011\\u00ad\\n\\\\<!-- \\\"é\\tb�ce3\", \"links\": [{\"text\": \"b\", \"to\": \"https://example.com\"}, {\"text\": \"e\", \"to\": \"d\"}, {\"to\": \"f\"}], \"notes\": [\"footnotes.p3\"], \"pictures\": [{\"alt\": \"in\", \"part\": \"i.png\"}, {\"part\": \"word/media/image1.png\"}], \"looks\": [{\"kind\": \"raised\", \"text\": \"7\", \"with\": \"10\"}, {\"kind\": \"symbol_font\", \"text\": \"x\", \"with\": \"Symbol\"}, {\"kind\": \"struck\", \"text\": \"y\"}, {\"kind\": \"symbol\", \"with\": \"Wingdings F0FC\"}], \"fields\": [{\"code\": \"IF\", \"text\": \"ce3\"}, {\"code\": \"PAGE\", \"text\": \"3\"}, {\"code\": \"TOC\"}]}")
     check_json(alone(Block { at: place_of("p7"), is_searched: false, body: .Paragraph(Paragraph {}) }), "{\"at\": \"p7\", \"type\": \"paragraph\", \"edit\": false}")
@@ -256,7 +256,7 @@ test "no text can pose as a mark, whatever stands around it" {
 test "no text can leave its cell" {
     for a in NASTY {
         for b in NASTY {
-            let struck = Paragraph { content: [.Text(a.clone()), link_to(b, b), .Text(b.clone())], looks: [Look { kind: .Struck, text: "\\$a$b" }] }
+            let struck = Paragraph { content: [.Text(a.clone()), link_to(b, b), .Text(b.clone())], looks: [NamedLook { kind: .Struck, text: "\\$a$b" }] }
             let cells: Vec<Vec<Block>> = [[paragraph_at("p1", a), paragraph_at("p2", b)], [block_at("p3", .Paragraph(struck)), paragraph_at("p4", "$b$a")], [paragraph_at("p5", "$a$b")]]
             let row = alone(block_at("t1!1", .Row(.Blocks([(1, cells[0].clone()), (2, cells[1].clone()), (4, cells[2].clone())]))))
             let printed = markdown_of([alone(block_at("t1", .Table { rows: 1, columns: 4 })), row.clone()]).split("\n")

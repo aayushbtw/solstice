@@ -213,7 +213,7 @@ pub enum Inline {
 pub enum LookKind { Struck, Hidden, Raised, Lowered, SymbolFont, Reading }
 
 /// A look that changes the meaning of `text`. `with` is the text beside a raised or lowered one, the font, or the reading.
-pub struct Look { pub kind: LookKind, pub text: str, pub with: str = "" }
+pub struct NamedLook { pub kind: LookKind, pub text: str, pub with: str = "" }
 
 @derive(Copy, Eq)
 pub enum ParagraphKind { Plain, Heading { level: u64 }, ListItem { level: u64 } }
@@ -223,7 +223,7 @@ pub struct Paragraph {
     pub kind: ParagraphKind = .Plain
     pub label: str = ""
     pub content: Vec<Inline> = []
-    pub looks: Vec<Look> = []
+    pub looks: Vec<NamedLook> = []
 }
 
 /// A block with what belongs to it: notes, comments, tracked changes, text boxes with their paragraphs, or the lists of a sheet row.
