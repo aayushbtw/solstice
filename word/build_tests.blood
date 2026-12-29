@@ -1,0 +1,81 @@
+namespace solstice
+
+fn describe(fields: str, content: str) -> str { "{\"format\": \"word/1\", \"title\": \"Kite club\", \"language\": \"en-GB\", $fields\"content\": [$content]}" }
+
+fn new_build() -> BuildReport { BuildReport { file: "in.json", output: "out.docx" } }
+
+fn build_text(json: str) -> BuiltWord needs { std.test.Asserts } fails { Fault, Refused, std.NotFound } {
+    let report = new_build()
+    let doc = read_description(mut report, std.bytes.of_str(json))
+    std.r#test.assert_eq_str("problems", std.text.join([p.text() for p in report.problems], "\n"), "")
+    let .Some(it) = doc else { fail std.NotFound {} }
+    build_word(it)?
+}
+
+fn body_of(json: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {
+    let xml = part_text(build_text(json)?.package, "word/document.xml")?
+    xml[std.text.find(xml, "<w:body>")? + 8..std.text.find(xml, "<w:sectPr>")?].clone()
+}
+
+test "a span's styles become run properties in the order of the schema" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"text": "a", "bold": true}"#, "<w:b/><w:bCs/>"),
+        (r#"{"text": "a", "italic": true}"#, "<w:i/><w:iCs/>"),
+        (r#"{"text": "a", "strike": true}"#, "<w:strike/>"),
+        (r#"{"text": "a", "superscript": true}"#, "<w:vertAlign w:val=\"superscript\"/>"),
+        (r#"{"text": "a", "subscript": true}"#, "<w:vertAlign w:val=\"subscript\"/>"),
+        (r#"{"text": "a", "code": true}"#, "<w:rStyle w:val=\"HTMLCode\"/>"),
+        (r#"{"text": "a", "subscript": true, "strike": true, "italic": true, "bold": true, "code": true}"#, "<w:rStyle w:val=\"HTMLCode\"/><w:b/><w:bCs/><w:i/><w:iCs/><w:strike/><w:vertAlign w:val=\"subscript\"/>"),
+    ]
+    for (span, want) in cases {
+        let got = body_of(describe("\"show_title\": false, ", "{\"type\": \"paragraph\", \"text\": [\"x\", $span]}"))?
+        std.r#test.assert_eq_str(span, got, "<w:p><w:r><w:t>x</w:t></w:r><w:r><w:rPr>$want</w:rPr><w:t>a</w:t></w:r></w:p>")
+    }
+}
+
+test "text keeps its spaces, line breaks and XML characters" {
+    let cases: Vec<(str, str)> = [
+        (r#""a\nb\r\nc""#, "<w:r><w:t>a</w:t><w:br/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r>"),
+        (r#"["a", {"text": "\n b "}]"#, "<w:r><w:t>a</w:t></w:r><w:r><w:br/><w:t xml:space=\"preserve\"> b </w:t></w:r>"),
+        (r#"" a  b""#, "<w:r><w:t xml:space=\"preserve\"> a  b</w:t></w:r>"),
+        (r#""a <b> & c""#, "<w:r><w:t>a &lt;b&gt; &amp; c</w:t></w:r>"),
+    ]
+    for (text, want) in cases {
+        std.r#test.assert_eq_str(text, body_of(describe("\"show_title\": false, ", "{\"type\": \"paragraph\", \"text\": $text}"))?, "<w:p>$want</w:p>")
+    }
+}
+
+test "a page break is a setting of the next paragraph, whatever its style" {
+    let got = body_of(describe("", r#"{"type": "page_break"}, {"type": "heading", "level": 1, "text": "a"}, {"type": "paragraph", "text": "b"}, {"type": "page_break"}, {"type": "paragraph", "text": "c"}"#))?
+    let title = "<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>Kite club</w:t></w:r></w:p>"
+    let heading = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/><w:pageBreakBefore/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"
+    std.r#test.assert_eq_str("body", got, "$title$heading<w:p><w:r><w:t>b</w:t></w:r></w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>c</w:t></w:r></w:p>")
+}
+
+test "the title and subtitle are on the page, or the title is only in the properties" {
+    let paragraph = r#"{"type": "paragraph", "text": "a"}"#
+    let shown = body_of(describe("\"subtitle\": \"May\", ", paragraph))?
+    std.r#test.assert_eq_str("shown", shown, "<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>Kite club</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Subtitle\"/></w:pPr><w:r><w:t>May</w:t></w:r></w:p><w:p><w:r><w:t>a</w:t></w:r></w:p>")
+    let hidden = describe("\"show_title\": false, ", paragraph)
+    std.r#test.assert_eq_str("hidden", body_of(hidden)?, "<w:p><w:r><w:t>a</w:t></w:r></w:p>")
+    std.r#test.assert_eq_str("dc:title", text_of(part_text(build_text(hidden)?.package, "docProps/core.xml")?, "title")?, "Kite club")
+}
+
+test "size, orientation and margins set the page" {
+    let cases: Vec<(str, str, str)> = [
+        ("{}", "w:w=\"11906\" w:h=\"16838\"", "w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\""),
+        (r#"{"orientation": "landscape", "margins": "narrow"}"#, "w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"", "w:top=\"720\" w:right=\"720\" w:bottom=\"720\" w:left=\"720\""),
+        (r#"{"size": "Letter", "margins": "wide"}"#, "w:w=\"12240\" w:h=\"15840\"", "w:top=\"1440\" w:right=\"2880\" w:bottom=\"1440\" w:left=\"2880\""),
+        (r#"{"size": "Letter", "orientation": "landscape"}"#, "w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"", "w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\""),
+    ]
+    for (page, size, margins) in cases {
+        let xml = part_text(build_text(describe("\"page\": $page, ", r#"{"type": "paragraph", "text": "a"}"#))?.package, "word/document.xml")?
+        let want = "<w:sectPr><w:pgSz $size/><w:pgMar $margins w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
+        std.r#test.assert_eq_str(page, xml[std.text.find(xml, "<w:sectPr>")?..].clone(), want)
+    }
+}
+
+test "the theme and the accent colour reach the styles" {
+    let package = build_text(describe(r##""theme": "classic", "accent": "#0A5C36", "##, r#"{"type": "paragraph", "text": "a"}"#))?.package
+    assert part_text(package, "word/theme/theme1.xml")?.contains("Georgia") && part_text(package, "word/styles.xml")?.contains("0A5C36")
+}

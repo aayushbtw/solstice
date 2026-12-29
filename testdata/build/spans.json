@@ -1,0 +1,18 @@
+{
+  "format": "word/1",
+  "title": "Kites & <other> things that fly",
+  "subtitle": ["Notes for the ", {"text": "spring", "italic": true}, " club day"],
+  "language": "en-GB",
+  "content": [
+    {"type": "heading", "level": 1, "text": ["The ", {"text": "tie", "code": true}, " command, ", {"text": "in short", "italic": true}]},
+    {"type": "paragraph", "text": [
+      "Text can be ", {"text": "bold", "bold": true}, ", ", {"text": "italic", "italic": true}, ", ", {"text": "struck out", "strike": true},
+      ", raised as in m", {"text": "2", "superscript": true}, ", lowered as in H", {"text": "2", "subscript": true}, "O, or ", {"text": "code", "code": true}, "."
+    ]},
+    {"type": "paragraph", "text": ["One span can be ", {"text": "all of it", "bold": true, "italic": true, "strike": true, "superscript": true, "code": true}, "."]},
+    {"type": "paragraph", "text": "Red kite\nBlue kite\r\nGreen kite"},
+    {"type": "paragraph", "text": [{"text": "Bold over\n two lines ", "bold": true}, "\n  and an indented third."]},
+    {"type": "paragraph", "text": "  Two spaces at the start, two  inside and two at the end.  "},
+    {"type": "paragraph", "text": "Tom & Ann's \"knot\" is < 5 cm, > 2 cm and written &amp; as é, 風 or 🪁. ]]>"}
+  ]
+}

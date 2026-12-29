@@ -17,9 +17,7 @@ priv fn blank_document() -> Vec<u8> fails { Refused } {
     let x = word_part("w:document")?
     open_element(mut x, "w:body", [])?
     leaf(mut x, "w:p", [])?
-    open_element(mut x, "w:sectPr", [])?
-    leaf(mut x, "w:pgSz", [("w:w", "11906"), ("w:h", "16838")])?
-    leaf(mut x, "w:pgMar", [("w:top", "1440"), ("w:right", "1440"), ("w:bottom", "1440"), ("w:left", "1440"), ("w:header", "708"), ("w:footer", "708"), ("w:gutter", "0")])?
+    write_section(mut x, solstice.word.Page {})?
     finish_xml(move x)
 }
 
@@ -84,13 +82,18 @@ priv fn open_settings() -> XmlWriter fails { Refused } {
     x
 }
 
-priv fn font_table(name: str, panose: str, family: str) -> Vec<u8> fails { Refused } {
+priv struct FontRow { name: str, panose: str, family: str, pitch: str = "variable" }
+
+priv fn font_table(fonts: Vec<FontRow>) -> Vec<u8> fails { Refused } {
     let x = word_part("w:fonts")?
-    open_element(mut x, "w:font", [("w:name", name.clone())])?
-    leaf(mut x, "w:panose1", [("w:val", panose.clone())])?
-    leaf(mut x, "w:charset", [("w:val", "00")])?
-    leaf(mut x, "w:family", [("w:val", family.clone())])?
-    leaf(mut x, "w:pitch", [("w:val", "variable")])?
+    for font in fonts {
+        open_element(mut x, "w:font", [("w:name", font.name.clone())])?
+        leaf(mut x, "w:panose1", [("w:val", font.panose.clone())])?
+        leaf(mut x, "w:charset", [("w:val", "00")])?
+        leaf(mut x, "w:family", [("w:val", font.family.clone())])?
+        leaf(mut x, "w:pitch", [("w:val", font.pitch.clone())])?
+        close_element(mut x)
+    }
     finish_xml(move x)
 }
 
@@ -112,7 +115,7 @@ priv fn blank(title: str, language: str) -> Package fails { Fault, Refused } {
     add_part(mut p, "word/styles.xml", "$WORD_TYPE.styles+xml", blank_styles(language)?)?
     add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", finish_xml(open_settings()?))?
     // Times New Roman is what Word uses when no font is set.
-    add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", font_table("Times New Roman", "02020603050405020304", "roman")?)?
+    add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", font_table([FontRow { name: "Times New Roman", panose: "02020603050405020304", family: "roman" }])?)?
     add_part(mut p, "docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml", core_properties(title, language)?)?
     add_relationships(mut p, "", [
         Relationship { id: "rId1", kind: "$OFFICE_LINK/officeDocument", target: "word/document.xml" },

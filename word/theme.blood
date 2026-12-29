@@ -1,6 +1,7 @@
 namespace solstice
 
 const DRAWING_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+const CODE_FONT: str = "Consolas"
 
 @derive(Copy, Eq)
 priv enum Ink { Accent, Muted, Link }
@@ -36,7 +37,13 @@ priv fn hex_of(c: solstice.word.Color) -> str {
     out
 }
 
-priv fn look_of(theme: solstice.word.Theme) -> Look {
+priv fn look_of(theme: solstice.word.Theme, accent: Option<solstice.word.Color>) -> Look {
+    let look = theme_look(theme)
+    if accent is .Some(color) { look.accent = color }
+    look
+}
+
+priv fn theme_look(theme: solstice.word.Theme) -> Look {
     match theme {
         .Clean => Look {
             name: "Clean", font: "Calibri", panose: "020F0502020204030204", family: "swiss",
@@ -161,6 +168,16 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     open_element(mut x, "w:rPr", [])?
     write_color(mut x, look, .Link)?
     leaf(mut x, "w:u", [("w:val", "single")])?
+    close_element(mut x)
+    close_element(mut x)
+    open_style(mut x, "character", "HTMLCode", "HTML Code")?
+    leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
+    leaf(mut x, "w:uiPriority", [("w:val", "99")])?
+    leaf(mut x, "w:unhideWhenUsed", [])?
+    open_element(mut x, "w:rPr", [])?
+    leaf(mut x, "w:rFonts", [("w:ascii", CODE_FONT), ("w:hAnsi", CODE_FONT), ("w:cs", CODE_FONT)])?
+    leaf(mut x, "w:noProof", [])?
+    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
     finish_xml(move x)
 }
 
@@ -232,13 +249,16 @@ priv fn theme_part(look: Look) -> Vec<u8> fails { Refused } {
 }
 
 priv fn themed(title: str, language: str, theme: solstice.word.Theme, accent: Option<solstice.word.Color>) -> Package fails { Fault, Refused } {
-    let look = look_of(theme)
-    if accent is .Some(color) { look.accent = color }
+    let look = look_of(theme, accent)
+    let fonts: Vec<FontRow> = [
+        FontRow { name: look.font.clone(), panose: look.panose.clone(), family: look.family.clone() },
+        FontRow { name: CODE_FONT, panose: "020B0609020204030204", family: "modern", pitch: "fixed" },
+    ]
     let p = blank(title, language)?
     apply_changes(mut p, [
         Change { part: "word/styles.xml", data: .Some(themed_styles(look, language)?) },
         Change { part: "word/settings.xml", data: .Some(themed_settings(language)?) },
-        Change { part: "word/fontTable.xml", data: .Some(font_table(look.font, look.panose, look.family)?) },
+        Change { part: "word/fontTable.xml", data: .Some(font_table(fonts)?) },
     ])?
     add_part(mut p, "word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme_part(look)?)?
     add_relationships(mut p, "word/document.xml", [Relationship { id: "rId4", kind: "$OFFICE_LINK/theme", target: "word/theme/theme1.xml" }])?

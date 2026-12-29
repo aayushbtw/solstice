@@ -1,0 +1,22 @@
+namespace solstice
+
+/// Writes the section that ends a document. Lengths are in twentieths of a point.
+priv fn write_section(mut x: XmlWriter, page: solstice.word.Page) fails { Refused } {
+    let (short, long): (u64, u64) = match page.size {
+        .A4 => (11906, 16838),
+        .Letter => (12240, 15840),
+    }
+    let (ends, sides): (u64, u64) = match page.margins {
+        .Normal => (1440, 1440),
+        .Narrow => (720, 720),
+        .Wide => (1440, 2880),
+    }
+    let size: Vec<(str, str)> = match page.orientation {
+        .Portrait => [("w:w", "$short"), ("w:h", "$long")],
+        .Landscape => [("w:w", "$long"), ("w:h", "$short"), ("w:orient", "landscape")],
+    }
+    open_element(mut x, "w:sectPr", [])?
+    leaf(mut x, "w:pgSz", size)?
+    leaf(mut x, "w:pgMar", [("w:top", "$ends"), ("w:right", "$sides"), ("w:bottom", "$ends"), ("w:left", "$sides"), ("w:header", "708"), ("w:footer", "708"), ("w:gutter", "0")])?
+    close_element(mut x)
+}
