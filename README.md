@@ -33,6 +33,8 @@ The [Edit Office files](https://github.com/aayushbtw/solstice/milestone/2) miles
 - `diff` command to report structural content dropped between two Office files ([#14](https://github.com/aayushbtw/solstice/issues/14)).
 - Verification against real Microsoft Word, Excel, and PowerPoint ([#6](https://github.com/aayushbtw/solstice/issues/6)).
 
+Files that Solstice saves will keep unchanged parts byte for byte, but every zip entry will get the fixed date 1980-01-01, because Blood's `zip` package writes that date.
+
 ## Build and test
 
 Requires Clang 16 or later and Blood 0.0.26 (`package.blood`). See the [Blood repository](https://github.com/anomalyco/blood) to install Blood.

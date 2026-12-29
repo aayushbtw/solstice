@@ -1,0 +1,248 @@
+namespace solstice
+
+const PACKAGE_NS: str = "http://schemas.openxmlformats.org/package/2006"
+const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const SHEET_NS: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+const SLIDE_NS: str = "http://schemas.openxmlformats.org/presentationml/2006/main"
+const PHOTO: [u8; 7] = [0x89, 'P', 'N', 'G', 0, 0xFF, '\n']
+
+const CALC_OVERRIDE: str = "<Override PartName=\"/xl/calcChain.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml\"/>"
+const CALC_LINK: str = "<Relationship Id=\"rId2\" Type=\"$REL/calcChain\" Target=\"calcChain.xml\"/>"
+
+fn part(path: str, text: str) -> testdata.Part { testdata.Part { path: path.clone(), text: text.clone() } }
+
+fn link(id: str, kind: str, target: str) -> str { "<Relationship Id=\"$id\" Type=\"$REL/$kind\" Target=\"$target\"/>" }
+
+fn links(path: str, inner: str) -> testdata.Part {
+    part(path, "<?xml version=\"1.0\"?>\r\n<Relationships xmlns=\"$PACKAGE_NS/relationships\">$inner</Relationships>\n")
+}
+
+fn types(overrides: str) -> testdata.Part {
+    part("[Content_Types].xml", "<?xml version=\"1.0\"?>\r\n<Types xmlns=\"$PACKAGE_NS/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>$overrides</Types>\n")
+}
+
+fn override_for(path: str, kind: str) -> str {
+    "<Override PartName=\"/$path\" ContentType=\"application/vnd.openxmlformats-officedocument.$kind+xml\"/>"
+}
+
+fn xlsx_types(calc: str) -> testdata.Part {
+    types("${override_for("xl/workbook.xml", "spreadsheetml.sheet.main")}\n  $calc\n  <!-- kept -->${override_for("xl/worksheets/Sheet1.xml", "spreadsheetml.worksheet")}")
+}
+
+fn xlsx_links(calc: str) -> testdata.Part {
+    links("xl/_rels/workbook.xml.rels", "${link("rId1", "worksheet", "worksheets/Sheet1.xml")}\n  $calc\n  <!-- kept --><Relationship Id='rId9' Type='$REL/calcChain' Target='calcChain.xml' TargetMode='External' />")
+}
+
+fn xlsx(calc_override: str, calc_link: str) -> Vec<testdata.Part> {
+    [
+        xlsx_types(calc_override),
+        links("_rels/.rels", link("rId1", "officeDocument", "xl/workbook.xml")),
+        part("xl/workbook.xml", "<workbook xmlns=\"$SHEET_NS\" xmlns:r=\"$REL\"><sheets><sheet name=\"Kites\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"),
+        xlsx_links(calc_link),
+        part("xl/worksheets/Sheet1.xml", "<worksheet xmlns=\"$SHEET_NS\"><sheetData><row r=\"1\"><c r=\"A1\"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>"),
+        part("xl/calcChain.xml", "<calcChain xmlns=\"$SHEET_NS\"><c r=\"A1\" i=\"1\"/></calcChain>"),
+    ]
+}
+
+fn slide(text: str) -> str {
+    "<p:sld xmlns:p=\"$SLIDE_NS\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>$text</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+}
+
+fn pptx() -> Vec<testdata.Part> {
+    [
+        types("${override_for("ppt/presentation.xml", "presentationml.presentation.main")}${override_for("ppt/slides/slide1.xml", "presentationml.slide")}${override_for("ppt/slides/slide2.xml", "presentationml.slide")}"),
+        links("_rels/.rels", link("rId1", "officeDocument", "ppt/presentation.xml")),
+        part("ppt/presentation.xml", "<p:presentation xmlns:p=\"$SLIDE_NS\" xmlns:r=\"$REL\"><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId7\"/><p:sldId id=\"257\" r:id=\"rId3\"/></p:sldIdLst></p:presentation>"),
+        links("ppt/_rels/presentation.xml.rels", "${link("rId7", "slide", "slides/slide2.xml")}<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId6", "hyperlink", "#Tin whistles")}${link("rId5", "image", "media/Größe.PNG")}"),
+        part("ppt/slides/slide1.xml", slide("Paper boats")),
+        links("ppt/slides/_rels/slide1.xml.rels", "${link("rId1", "slide", "slide2.xml")}${link("rId2", "image", "../media/Größe.PNG")}"),
+        part("ppt/slides/slide2.xml", slide("Tin whistles")),
+        links("ppt/slides/_rels/slide2.xml.rels", link("rId1", "image", "../media/Größe.PNG")),
+    ]
+}
+
+fn docx() -> Vec<testdata.Part> fails { zip.Error, std.Malformed } {
+    let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "" })?)?
+    let out: Vec<testdata.Part> = []
+    for entry in archive.entries() { out.push(part(entry.path, archive.bytes(entry.path, zip.Options.default())?.to_str()?)) }
+    out
+}
+
+/// A valid deflate stream that no compressor would choose: one block that stores the bytes as they are.
+fn unpacked_deflate(plain: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    out.push_u16_le(plain.len().to_u16())
+    out.push_u16_le(0xFFFF - plain.len().to_u16())
+    out.push_bytes(plain)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Entries take turns at being stored, deflated, and deflated in a way that `zip` never does.
+fn pack(parts: Vec<testdata.Part>) -> zip.Archive fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for i in 0..=parts.len() {
+        let (path, plain) = if i < parts.len() { (parts[i].path.clone(), std.bytes.of_str(parts[i].text)) } else { ("ppt/media/Größe.PNG", PHOTO.to_vec()) }
+        archive.put(path, plain, if i % 3 == 0 { .Stored } else { .Deflated })?
+        let entry = archive.entries()[i].clone()
+        if i % 3 == 2 { entry.raw_compressed = unpacked_deflate(plain) }
+        entry.version_made_by = 0x0314 + i.to_u16()
+        entry.external_attrs = 0x81A4_0000 + i.to_u32()
+        archive.put_entry(move entry)?
+    }
+    archive
+}
+
+fn saved(p: Package) -> Package fails { Fault, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        save_package(p, "saved")?
+        Package.open(std.sys.Fs.read("saved")?)?
+    }
+}
+
+fn entry(archive: zip.Archive, path: str) -> zip.Entry fails { std.NotFound } {
+    let .Some(i) = archive.find(path) else { fail std.NotFound {} }
+    archive.entries()[i].clone()
+}
+
+fn same_entry(label: str, got: zip.Entry, want: zip.Entry) needs { std.test.Asserts } {
+    std.r#test.assert_eq_str(label, got.path, want.path)
+    std.r#test.assert_msg(got.method == want.method, "$label ${want.path} method")
+    std.r#test.assert_eq("$label ${want.path} made by", got.version_made_by, want.version_made_by)
+    std.r#test.assert_eq("$label ${want.path} attributes", got.external_attrs, want.external_attrs)
+    std.r#test.assert_eq("$label ${want.path} crc", got.crc32, want.crc32)
+    std.r#test.assert_msg(got.raw_compressed == want.raw_compressed, "$label ${want.path} compressed bytes")
+}
+
+/// Checks that `got` holds the entries of `was` in order, less `gone`, and that only the parts in `changed` differ, in content alone.
+fn same_but(label: str, got: Package, was: zip.Archive, gone: Vec<str>, changed: Vec<testdata.Part>) needs { std.test.Asserts } fails { Fault, std.Malformed } {
+    let want = [e.clone() for e in was.entries() if !gone.contains(e.path)]
+    std.r#test.assert_eq("$label parts", got.len(), want.len())
+    for i in 0..want.len() {
+        let expected = want[i].clone()
+        for c in changed {
+            if c.path != expected.path { continue }
+            std.r#test.assert_eq_str("$label ${c.path}", got.read_xml(i)?.to_str()?, c.text)
+            expected.crc32 = std.hash.crc32(std.bytes.of_str(c.text))
+            expected.raw_compressed = got.archive.entries()[i].raw_compressed.clone()
+        }
+        same_entry(label, got.archive.entries()[i], expected)
+    }
+}
+
+fn at(p: Package, name: str) -> u64 fails { std.NotFound } {
+    let .Some(i) = p.find(name) else { fail std.NotFound {} }
+    i
+}
+
+test "saving without changes keeps every entry as it was" {
+    for parts in [docx()?, xlsx(CALC_OVERRIDE, CALC_LINK), pptx()] {
+        let was = pack(parts)?
+        same_but(parts[2].path, saved(Package.open(was.to_bytes())?)?, was, [], [])?
+    }
+}
+
+test "replacing a part changes only its content" {
+    for (parts, name) in [(docx()?, "word/document.xml"), (xlsx(CALC_OVERRIDE, CALC_LINK), "xl/workbook.xml"), (pptx(), "ppt/slides/slide2.xml")] {
+        let was = pack(parts)?
+        let p = Package.open(was.to_bytes())?
+        let text = p.read_xml(at(p, name)?)?.to_str()?.replace("</", "<!-- new --></")
+        replace_part(mut p, at(p, name)?, std.bytes.of_str(text))?
+        same_but(name, saved(p)?, was, [], [part(name, text)])?
+    }
+}
+
+test "removing the calculation chain cuts only its own part, Override and relationship" {
+    let kind = "Type=\"$REL/calcChain\""
+    for (label, override, relationship) in [
+        ("plain", CALC_OVERRIDE, CALC_LINK),
+        ("prefix", "<c:Override xmlns:c=\"$PACKAGE_NS/content-types\" PartName=\"/xl/calcChain.xml\" ContentType=\"application/xml\"/>", "<r:Relationship xmlns:r=\"$PACKAGE_NS/relationships\" Id=\"rId2\" $kind Target=\"calcChain.xml\"/>"),
+        ("pair", "<Override PartName=\"/xl/calcChain.xml\" ContentType=\"application/xml\"></Override>", "<Relationship Id=\"a>b\" $kind Target=\"calcChain.xml\"><!-- <Relationship/> --></Relationship >"),
+        ("percent-encoded", "<Override PartName=\"/xl/calc%43hain.xml\" ContentType=\"application/xml\"/>", "<Relationship Id=\"rId2\" $kind Target=\"calc%43hain.xml\"/>"),
+        ("other case", "<Override ContentType='application/xml' PartName='/XL/CalcChain.xml' />", "<Relationship Target='CALCCHAIN.XML' Id='rId2' $kind\n/>"),
+        ("absolute", CALC_OVERRIDE, "<Relationship Id=\"rId2\" $kind Target=\"/xl/calcChain.xml\"/>"),
+        ("parent folder, twice", CALC_OVERRIDE, "<Relationship Id=\"rId2\" $kind Target=\"../xl/calcChain.xml\" TargetMode=\"Internal\"/>$CALC_LINK"),
+    ] {
+        for bom in ["", "\u{FEFF}"] {
+            let parts = [part(x.path, "$bom${x.text}") for x in xlsx(override, relationship)]
+            let was = pack(parts)?
+            let p = Package.open(was.to_bytes())?
+            remove_part(mut p, at(p, "xl/calcChain.xml")?)?
+            same_but(label, saved(p)?, was, ["xl/calcChain.xml"], [part(x.path, "$bom${x.text}") for x in [xlsx_types(""), xlsx_links("")]])?
+        }
+    }
+}
+
+test "removing a slide also removes its .rels part and links from other slides" {
+    let was = pack(pptx())?
+    let p = Package.open(was.to_bytes())?
+    remove_part(mut p, at(p, "ppt/slides/slide2.xml")?)?
+    same_but("slide", saved(p)?, was, ["ppt/slides/slide2.xml", "ppt/slides/_rels/slide2.xml.rels"], [
+        types("${override_for("ppt/presentation.xml", "presentationml.presentation.main")}${override_for("ppt/slides/slide1.xml", "presentationml.slide")}"),
+        links("ppt/_rels/presentation.xml.rels", "<Relationship Id=\"rId4\" Type=\"$REL/slide\" Target=\"slides/slide1.xml\" TargetMode=\"External\"/>${link("rId3", "slide", "/ppt/slides/slide1.xml")}${link("rId6", "hyperlink", "#Tin whistles")}${link("rId5", "image", "media/Größe.PNG")}"),
+        links("ppt/slides/_rels/slide1.xml.rels", link("rId2", "image", "../media/Größe.PNG")),
+    ])?
+}
+
+test "removing a part that nothing names rewrites no other part" {
+    let was = pack(pptx())?
+    was.put("ppt/notes.xml", b"<notes/>", .Deflated)?
+    let p = Package.open(was.to_bytes())?
+    remove_part(mut p, at(p, "ppt/notes.xml")?)?
+    same_but("notes", saved(p)?, was, ["ppt/notes.xml"], [])?
+}
+
+test "relationships are listed in file order without external ones and links inside a part" {
+    let p = Package.open(pack(pptx())?.to_bytes())?
+    let all = ["${r.id} ${r.kind} ${r.target}" for r in p.relationships("ppt/presentation.xml")?]
+    assert all == ["rId7 $REL/slide ppt/slides/slide2.xml", "rId3 $REL/slide ppt/slides/slide1.xml", "rId5 $REL/image ppt/media/Größe.PNG"]
+    assert p.related_all("ppt/presentation.xml", "slide")? == ["ppt/slides/slide2.xml", "ppt/slides/slide1.xml"]
+    assert p.related("ppt/presentation.xml", "slide")? == .Some("ppt/slides/slide2.xml")
+    assert p.related_all("", "officeDocument")? == ["ppt/presentation.xml"]
+    assert p.relationships("ppt/media/Größe.PNG")?.is_empty()
+}
+
+test "a package that an edit broke never reaches the file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.Fs.write("out/book.xlsx", b"old".to_vec())?
+        let good = Package.open(pack(xlsx(CALC_OVERRIDE, CALC_LINK))?.to_bytes())?
+        let bad_xml = Package.open(good.archive.to_bytes())?
+        replace_part(mut bad_xml, at(bad_xml, "xl/worksheets/Sheet1.xml")?, b"<worksheet>")?
+        let no_main = Package.open(good.archive.to_bytes())?
+        remove_part(mut no_main, at(no_main, "xl/workbook.xml")?)?
+        for (p, want) in [(bad_xml, FaultKind.BadXml), (no_main, FaultKind.MissingPart)] {
+            let kind: Option<FaultKind> = try {
+                save_package(p, "out/book.xlsx")?
+                .None
+            } catch {
+                Fault { kind, .. } => .Some(kind),
+                _ => ?,
+            }
+            assert kind == .Some(want)
+            assert std.sys.Fs.read("out/book.xlsx")? == b"old".to_vec()
+            assert std.sys.Fs.list("out")?.len() == 1
+        }
+        save_package(good, "out/book.xlsx")?
+        assert std.sys.Fs.read("out/book.xlsx")? == good.archive.to_bytes()
+        assert std.sys.Fs.list("out")?.len() == 1
+    }
+}
+
+test "removing a part that UTF-16 relationships name fails and changes nothing" {
+    let was = pack(xlsx(CALC_OVERRIDE, CALC_LINK))?
+    let wide: Vec<u8> = [0xFF, 0xFE]
+    for byte in std.bytes.of_str(xlsx_links(CALC_LINK).text) {
+        wide.push(byte)
+        wide.push(0)
+    }
+    was.put("xl/_rels/workbook.xml.rels", wide, .Deflated)?
+    let p = Package.open(was.to_bytes())?
+    let index = at(p, "xl/calcChain.xml")?
+    let part = try {
+        remove_part(mut p, index)?
+        "none"
+    } catch { Fault { part, .. } => part }
+    assert part == "xl/_rels/workbook.xml.rels"
+    assert p.archive.to_bytes() == was.to_bytes()
+}

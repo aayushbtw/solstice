@@ -14,6 +14,9 @@ pub struct Fault { pub kind: FaultKind, pub part: str = "", pub why: str }
 /// A zip package. The archive keeps every part's compressed bytes.
 pub struct Package { archive: zip.Archive }
 
+/// A link inside the package. `kind` is the full Type address and `target` is the part's name.
+pub struct Relationship { pub id: str, pub kind: str, pub target: str }
+
 fn limits(part_bytes: u64) -> zip.Options {
     zip.Options {
         max_entries: MAX_PARTS, max_archive_bytes: MAX_FILE_BYTES, max_inflated_bytes: MAX_TOTAL_BYTES,
@@ -42,7 +45,7 @@ pub fn Package.open(data: [u8]) -> Package fails { Fault } {
     if data.starts_with(b"\xD0\xCF\x11\xE0") {
         fail Fault { kind: .BadZip, why: "The file is not a zip. It is an older Office file such as .doc, or it is protected by a password." }
     }
-    if !data.starts_with(b"PK") { fail Fault { kind: .BadZip, why: "The file is not a zip, so it is not a .docx file." } }
+    if !data.starts_with(b"PK") { fail Fault { kind: .BadZip, why: "The file is not a zip, so it is not an Office file." } }
     let archive = try { zip.Archive.from_bytes_with(data, limits(MAX_TOTAL_BYTES))? } catch { e => fail zip_fault(e, "") }
     Package { archive }
 }
@@ -109,27 +112,124 @@ pub fn Package.verify(p: Package, index: u64) fails { Fault } {
     let _ = p.read_up_to(index, MAX_TOTAL_BYTES)?
 }
 
-/// The name of the first part that `source` links to with this kind of relationship. The package itself is source "".
-pub fn Package.related(p: Package, source: str, kind: str) -> Option<str> fails { Fault } {
-    let slash = std.text.rfind(source, "/") ?? 0
-    let folder = source[0..slash]
-    let base = if slash == 0 { source.clone() } else { source[slash + 1..].clone() }
-    let path = if folder == "" { "_rels/$base.rels" } else { "$folder/_rels/$base.rels" }
-    let .Some(index) = p.find(path) else { return .None }
+fn folder_of(name: str) -> str { name[0..std.text.rfind(name, "/") ?? 0].clone() }
+
+fn rels_of(source: str) -> str {
+    let folder = folder_of(source)
+    if folder == "" { "_rels/$source.rels" } else { "$folder/_rels/${source[folder.len() + 1..]}.rels" }
+}
+
+/// The part that a Relationship element in a part of `folder` links to, or None for any other element, an external link or a link to a place in the same part.
+fn linked(tag: Tag, folder: str) -> Option<str> {
+    if !tag.named(.Relationships, "Relationship") || tag.attr(.None, "TargetMode") == "External" { return .None }
+    let target = tag.attr(.None, "Target")
+    if target.starts_with("#") { return .None }
+    let full = if target.starts_with("/") { target[1..].clone() } else { "$folder/$target" }
+    .Some(std.path.normalize_in(.Posix, if full.starts_with("/") { full[1..].clone() } else { full }))
+}
+
+/// The relationships of `source` to other parts, in file order. The package itself is source "".
+pub fn Package.relationships(p: Package, source: str) -> Vec<Relationship> fails { Fault } {
+    let out: Vec<Relationship> = []
+    let .Some(index) = p.find(rels_of(source)) else { return out }
+    let folder = folder_of(source)
     let reader = Reader.new(p.name(index), p.read_xml(index)?)?
     while true {
         match reader.next()? {
-            .End => return .None,
-            .Open => {
+            .End => break,
+            .Open => if linked(reader.tag(), folder) is .Some(target) {
                 let tag = reader.tag()
-                if !tag.named(.Relationships, "Relationship") || tag.attr(.None, "TargetMode") == "External" { continue }
-                if !tag.attr(.None, "Type").ends_with("/relationships/$kind") { continue }
-                let target = tag.attr(.None, "Target")
-                let full = if target.starts_with("/") { target[1..].clone() } else { "$folder/$target" }
-                return .Some(std.path.normalize_in(.Posix, if full.starts_with("/") { full[1..].clone() } else { full }))
+                out.push(Relationship { id: tag.attr(.None, "Id").to_owned(), kind: tag.attr(.None, "Type").to_owned(), target })
             },
             .Close | .Text { .. } => {},
         }
     }
-    .None
+    out
+}
+
+/// The names of all parts that `source` links to with this kind of relationship, in file order.
+pub fn Package.related_all(p: Package, source: str, kind: str) -> Vec<str> fails { Fault } {
+    [r.target.clone() for r in p.relationships(source)? if r.kind.ends_with("/relationships/$kind")]
+}
+
+/// The first of `related_all`.
+pub fn Package.related(p: Package, source: str, kind: str) -> Option<str> fails { Fault } {
+    p.related_all(source, kind)?.get_cloned(0)
+}
+
+/// Gives a part new content. Its name, position, compression method and attributes stay.
+priv fn replace_part(mut p: Package, index: u64, data: [u8]) fails { Fault } {
+    let old = p.archive.entries()[index].clone()
+    try {
+        p.archive.put(old.path, data, old.method)?
+        // `put` resets these two fields.
+        let entry = p.archive.entries()[index].clone()
+        entry.version_made_by = old.version_made_by
+        entry.external_attrs = old.external_attrs
+        p.archive.put_entry(move entry)?
+    } catch { e => fail zip_fault(e, old.path) }
+}
+
+/// The part's bytes without the elements that `doomed` picks, or None when it picks none.
+priv fn Package.without(p: Package, index: u64, doomed: Tag -> bool) -> Option<Vec<u8>> fails { Fault } {
+    let part = p.read_xml(index)?
+    let data = part.view_of()
+    let bom: u64 = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let reader = Reader.new(p.name(index), part.clone())?
+    let out = std.bytes.Bytes.new()
+    let copied: u64 = 0
+    let cutting: u64 = 0
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if cutting == 0 && doomed(reader.tag()) {
+                if data.starts_with(b"\xFF\xFE") || data.starts_with(b"\xFE\xFF") {
+                    fail Fault { kind: .BadXml, part: p.name(index), why: "The XML is UTF-16. Solstice can only change UTF-8 XML." }
+                }
+                cutting = reader.depth()
+                // A raw < cannot occur inside a tag, so the last one starts it.
+                let tag = data[copied..bom + reader.scanner.offset()]
+                out.push_bytes(tag[0..std.bytes.rfind_byte(tag, '<') ?? 0])
+            },
+            .Close => if reader.depth() == cutting {
+                copied = bom + reader.scanner.offset()
+                cutting = 0
+            },
+            .Text { .. } => {},
+        }
+    }
+    if copied == 0 { return .None }
+    out.push_bytes(data[copied..])
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Removes a part, its .rels part, its Override and every relationship to it. Later indexes shift, so `Opened.roots` goes stale.
+/// The caller handles elements that used a removed relationship's id, and parts that only this part linked to.
+priv fn remove_part(mut p: Package, index: u64) fails { Fault } {
+    let name = p.name(index)
+    let gone: Vec<str> = [same_name("/$name"), same_name("/${rels_of(name)}")]
+    let edits: Vec<(u64, Vec<u8>)> = []
+    for i in 0..p.len() {
+        let part = same_name("/${p.name(i)}")
+        if gone.contains(part) { continue }
+        let cut: Option<Vec<u8>> = if part == "/[content_types].xml" {
+            p.without(i, { tag => tag.named(.ContentTypes, "Override") && gone.contains(same_name(tag.attr(.None, "PartName"))) })?
+        } else if part.ends_with(".rels") && folder_of(part).ends_with("/_rels") {
+            let folder = folder_of(folder_of(p.name(i)))
+            p.without(i, { tag => if linked(tag, folder) is .Some(target) { gone.contains(same_name("/$target")) } else { false } })?
+        } else { .None }
+        if cut is .Some(data) { edits.push((i, data)) }
+    }
+    let rels = p.find(rels_of(name))
+    for (i, data) in edits { replace_part(mut p, i, data)? }
+    if rels is .Some(i) { let _ = p.archive.remove(p.name(i)) }
+    let _ = p.archive.remove(name)
+}
+
+/// Writes the package to `path` only if the exact bytes to be written pass `open`.
+/// The `zip` package dates every entry 1980-01-01 and drops zip extra fields, internal attributes and comments.
+priv fn save_package(p: Package, path: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let data = p.archive.to_bytes()
+    let _ = open(data)?
+    std.sys.Fs.write_atomic(path, data)?
 }
