@@ -1,0 +1,19 @@
+{
+  "format": "word/1",
+  "title": "Garden plan",
+  "language": "en-GB",
+  "accent": "#0A5C36",
+  "content": [
+    {"type": "page_break"},
+    {"type": "heading", "level": 1, "text": "Beds"},
+    {"type": "paragraph", "text": "There are three beds, and each has its own soil."},
+    {"type": "heading", "level": 2, "text": "North bed"},
+    {"type": "heading", "level": 3, "text": "Herbs"},
+    {"type": "heading", "level": 4, "text": "Mint"},
+    {"type": "paragraph", "text": "Mint stays in its pot."},
+    {"type": "page_break"},
+    {"type": "paragraph", "text": "This paragraph starts a page."},
+    {"type": "heading", "level": 1, "text": "Paths"},
+    {"type": "paragraph", "text": "The path is gravel."}
+  ]
+}

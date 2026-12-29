@@ -149,12 +149,12 @@ fn same_file(a: str, a_stat: std.sys.Stat, b: str, b_stat: std.sys.Stat) -> bool
     std.path.normalize(a) == std.path.normalize(b)
 }
 
-/// Refuses an OUT that `edit` must not replace, and returns the mode of IN, or 0 when IN cannot be found.
-fn check_paths(job: Job) -> u16 needs { std.sys.Fs } fails { BadArguments } {
-    let input = followed(job.file)
-    if followed(job.out) is .Some(out) {
-        if input is .Some(it) && same_file(job.file, it, job.out, out) { fail bad_edit("${job.out} is the input file. Give -o another name.") }
-        if !(out.kind is .File) { fail bad_edit("${job.out} exists and is not a regular file.") }
+/// Refuses an OUT that a command must not replace, and returns the mode of IN, or 0 when IN cannot be found.
+fn check_paths(file: str, path: str, usage: str) -> u16 needs { std.sys.Fs } fails { BadArguments } {
+    let input = followed(file)
+    if followed(path) is .Some(out) {
+        if input is .Some(it) && same_file(file, it, path, out) { fail BadArguments { why: "$path is the input file. Give -o another name.", usage: usage.clone() } }
+        if !(out.kind is .File) { fail BadArguments { why: "$path exists and is not a regular file.", usage: usage.clone() } }
     }
     if input is .Some(it) { it.mode } else { 0 }
 }
@@ -289,6 +289,6 @@ fn edit_file(job: Job, mode: u16) -> EditReport needs { std.sys.Fs } {
 
 fn edit_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
     let job = parse_edit(args)?
-    let report = edit_file(job, check_paths(job)?)
+    let report = edit_file(job, check_paths(job.file, job.out, EDIT_USAGE)?)
     Output { text: if job.json { report.json() } else { report.text() }, exit: report.exit }
 }

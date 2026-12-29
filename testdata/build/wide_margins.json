@@ -1,0 +1,11 @@
+{
+  "format": "word/1",
+  "title": "Haus am See",
+  "subtitle": "Ein kurzer Brief",
+  "language": "de-CH",
+  "theme": "classic",
+  "page": {"margins": "wide"},
+  "content": [
+    {"type": "paragraph", "text": "Das Haus steht am Ufer."}
+  ]
+}

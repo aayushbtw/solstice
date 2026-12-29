@@ -137,6 +137,78 @@ Excel refusal kinds:
 
 Solstice does not evaluate formulas yet, so a new formula has no value until Excel or another program calculates the workbook. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
 
+## `build`
+
+```sh
+./solstice build IN.json -o OUT.docx [--json]
+```
+
+Builds a new `.docx` file from a UTF-8 JSON description.
+
+`OUT` must end in `.docx` (case-insensitive) and cannot be the same file as `IN` or an existing non-regular file. Solstice replaces an existing `OUT` only after a successful build, and writes `OUT` with the permissions of `IN`.
+
+Example description:
+
+```json
+{
+  "format": "word/1",
+  "title": "Harbour survey",
+  "subtitle": "North pier, May 2026",
+  "language": "en-GB",
+  "theme": "clean",
+  "content": [
+    {"type": "heading", "level": 1, "text": "Findings"},
+    {"type": "paragraph", "text": [
+      "The north wall is ",
+      {"text": "dry", "bold": true},
+      "."
+    ]}
+  ]
+}
+```
+
+Document fields:
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `format` | Yes | `"word/1"`. |
+| `title` | Yes | Plain string without line breaks. Shown in the Title style when `show_title` is `true` and stored in document properties. |
+| `show_title` | No | Boolean. Defaults to `true`. Must be `true` when `subtitle` is set. |
+| `subtitle` | No | String or list of spans without line breaks. Shown under the title in the Subtitle style. |
+| `language` | Yes | BCP 47 tag for a left-to-right language and script, such as `"en-GB"` or `"de"`. |
+| `theme` | No | `"clean"` (default) or `"classic"`. |
+| `accent` | No | `#RRGGBB` hex colour with a contrast ratio of at least 4.5 on `#F2F2F2`. |
+| `page` | No | Object with optional `size` (`"A4"` default, `"Letter"`), `orientation` (`"portrait"` default, `"landscape"`), and `margins` (`"normal"` default, `"narrow"`, `"wide"`). |
+| `content` | Yes | Non-empty list of blocks. |
+
+Blocks supported today:
+
+| Block | Fields | Notes |
+| --- | --- | --- |
+| `heading` | `type`, `level`, `text` | `level` is `1` to `4`. The first heading must be level `1`, and levels cannot skip a step. `text` is a string or list of spans without line breaks. |
+| `paragraph` | `type`, `text` | `text` is a string or list of spans. Single `\n` line breaks are allowed. Empty lines are refused. |
+| `page_break` | `type` | Starts the next block on a new page. Refused at the start of an empty page, after another `page_break`, or at the end of `content`. |
+
+Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including lists, tables, images, links, footnotes, quotes, code blocks, headers, footers, and tables of contents.
+
+Where spans are allowed (`subtitle`, `heading.text`, and `paragraph.text`), `text` accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+
+Exit codes:
+
+- `0` means `OUT` was written.
+- `1` means the description had mistakes or the finished file would be too large (`OUT` was not written).
+- `2` means `IN` could not be read or parsed as JSON, `IN` was too large or nested too deeply, `OUT` could not be written, the build would have made a broken file, or the arguments were wrong.
+
+JSON fields:
+
+- `schema`, `file`, `output`, `exit`: format version (`1`), input path, output path, and exit status.
+- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, excluding the title and subtitle). Absent when nothing was written.
+- `problems`: items with `kind`, `at` (path in the description such as `content[0].text`, or `""` for the whole file), optional 1-based `line`, `message`, and `fix`.
+- `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
+- `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown) and `fonts` (names the fonts used and states that none are embedded).
+
+Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, and `too_large`. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB or nests deeper than 100 levels, and exits `1` when the finished file would be too large to read back.
+
 ## `diff`
 
 ```sh

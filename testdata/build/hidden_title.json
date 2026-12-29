@@ -1,0 +1,14 @@
+{
+  "format": "word/1",
+  "title": "Bakery price list",
+  "show_title": false,
+  "language": "en-US",
+  "theme": "classic",
+  "accent": "#1F4E79",
+  "page": {"size": "Letter", "orientation": "landscape", "margins": "narrow"},
+  "content": [
+    {"type": "paragraph", "text": "All prices are per loaf."},
+    {"type": "heading", "level": 1, "text": "Bread"},
+    {"type": "paragraph", "text": "Rye is 4 dollars."}
+  ]
+}

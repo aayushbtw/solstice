@@ -1,0 +1,157 @@
+namespace solstice
+
+const BUILD_USAGE: str = "usage: solstice build IN.json -o OUT.docx [--json]"
+
+/// `at` is a place in the description such as `content[3].text`, or "" for the whole file.
+@derive(std.Json) pub struct BuildProblem {
+    pub kind: str
+    pub at: str = ""
+    @std.Json(omit_empty) pub line: Option<u64> = .None
+    pub message: str
+    pub fix: str
+}
+
+fn BuildProblem.text(p: BuildProblem) -> str {
+    let place = if p.at == "" { "" } else { " ${p.at}" }
+    if p.line is .Some(n) { place.push(" line $n") }
+    "${p.kind}$place: ${p.message} Fix: ${p.fix}"
+}
+
+@derive(std.Json) pub struct BuildReport {
+    pub schema: u64 = 1
+    pub file: str
+    pub output: str
+    pub exit: u8 = 0
+    /// Absent when nothing was written.
+    @std.Json(omit_empty) pub built: Option<BuildCounts> = .None
+    pub problems: Vec<BuildProblem> = []
+    /// How many mistakes `problems` leaves out.
+    @std.Json(omit_empty) pub more_problems: Option<u64> = .None
+    pub not_checked: Vec<NotChecked> = []
+}
+
+pub fn BuildReport.text(r: BuildReport) -> str {
+    let lines = [p.text() for p in r.problems]
+    for n in r.not_checked { lines.push(n.line()) }
+    lines.push(if r.built is .Some(counts) { "${r.output}: written. ${counts.line()}" } else { "${r.file}: not built, ${counted_problems(r.problems.len() + (r.more_problems ?? 0))}." })
+    text_of_lines(lines)
+}
+
+pub fn BuildReport.json(r: BuildReport) -> str { "${std.json.encode_pretty(r)}\n" }
+
+struct BuildJob { file: str, out: str, json: bool }
+
+fn bad_build(why: str) -> BadArguments { BadArguments { why: why.clone(), usage: BUILD_USAGE } }
+
+fn parse_build(args: Vec<str>) -> BuildJob fails { BadArguments } {
+    let file: Option<str> = .None
+    let out: Option<str> = .None
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        match word {
+            "-o" => {
+                let .Some(value) = args.get_cloned(i) else { fail bad_build("-o needs a value.") }
+                if out.is_some() { fail bad_build("-o is given twice.") }
+                if value == "" { fail bad_build("The OUT of -o is empty.") }
+                if !std.text.ascii_lower_str(value).ends_with(".docx") { fail bad_build("The OUT of -o must end in .docx, and $value does not.") }
+                out = .Some(value)
+                i += 1
+            },
+            "--json" => json = true,
+            _ => {
+                if word.starts_with("-") { fail bad_build("There is no option $word.") }
+                if file.is_some() { fail bad_build("build needs one input file, not two.") }
+                if word == "" { fail bad_build("The name of the input file is empty.") }
+                file = .Some(word)
+            },
+        }
+    }
+    let .Some(input) = file else { fail bad_build("No input file was given.") }
+    let .Some(output) = out else { fail bad_build("No -o OUT was given.") }
+    BuildJob { file: input, out: output, json }
+}
+
+priv fn stop_build(mut r: BuildReport, exit: u8, kind: str, message: str, fix: str) {
+    r.exit = exit
+    r.problems.push(BuildProblem { kind: kind.clone(), message: message.clone(), fix: fix.clone() })
+}
+
+priv fn stop_for_fault(mut r: BuildReport, fault: Fault) {
+    if fault.kind is .TooLarge {
+        stop_build(mut r, 1, "too_large", "The finished file would be too large to read back. ${fault.why}", "Split the content into several documents.")
+    } else {
+        stop_build(mut r, 2, "broken_build", "Solstice's build would have made a broken file, so nothing was written. ${fault.why}", "Report this as a bug in Solstice.")
+    }
+}
+
+priv fn mistake_problem(m: Mistake) -> BuildProblem {
+    BuildProblem { kind: m.kind.name(), at: m.at.clone(), line: .Some(m.line), message: m.message.clone(), fix: m.fix.clone() }
+}
+
+priv fn read_description(mut r: BuildReport, data: [u8]) -> Option<solstice.word.Document> {
+    let d = Description.parse(data) catch {
+        mistake => {
+            r.exit = 2
+            r.problems.push(mistake_problem(mistake))
+            return .None
+        },
+    }
+    let doc = solstice.word.read_document(mut d)
+    if doc is .None {
+        r.exit = 1
+        r.problems = [mistake_problem(m) for m in d.mistakes()]
+        let more = d.count() - r.problems.len()
+        if more > 0 { r.more_problems = .Some(more) }
+    }
+    doc
+}
+
+priv fn finish_build(mut r: BuildReport, word: BuiltWord, mode: u16) needs { std.sys.Fs } {
+    try { save_package(word.package, r.output, mode)? } catch {
+        std.sys.IoError { kind, .. } => {
+            stop_build(mut r, 2, "not_writable", "Writing ${r.output} failed: ${kind.message()}.", "Check that its folder exists, that you may write there, and that the disk has space.")
+            return
+        },
+        Fault { kind, part, why } => {
+            stop_for_fault(mut r, Fault { kind, part, why })
+            return
+        },
+    }
+    r.built = .Some(word.counts.clone())
+    r.not_checked = [
+        NotChecked { check: "layout", reason: "Word lays out the pages, so page breaks and page count are unknown." },
+        NotChecked { check: "fonts", reason: "The file uses ${std.text.join(word.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." },
+    ]
+}
+
+fn build_file(job: BuildJob, mode: u16) -> BuildReport needs { std.sys.Fs } {
+    let report = BuildReport { file: job.file.clone(), output: job.out.clone() }
+    let data = read_file(job.file) catch {
+        Unreadable { why } => {
+            stop_build(mut report, 2, "unreadable", why, "Give the path of a JSON file that you may read.")
+            return report
+        },
+    }
+    let .Some(doc) = read_description(mut report, data) else { return report }
+    let word = try { build_word(doc)? } catch {
+        Fault { kind, part, why } => {
+            stop_for_fault(mut report, Fault { kind, part, why })
+            return report
+        },
+        Refused { why } => {
+            stop_for_fault(mut report, Fault { kind: .BadXml, why })
+            return report
+        },
+    }
+    finish_build(mut report, word, mode)
+    report
+}
+
+fn build_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let job = parse_build(args)?
+    let report = build_file(job, check_paths(job.file, job.out, BUILD_USAGE)?)
+    Output { text: if job.json { report.json() } else { report.text() }, exit: report.exit }
+}

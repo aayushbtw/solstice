@@ -1,6 +1,6 @@
 namespace solstice
 
-const USAGE: str = "$CHECK_USAGE\n$EDIT_USAGE\n$DIFF_USAGE"
+const USAGE: str = "$CHECK_USAGE\n$EDIT_USAGE\n$DIFF_USAGE\n$BUILD_USAGE"
 
 pub struct Output { pub text: str, pub exit: u8 }
 
@@ -14,6 +14,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             "check" => check_command(rest)?,
             "edit" => edit_command(rest)?,
             "diff" => diff_command(rest)?,
+            "build" => build_command(rest)?,
             "" => fail BadArguments { why: "No command was given.", usage: USAGE },
             other => fail BadArguments { why: "There is no command $other.", usage: USAGE },
         }

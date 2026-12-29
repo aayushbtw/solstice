@@ -1,0 +1,261 @@
+namespace solstice
+
+const GOOD_JSON: str = """
+    {"format": "word/1", "title": "Kite club", "language": "en-GB", "content": [
+      {"type": "heading", "level": 1, "text": "Knots"},
+      {"type": "paragraph", "text": ["Use ", {"text": "tie", "code": true}, "."]},
+      {"type": "paragraph", "text": "Pull it tight."}
+    ]}
+    """
+
+const BAD_JSON: str = """
+    {"format": "word/1", "title": "Kite club", "language": "en-GB", "content": [
+      {"type": "heading", "level": 2, "text": "Knots"},
+      {"type": "paragraph"}
+    ]}
+    """
+
+const BUILT_TEXT: str = """
+    not checked: layout: Word lays out the pages, so page breaks and page count are unknown.
+    not checked: fonts: The file uses Calibri and Consolas. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another.
+    out.docx: written. A4 portrait, 1 heading, 2 paragraphs.
+
+    """
+
+const BUILT_JSON: str = """
+    {
+      "schema": 1,
+      "file": "in.json",
+      "output": "out.docx",
+      "exit": 0,
+      "built": {
+        "page_size": "A4",
+        "orientation": "portrait",
+        "headings": 1,
+        "paragraphs": 2
+      },
+      "problems": [],
+      "not_checked": [
+        {
+          "check": "layout",
+          "reason": "Word lays out the pages, so page breaks and page count are unknown."
+        },
+        {
+          "check": "fonts",
+          "reason": "The file uses Calibri and Consolas. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another."
+        }
+      ]
+    }
+
+    """
+
+const REFUSED_BUILD_TEXT: str = """
+    heading_order content[0].level line 2: The first heading must be level 1, not 2. Fix: Write "level": 1 instead.
+    missing_field content[1] line 3: This paragraph needs the field "text". Fix: Add "text": "The north wall is dry." with your own value.
+    in.json: not built, 2 problems.
+
+    """
+
+const REFUSED_BUILD_JSON: str = """
+    {
+      "schema": 1,
+      "file": "in.json",
+      "output": "out.docx",
+      "exit": 1,
+      "problems": [
+        {
+          "kind": "heading_order",
+          "at": "content[0].level",
+          "line": 2,
+          "message": "The first heading must be level 1, not 2.",
+          "fix": "Write \\"level\\": 1 instead."
+        },
+        {
+          "kind": "missing_field",
+          "at": "content[1]",
+          "line": 3,
+          "message": "This paragraph needs the field \\"text\\".",
+          "fix": "Add \\"text\\": \\"The north wall is dry.\\" with your own value."
+        }
+      ],
+      "not_checked": []
+    }
+
+    """
+
+fn build_job(file: str, out: str) -> BuildJob { BuildJob { file: file.clone(), out: out.clone(), json: false } }
+
+fn build_kinds(r: BuildReport) -> Vec<str> { [p.kind.clone() for p in r.problems] }
+
+test "every description in testdata/build gives the file beside it, and that file is good" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let out = "${dir.path()}/out.docx"
+        let names = [e.name.clone() for e in std.sys.Fs.list(testdata.BUILD_ROOT)?]
+        assert !names.is_empty()
+        for name in names {
+            let is_file = name.ends_with(".docx")
+            std.r#test.assert_msg(is_file || name.ends_with(".json"), "$name is not a description or a built file")
+            let twin = if is_file { name.replace(".docx", ".json") } else { name.replace(".json", ".docx") }
+            std.r#test.assert_msg(names.contains(twin), "$name has no $twin. Run blood run solstice.testdata.main")
+            if is_file { continue }
+            let report = build_file(build_job("${testdata.BUILD_ROOT}/$name", out), 0)
+            std.r#test.assert_msg(report.exit == 0, report.text())
+            let data = std.sys.Fs.read(out)?
+            std.r#test.assert_msg(data == std.sys.Fs.read("${testdata.BUILD_ROOT}/$twin")?, "$twin is out of date. Run blood run solstice.testdata.main")
+            std.r#test.assert_eq_str(name, std.text.join(file_checks(data), "\n"), "")
+            assert check(twin, data).exit == 0
+        }
+    }
+}
+
+test "a build writes OUT and reports the counts, as text and as JSON" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.json", std.bytes.of_str(GOOD_JSON))?
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        assert run(["build", "in.json", "-o", "out.docx"]) == 0
+        std.r#test.assert_eq_str("text", std.sys.Stdio.Capture.stdout_text()?, BUILT_TEXT)
+        let first = std.sys.Fs.read("out.docx")?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["build", "--json", "-o", "out.docx", "in.json"]) == 0
+        std.r#test.assert_eq_str("json", std.sys.Stdio.Capture.stdout_text()?, BUILT_JSON)
+        assert std.sys.Fs.read("out.docx")? == first && std.sys.Fs.list(".")?.len() == 2
+        assert run(["build", "in.json", "-o", "Loud.DOCX"]) == 0
+        assert std.sys.Fs.read("Loud.DOCX")? == first
+    }
+}
+
+test "fonts names Consolas only when there is code" {
+    let plain = build_text(describe("", r#"{"type": "paragraph", "text": "a"}"#))?
+    assert plain.fonts == ["Calibri"]
+    let coded = build_text(describe("\"theme\": \"classic\", ", r#"{"type": "paragraph", "text": [{"text": "a", "code": true}, {"text": "b", "code": true}]}"#))?
+    assert coded.fonts == ["Georgia", "Consolas"]
+}
+
+test "mistakes exit 1 with every one of them, and OUT stays as it was" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.json", std.bytes.of_str(BAD_JSON))?
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        assert run(["build", "in.json", "-o", "out.docx"]) == 1
+        std.r#test.assert_eq_str("text", std.sys.Stdio.Capture.stdout_text()?, REFUSED_BUILD_TEXT)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["build", "in.json", "-o", "out.docx", "--json"]) == 1
+        std.r#test.assert_eq_str("json", std.sys.Stdio.Capture.stdout_text()?, REFUSED_BUILD_JSON)
+        assert std.sys.Fs.read("out.docx")? == b"old".to_vec() && std.sys.Fs.list(".")?.len() == 2
+    }
+}
+
+test "mistakes over the first 1,000 are counted" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("in.json", std.bytes.of_str(describe("", std.text.join(["{\"type\": \"paragraph\"}" for _ in 0..1_002], ","))))?
+        let report = build_file(build_job("in.json", "out.docx"), 0)
+        assert report.exit == 1 && report.problems.len() == 1_000 && report.more_problems == .Some(2)
+        assert report.text().ends_with("\nin.json: not built, 1002 problems.\n") && report.json().contains("\"more_problems\": 2,")
+        assert !std.sys.Fs.exists("out.docx")?
+    }
+}
+
+test "input that cannot be read, input that is not JSON and an OUT that cannot be written exit 2" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("good.json", std.bytes.of_str(GOOD_JSON))?
+        std.sys.Fs.write("cut.json", b"{\n\"format\": ".to_vec())?
+        std.sys.Fs.write("deep.json", std.bytes.of_str("[".repeat(101)))?
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        let cases: Vec<(str, str, str, Option<u64>)> = [
+            ("missing.json", "out.docx", "unreadable", .None),
+            ("cut.json", "out.docx", "not_json", .Some(2)),
+            ("deep.json", "out.docx", "too_large", .Some(1)),
+            ("good.json", "gone/out.docx", "not_writable", .None),
+        ]
+        for (file, out, kind, line) in cases {
+            let report = build_file(build_job(file, out), 0)
+            std.r#test.assert_msg(report.exit == 2 && build_kinds(report) == [kind.clone()] && report.problems[0].line == line, report.text())
+            assert report.built is .None && report.not_checked.is_empty() && report.text().ends_with("$file: not built, 1 problem.\n")
+        }
+        assert std.sys.Fs.read("out.docx")? == b"old".to_vec() && std.sys.Fs.list(".")?.len() == 4
+    }
+}
+
+test "a problem of the whole file has no line" {
+    let report = new_build()
+    stop_build(mut report, 2, "unreadable", "It is gone.", "Find it.")
+    assert report.text() == "unreadable: It is gone. Fix: Find it.\nin.json: not built, 1 problem.\n"
+    assert !report.json().contains("\"line\"") && report.json().contains("\"at\": \"\"") && !report.json().contains("built") && !report.json().contains("more_problems")
+}
+
+test "a result that is too large is for the author to fix, and any other fault is a bug" {
+    for (kind, exit, name, fix) in [
+        (FaultKind.TooLarge, 1u8, "too_large", "Split the content into several documents."),
+        (.TooDeep, 2, "broken_build", "Report this as a bug in Solstice."),
+        (.BadXml, 2, "broken_build", "Report this as a bug in Solstice."),
+        (.BadZip, 2, "broken_build", "Report this as a bug in Solstice."),
+        (.MissingPart, 2, "broken_build", "Report this as a bug in Solstice."),
+    ] {
+        let report = new_build()
+        stop_for_fault(mut report, Fault { kind, why: "Why." })
+        assert report.exit == exit && build_kinds(report) == [name.clone()] && report.problems[0].fix == fix && report.problems[0].message.ends_with(" Why.")
+    }
+}
+
+test "a built file that does not open is not written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("out.docx", b"old".to_vec())?
+        let word = build_text(GOOD_JSON)?
+        replace_part(mut word.package, at(word.package, "word/document.xml")?, b"<w:document>")?
+        let report = new_build()
+        finish_build(mut report, word, 0)
+        assert report.exit == 2 && build_kinds(report) == ["broken_build"] && report.built is .None && report.not_checked.is_empty()
+        assert std.sys.Fs.read("out.docx")? == b"old".to_vec() && std.sys.Fs.list(".")?.len() == 1
+    }
+}
+
+test "bad build arguments exit 2 with the reason and the usage on stderr" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.json", std.bytes.of_str(GOOD_JSON))?
+        std.sys.Fs.write("in.docx", std.bytes.of_str(GOOD_JSON))?
+        std.sys.Fs.make_dir_all("folder.docx")?
+        let cases: Vec<(Vec<str>, str)> = [
+            ([], "No input file was given."),
+            (["-o", "out.docx"], "No input file was given."),
+            (["in.json"], "No -o OUT was given."),
+            (["in.json", "-o"], "-o needs a value."),
+            (["in.json", "-o", ""], "The OUT of -o is empty."),
+            (["in.json", "-o", "a.docx", "-o", "b.docx"], "-o is given twice."),
+            (["in.json", "-o", "out.doc"], "The OUT of -o must end in .docx, and out.doc does not."),
+            (["in.json", "-o", "--json"], "The OUT of -o must end in .docx, and --json does not."),
+            (["in.json", "b.json", "-o", "out.docx"], "build needs one input file, not two."),
+            (["", "-o", "out.docx"], "The name of the input file is empty."),
+            (["in.json", "--theme", "-o", "out.docx"], "There is no option --theme."),
+            (["in.docx", "-o", "./in.docx"], "./in.docx is the input file. Give -o another name."),
+            (["in.json", "-o", "folder.docx"], "folder.docx exists and is not a regular file."),
+        ]
+        for (args, why) in cases {
+            let words: Vec<str> = ["build"]
+            for arg in args { words.push(arg.clone()) }
+            std.sys.Stdio.Capture.clear_stderr()
+            std.r#test.assert_eq(why, run(words), 2)
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\n$BUILD_USAGE\n")
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == "" && std.sys.Fs.list(".")?.len() == 3
+    }
+}
+
+test "a link to the description is refused as OUT, and OUT gets the permissions of IN" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        let file = std.sys.AtomicFile.create("$path/in", 0o600u32)?
+        std.sys.AtomicFile.commit(move file)?
+        std.sys.Fs.write("$path/in", std.bytes.of_str(GOOD_JSON))?
+        std.sys.Fs.symlink("in", "$path/soft.docx")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$path/in"), std.path.OsPath.from_str("$path/hard.docx"))?
+        for name in ["soft.docx", "hard.docx"] {
+            let why = try { build_command(["$path/in", "-o", "$path/$name"])?.text } catch { BadArguments { why, .. } => why }
+            std.r#test.assert_eq_str(name, why, "$path/$name is the input file. Give -o another name.")
+        }
+        assert build_command(["$path/in", "-o", "$path/out.docx"])?.exit == 0
+        assert std.sys.Fs.stat("$path/out.docx")?.mode & 0o777 == 0o600
+    }
+}
