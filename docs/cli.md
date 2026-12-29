@@ -89,7 +89,7 @@ Searches the slides that the presentation lists, in shapes, groups, tables, plac
 ./solstice edit plan.xlsx -o new.xlsx --set "'My sheet'!B2" 12.5 --set "'My sheet'!B3" 2026-01-05
 ```
 
-`KEY` names one cell, such as `Sheet1!B2` or `'It''s'!B2`. The sheet name can be omitted when the workbook has only one sheet. When two edits name the same cell, the last one wins.
+`KEY` names one cell, such as `Sheet1!B2` or `'It''s'!B2`. The sheet name can be omitted when the workbook has only one sheet. When two edits name the same cell, only the last value is checked and written.
 
 How `VALUE` is stored:
 
