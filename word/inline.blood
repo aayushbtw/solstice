@@ -7,6 +7,8 @@ const MAX_ADDRESS: u64 = 2_000
 const BREAKS: Vec<str> = ["hardbreak", "break", "br", "linebreak"]
 const STYLES: Vec<str> = ["bold", "italic", "strike", "code", "superscript", "subscript"]
 const NO_WORDS: Vec<str> = ["yes", "no", "on", "off", "y", "n", "0", "1", "none", "normal"]
+const QUOTE_PAIRS: Vec<(str, str)> = [("\"", "\""), ("'", "'"), ("“", "”"), ("„", "“"), ("”", "”"), ("‘", "’"), ("‚", "‘"), ("’", "’"), ("«", "»"), ("»", "«"), ("‹", "›"), ("›", "‹"), ("「", "」")]
+const SPACED: str = "Put a space between them if they are separate words."
 const LOOKS: str = "Leave the looks to the theme. Write \"theme\" and \"accent\" at the top level to choose them."
 
 @derive(Copy, Eq)
@@ -244,7 +246,7 @@ priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
     let is_sentence_end = is_one_of(first, ",;.:)!?") && std.text.is_whitespace(char_at(text, from + 1))
     let is_quote_end = is_one_of(first, "\"'") && (std.text.is_whitespace(char_at(text, from + 1)) || is_one_of(char_at(text, from + 1), ",;:)]}|") || char_at(text, from + 1) == '.' && std.text.is_whitespace(char_at(text, from + 2)))
     let before = char_before(text, open)
-    if before == '/' && is_one_of(first, ",;:.)]}>|”’»") || is_quote_end && !is_free(before) || is_one_of(first, "\"'") && before == first || before == '“' && first == '”' || before == '«' && first == '»' { return false }
+    if is_quote_end && !is_free(before) || QUOTE_PAIRS.any({ p => text[..open].ends_with(p.0) && text[from..].starts_with(p.1) }) { return false }
     !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(before) || std.text.is_alphabetic(first) && first >= 0xe00)
 }
 
@@ -253,11 +255,12 @@ priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
     let is_named = false
     for c in words.chars() { is_named = is_named || std.text.is_alphanumeric(c) }
     let next = char_at(text, after)
-    let is_glob = words.starts_with("/") && (words.ends_with("/") || next == '/')
+    let before = char_before(text, open)
     let last = char_before(text, at)
+    let is_glob = last == '/' && before == '/' || words.starts_with("/") && (last == '/' || next == '/')
     // The stars of `g(**kwargs)` or "**/*.js" open, so they cannot close.
     if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next) || next == '.' && is_spaced(char_at(text, after + 1))) && !has_quote_pairs(words, last) { return false }
-    is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free(char_before(text, open)) && std.text.is_alphabetic(next))
+    is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free(before) && std.text.is_alphabetic(next))
 }
 
 priv fn stars_end(text: str, open: u64, run: u64, to: u64) -> Option<u64> {
@@ -638,6 +641,14 @@ priv fn is_glued(before: Span, span: Span) -> bool {
     before.script is .Baseline && span.script is .Baseline && is_spaced(char_before(before.text, before.text.len())) && (is_spaced(next) || span.code && next == '-')
 }
 
+priv fn touches(chunks: Vec<Chunk>) -> bool {
+    for i in 1..chunks.len() {
+        let (before, span) = (chunks[i - 1].span.clone(), chunks[i].span.clone())
+        if before.script is .Baseline && span.script is .Baseline && !std.text.is_whitespace(char_before(before.text, before.text.len())) && !std.text.is_whitespace(char_at(span.text, 0)) { return true }
+    }
+    false
+}
+
 priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Misplaced> {
     let flags = Span { text: "" }
     let names: Vec<str> = []
@@ -712,7 +723,7 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
     let fix = if shown is .Some(json) {
         let quotes = std.text.join([solstice.quoted(style.text) for style in m.styles], " and ")
         let flags = std.text.join(["\"${style.name}\": true" for style in m.styles], " and ")
-        "If $quotes ${if m.styles.len() == 1 { "is" } else { "are" }} text to print, write this in its place: $json. If not, write $flags."
+        "If $quotes ${if m.styles.len() == 1 { "is" } else { "are" }} text to print, write this in its place: $json.${if touches(m.chunks) { " $SPACED" } else { "" }} If not, write $flags."
     } else {
         std.text.join([
             {
@@ -721,12 +732,11 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
                 let side = if style.at.index < text.index { "before" } else { "after" }
                 let span = Chunk { at: style.at, span: (Span { text: style.text.clone() }).styled(style.name) ?? Span { text: "" }, plain: false }
                 let shown = fitting(span.json(), MAX_FIXED_PART) ?? "a span of its own with \"${style.name}\": true"
-                let spaced = "Put a space between them if they are separate words."
                 let otherwise = "If it is not text to print, write \"${style.name}\": true."
                 if m.found[i] {
-                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true. If it belongs before or after the text, write it there as $shown. $spaced Then take ${d.subject(style.at)} out of this span. $otherwise"
+                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true. If it belongs before or after the text, write it there as $shown. $SPACED Then take ${d.subject(style.at)} out of this span. $otherwise"
                 } else {
-                    "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $spaced $otherwise"
+                    "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $SPACED $otherwise"
                 }
             } for i in 0..m.styles.len()
         ], " ")
