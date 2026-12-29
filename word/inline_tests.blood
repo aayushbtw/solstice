@@ -1,0 +1,338 @@
+namespace solstice.word
+
+const BEFORE: str = "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"content\": ["
+
+priv struct Row { json: str, want: str }
+
+priv fn problems(json: str) -> str fails { solstice.Mistake } {
+    let d = solstice.Description.parse(json)?
+    let is_read = read_document(mut d) is .Some(_)
+    let all = std.text.join(["${m.kind.name()} ${m.at} ${m.message} | ${m.fix}" for m in d.mistakes()], "\n")
+    if is_read == (all == "") { all } else { "read: $is_read, but: $all" }
+}
+
+priv fn check_rows(rows: Vec<Row>, before: str, after: str) needs { std.r#test.Asserts } fails { solstice.Mistake } {
+    for row in rows { std.r#test.assert_eq_str(row.json, problems("$before${row.json}$after")?, row.want) }
+}
+
+priv fn value_at(d: solstice.Description, v: solstice.Value, place: str) -> Option<solstice.Value> {
+    if d.place(v) == place { return .Some(v) }
+    for child in d.children(v) { if value_at(d, child, place) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+priv fn letters(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
+    out
+}
+
+priv fn written(d: solstice.Description, v: solstice.Value) -> str { letters(d.string(v) ?? std.text.join([written(d, child) for child in d.children(v)], "")) }
+
+priv fn printed(doc: Document) -> str {
+    let out = ""
+    for block in doc.content {
+        let text = match block.body {
+            .Heading(h) => h.text.clone(),
+            .Paragraph(p) => p.text.clone(),
+        }
+        for inline in text { if inline is .Span(span) { out.push(letters(span.text)) } }
+    }
+    out
+}
+
+priv fn shown_after(fix: str, lead: str) -> Option<str> {
+    let from = (try fix.find(lead)).ok()? + lead.len()
+    let end = from
+    while true {
+        try { std.json.skip_value_at(fix, mut end, 0)? } catch { std.json.Bad { .. } => return .None }
+        if !fix[end..].starts_with(", ") { break }
+        end += 2
+    }
+    .Some(fix[from..end].clone())
+}
+
+priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts } fails { solstice.Mistake } {
+    let d = solstice.Description.parse(source)?
+    read_document(mut d)
+    let count: u64 = 0
+    let before = if value_at(d, d.root(), "content") is .Some(content) { written(d, value_at(d, d.root(), "content[0].text") ?? content) } else { "" }
+    for m in d.mistakes() {
+        for lead in ["like this: ", "in place of this one: ", "in its place: ", "rest of the text: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write "] {
+            let .Some(json) = shown_after(m.fix, lead) else { continue }
+            if m.fix.contains("Write that part like this: ") { continue }
+            let .Some(v) = (if lead == "in place of this one: " { value_at(d, d.root(), "content[0]") } else { value_at(d, d.root(), m.at) }) else { continue }
+            let from = d.nodes[v.index.to_u64()].at.to_u64()
+            let corrected = "${source[..from]}$json${source[from + d.raw(v).len()..]}"
+            let again = solstice.Description.parse(corrected)?
+            let doc = read_document(mut again)
+            std.r#test.assert_eq_str(corrected, std.text.join([left.message.clone() for left in again.mistakes()], " "), "")
+            if doc is .Some(read) && same { std.r#test.assert_eq_str(corrected, printed(read), before) }
+            count += 1
+        }
+    }
+    count
+}
+
+test "text that is no Markdown is accepted" {
+    check_rows([
+        Row { json: r#""The wall is dry.\r\nThe gate is shut.""#, want: "" },
+        Row { json: r#"[" ", "The wall", " ", {"text": "is"}, "\n", "dry"]"#, want: "" },
+        Row { json: r#""**** 1234""#, want: "" },
+        Row { json: r#""2**10""#, want: "" },
+        Row { json: r#""2**10 and 3**4""#, want: "" },
+        Row { json: r#""f(*args, **kwargs)""#, want: "" },
+        Row { json: r#""src/**/*.ts and test/**""#, want: "" },
+        Row { json: r#""***-**-1234""#, want: "" },
+        Row { json: r#""handlers[name](event)""#, want: "" },
+        Row { json: r#""*wet* and <b>dry</b>""#, want: "" },
+        Row { json: r#""****""#, want: "" },
+        Row { json: r#""(a)**2 + (b)**2""#, want: "" },
+        Row { json: r#""x**2 + y**2""#, want: "" },
+        Row { json: r#""(a)**n + (b)**n""#, want: "" },
+        Row { json: r#""**kwargs and *args, **opts""#, want: "" },
+        Row { json: r#""Call f(*args, **kwargs) and then g(**kwargs).""#, want: "" },
+        Row { json: r#""[\"**/*.ts\", \"**/*.js\"]""#, want: "" },
+        Row { json: r#""(**/*.ts) or (**/*.js)""#, want: "" },
+        Row { json: r#""Exclude **/node_modules/** and **/dist/** from the build.""#, want: "" },
+        Row { json: r#""Sales grew by 12%**, costs by 8%**.""#, want: "" },
+        Row { json: r#""Adults pay 12 €**, children pay 6 €**.""#, want: "" },
+        Row { json: r#""**a ** b**""#, want: "" },
+        Row { json: r#""**...**""#, want: "" },
+        Row { json: r#"["The wall", "\n", "क्\u200dष 👩\u200d🔧"]"#, want: "" },
+        Row { json: r#""a ** b ** c""#, want: "" },
+        Row { json: r#""``wet``""#, want: "" },
+        Row { json: r#""[words](wall.html)""#, want: "" },
+        Row { json: r#""-5 m, #3 and 1. Wet""#, want: "" },
+        Row { json: r##""#Wet""##, want: "" },
+        Row { json: r#""** wet **""#, want: "" },
+        Row { json: r#""[ ](https://example.com)""#, want: "" },
+        Row { json: r#"["a - b", "- c"]"#, want: "" },
+        Row { json: r#"[{"text": "**north**"}, " wall"]"#, want: "" },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+}
+
+test "characters, empty text and empty lines that no text may hold are refused" {
+    check_rows([
+        Row { json: r#""""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#""  ""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#"[]"#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#"["", " "]"#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#"["North", ""]"#, want: r#"bad_text content[0].text[1] This item holds no text. | Write text in it, or take its item out of the list."# },
+        Row { json: r#"[{"text": ""}, "wall"]"#, want: r#"bad_text content[0].text[0].text "text" holds no text. | Write text in it, or take its item out of the list."# },
+        Row { json: r#""The wall.\n\nThe gate.""#, want: r#"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "The wall."}, {"type": "paragraph", "text": "The gate."}."# },
+        Row { json: r#""The wall.\n""#, want: r#"bad_text content[0].text "text" has an empty line. | Write it like this: "The wall."."# },
+        Row { json: r#""\n  \nThe wall.""#, want: r#"bad_text content[0].text "text" has an empty line. | Write it like this: "The wall."."# },
+        Row { json: r#"["The wall.\n", "\nThe gate."]"#, want: r#"bad_text content[0].text[1] This item has an empty line. | Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go."# },
+        Row { json: r#"["The wall.\n", " "]"#, want: r#"bad_text content[0].text[1] This item has an empty line. | Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go."# },
+        Row { json: r#""North\twall""#, want: r#"bad_text content[0].text "text" holds a tab. | Write a space in its place: "North wall". If it stands for a backslash and the letter t, write \\t."# },
+        Row { json: r#""C:\temp""#, want: r#"bad_text content[0].text "text" holds a tab. | Write a space in its place: "C: emp". If it stands for a backslash and the letter t, write \\t."# },
+        Row { json: r#"["a\tb", {"text": "c\td"}]"#, want: r#"bad_text content[0].text[0] This item holds a tab. | Write a space in its place: "a b". If it stands for a backslash and the letter t, write \\t.
+bad_text content[0].text[1].text "text" holds a tab. | Write a space in its place: "c d". If it stands for a backslash and the letter t, write \\t."# },
+        Row { json: r#""North\bwall""#, want: r#"bad_text content[0].text "text" holds a backspace. | Take that character out and keep the rest of the text. If it stands for a backslash and the letter b, write \\b."# },
+        Row { json: r#""C:\files""#, want: r#"bad_text content[0].text "text" holds a form feed. | Take that character out and keep the rest of the text. If it stands for a backslash and the letter f, write \\f."# },
+        Row { json: r#""C:\reports""#, want: r#"bad_text content[0].text "text" holds a carriage return. | Write \n in its place for a line break. If it stands for a backslash and the letter r, write \\r."# },
+        Row { json: r#""North\u0001wall\u007f""#, want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take that character out and keep the rest of the text: "Northwall".
+bad_text content[0].text "text" holds the control character U+007F. | Take that character out and keep the rest of the text: "Northwall"."# },
+        Row { json: r#""Wall\u0092s\u0085""#, want: r#"bad_text content[0].text "text" holds the control character U+0092. | It often stands for a quote mark or a dash that was read wrongly. Write that character in its place, or take it out.
+bad_text content[0].text "text" holds the line separator U+0085. | Write \n in its place for a line break."# },
+        Row { json: r#""North\uffffwall\ufffe""#, want: r#"bad_text content[0].text "text" holds U+FFFF, which is not a character. | Take that character out and keep the rest of the text: "Northwall".
+bad_text content[0].text "text" holds U+FFFE, which is not a character. | Take that character out and keep the rest of the text: "Northwall"."# },
+        Row { json: r#""\u000b""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#"["North", "\u0001"]"#, want: r#"bad_text content[0].text[1] This item holds no text. | Write text in it, or take its item out of the list."# },
+        Row { json: r#""\u200b\ufeff\u00ad""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
+        Row { json: r#"["North", "\u2060"]"#, want: r#"bad_text content[0].text[1] This item holds no text. | Write text in it, or take its item out of the list."# },
+        Row { json: r#""The wall.\n\u200b\nThe gate.""#, want: r#"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "The wall."}, {"type": "paragraph", "text": "The gate."}."# },
+        Row { json: r#"["wet", {"text": "**dry**\n"}]"#, want: r#"bad_text content[0].text[1].text "text" has an empty line. | Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go."# },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+}
+
+test "Markdown in a plain string is refused, with the spans or blocks to write" {
+    check_rows([
+        Row { json: r#""North\twall **is** wet""#, want: r#"bad_text content[0].text "text" holds a tab. | Write a space in its place. If it stands for a backslash and the letter t, write \\t.
+markdown content[0].text "text" holds Markdown, which would print with its marks: "**is**". | Write that part like this: {"text": "is", "bold": true}. Put the text before and after it next to it, as strings in the same list in [ ]. To print the marks as they are, split the text and write that part as {"text": "**is**"}."# },
+        Row { json: r#""The **north** wall""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**north**". | Write it like this: ["The ", {"text": "north", "bold": true}, " wall"]. To print the marks as they are, write [{"text": "The **north** wall"}]."# },
+        Row { json: r#""The ***north*** wall""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "***north***". | Write it like this: ["The ", {"text": "north", "bold": true, "italic": true}, " wall"]. To print the marks as they are, write [{"text": "The ***north*** wall"}]."# },
+        Row { json: r#""Run `drain` now""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "`drain`". | Write it like this: ["Run ", {"text": "drain", "code": true}, " now"]. To print the marks as they are, write [{"text": "Run `drain` now"}]."# },
+        Row { json: r#""**Run `drain` now**""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**Run `drain` now**". | Write it like this: [{"text": "Run ", "bold": true}, {"text": "drain", "bold": true, "code": true}, {"text": " now", "bold": true}]. To print the marks as they are, write [{"text": "**Run `drain` now**"}]."# },
+        Row { json: r#""**Run `a*b` now**""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**Run `a*b` now**". | Write it like this: [{"text": "Run ", "bold": true}, {"text": "a*b", "bold": true, "code": true}, {"text": " now", "bold": true}]. To print the marks as they are, write [{"text": "**Run `a*b` now**"}]."# },
+        Row { json: r#""`**wet**`""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "`**wet**`". | Write it like this: [{"text": "**wet**", "code": true}]. To print the marks as they are, write [{"text": "`**wet**`"}]."# },
+        Row { json: r#""See the [standard](https://example.com/a_(b)).""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[standard](https://example.com/a_(b))". | Write it like this: "See the standard (https://example.com/a_(b)).". To print the marks as they are, write [{"text": "See the [standard](https://example.com/a_(b))."}]."# },
+        Row { json: r#""[**The** standard](https://example.com)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[**The** standard](https://example.com)". | Write it like this: [{"text": "The", "bold": true}, " standard (https://example.com)"]. To print the marks as they are, write [{"text": "[**The** standard](https://example.com)"}]."# },
+        Row { json: r#""[https://example.com](https://example.com)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[https://example.com](https://example.com)". | Write it like this: "https://example.com". To print the marks as they are, write [{"text": "[https://example.com](https://example.com)"}]."# },
+        Row { json: r#""Write to [the office](mailto:office@example.com)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[the office](mailto:office@example.com)". | Write it like this: "Write to the office (office@example.com)". To print the marks as they are, write [{"text": "Write to [the office](mailto:office@example.com)"}]."# },
+        Row { json: r#""[office@example.com](mailto:office@example.com)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[office@example.com](mailto:office@example.com)". | Write it like this: "office@example.com". To print the marks as they are, write [{"text": "[office@example.com](mailto:office@example.com)"}]."# },
+        Row { json: r#""See [Findings](#findings)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[Findings](#findings)". | Write it like this: "See Findings". To print the marks as they are, write [{"text": "See [Findings](#findings)"}]."# },
+        Row { json: r#""请**注意**安全""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**注意**". | Write it like this: ["请", {"text": "注意", "bold": true}, "安全"]. To print the marks as they are, write [{"text": "请**注意**安全"}]."# },
+        Row { json: r#""**The wall\nis wet**""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**The wall\nis wet**". | Write it like this: [{"text": "The wall\nis wet", "bold": true}]. To print the marks as they are, write [{"text": "**The wall\nis wet**"}]."# },
+        Row { json: r#"["The ", "**north** wall"]"#, want: r#"markdown content[0].text[1] This item holds Markdown, which would print with its marks: "**north**". | Write this in its place: {"text": "north", "bold": true}, " wall". To print the marks as they are, write {"text": "**north** wall"}."# },
+        Row { json: r#"["See ", "[the standard](https://example.com)"]"#, want: r#"markdown content[0].text[1] This item holds Markdown, which would print with its marks: "[the standard](https://example.com)". | Write this in its place: "the standard (https://example.com)". To print the marks as they are, write {"text": "[the standard](https://example.com)"}."# },
+        Row { json: r##""# Findings""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "# Findings". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Findings"}. To print the marks as they are, write [{"text": "# Findings"}]."## },
+        Row { json: r##""# Findings\nThe wall is **wet**.\n\n### Gate\nShut""##, want: r##"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph", "text": ["The wall is ", {"text": "wet", "bold": true}, "."]}, {"type": "heading", "level": 2, "text": "Gate"}, {"type": "paragraph", "text": "Shut"}.
+markdown content[0].text "text" holds Markdown, which would print with its marks: "# Findings". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph", "text": ["The wall is ", {"text": "wet", "bold": true}, "."]}, {"type": "heading", "level": 2, "text": "Gate"}, {"type": "paragraph", "text": "Shut"}. To print the marks as they are, split the text and write that part as {"text": "# Findings"}."## },
+        Row { json: r#######""###### Gate""#######, want: r#######"markdown content[0].text "text" holds Markdown, which would print with its marks: "###### Gate". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Gate"}. To print the marks as they are, write [{"text": "###### Gate"}]."####### },
+        Row { json: r##"["# Findings\n", "The wall"]"##, want: r##"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "# Findings". | Write this line as a block of its own: {"type": "heading", "level": 1, "text": "Findings"}. Put the lines before and after it in paragraph blocks. To print the marks as they are, write {"text": "# Findings\n"}."## },
+        Row { json: r##"["# The ", {"text": "north"}]"##, want: r##"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "# The ". | Write this line as a heading block of its own, such as {"type": "heading", "level": 1, "text": "Findings"}. Put the lines before and after it in paragraph blocks. To print the marks as they are, write {"text": "# The "}."## },
+        Row { json: r#""- Close the gate\n- **Drain** it""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close the gate". | Write it like this: [{"text": "- Close the gate\n- "}, {"text": "Drain", "bold": true}, " it"]. To print the marks as they are, write [{"text": "- Close the gate\n- **Drain** it"}]."# },
+        Row { json: r#""* Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "* Close". | To print it with this mark, write [{"text": "* Close"}]."# },
+        Row { json: r#""• Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "• Close". | To print it with this mark, write [{"text": "• Close"}]."# },
+        Row { json: r#""> Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | To print it with this mark, write [{"text": "> Close"}]."# },
+        Row { json: r#"["Do this:\n- close", " it"]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "- close". | To print it with this mark, write {"text": "Do this:\n- close"}."# },
+        Row { json: r#""**Findings**\n\nThe wall is wet.""#, want: r#"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "Findings", "bold": true}]}, {"type": "paragraph", "text": "The wall is wet."}.
+markdown content[0].text "text" holds Markdown, which would print with its marks: "**Findings**". | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "Findings", "bold": true}]}, {"type": "paragraph", "text": "The wall is wet."}. To print the marks as they are, split the text and write that part as {"text": "**Findings**"}."# },
+        Row { json: r#""The **wall** is:\n- wet""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**wall**". | Write it like this: ["The ", {"text": "wall", "bold": true}, {"text": " is:\n- wet"}]. To print the marks as they are, write [{"text": "The **wall** is:\n- wet"}]."# },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+}
+
+test "each mistake in spans and lists of text has a fix" {
+    check_rows([
+        Row { json: r#"null"#, want: r#"wrong_type content[0].text "text" must be text in quotes, not null. | Write text in quotes, such as "The north wall is dry."."# },
+        Row { json: r#"95.50"#, want: r#"wrong_type content[0].text "text" must be text in quotes, not a number. | Put quotes around it: "95.50"."# },
+        Row { json: r#"true"#, want: r#"wrong_type content[0].text "text" must be text in quotes, not true or false. | Put quotes around it: "true"."# },
+        Row { json: r#"["North", 95.50, null]"#, want: r#"wrong_type content[0].text[1] This item must be text in quotes, not a number. | Put quotes around it: "95.50".
+wrong_type content[0].text[2] This item must be text in quotes, not null. | Write text in quotes in its place, such as "The north wall is dry.", or take it out of the list."# },
+        Row { json: r#"[["North ", {"text": "wall"}], " is dry"]"#, want: r#"wrong_type content[0].text[0] This item must be text in quotes or a span in { }, not a list. | Put its items in the outer list, in its place. A list of text holds no other lists."# },
+        Row { json: r#"{"text": "wet", "bold": true}"#, want: r#"wrong_type content[0].text "text" must be text in quotes or a list in [ ], not an object. | Put [ ] around it: [{"text": "wet", "bold": true}]."# },
+        Row { json: r#"{"text": "wet", "bold": false}"#, want: r#"wrong_type content[0].text "text" must be text in quotes or a list in [ ], not an object. | Put [ ] around it.
+bad_value content[0].text.bold "bold" can only be true. | Write "bold": true, or leave "bold" out for text without that style."# },
+        Row { json: r#"[{"text": "wet", "superscript": true, "subscript": true}]"#, want: r#"bad_value content[0].text[0].subscript A span cannot have both "superscript" and "subscript". | Keep the one that you mean. If you mean both, write two spans, one for each part of the text."# },
+        Row { json: r#"[{"text": ["wet"], "bold": true}]"#, want: r#"wrong_type content[0].text[0].text "text" must be text in quotes, not a list. | Write a span for each part of the text, with its own "text" and its own styles."# },
+        Row { json: r#"[{"bold": true}]"#, want: r#"missing_field content[0].text[0] This span needs the field "text". | Add "text": "unsafe" with your own value."# },
+        Row { json: r#"[{"text": 95.50}]"#, want: r#"wrong_type content[0].text[0].text "text" must be text in quotes, not a number. | Put quotes around it: "95.50"."# },
+        Row { json: r#"[{"text": "wet", "strong": true, "em": true, "strike_through": true}]"#, want: r#"unknown_field content[0].text[0].strong This span has no field "strong". | Rename it to "bold".
+unknown_field content[0].text[0].em This span has no field "em". | Rename it to "italic".
+unknown_field content[0].text[0].strike_through This span has no field "strike_through". | Rename it to "strike"."# },
+        Row { json: r#"[{"text": "wet", "underline": true}]"#, want: r#"unknown_field content[0].text[0].underline This span has no field "underline". | There is no underline. To stress the words, write "bold": true or "italic": true."# },
+        Row { json: r#"[{"type": "text", "text": "wet"}]"#, want: r#"unknown_field content[0].text[0].type This span has no field "type". | A span has no type. Write its styles as fields of their own, such as {"text": "unsafe", "bold": true}."# },
+        Row { json: r#"[{"text": "wet", "marks": ["bold"]}]"#, want: r#"unknown_field content[0].text[0].marks This span has no field "marks". | Write each style as a field of its own, such as {"text": "unsafe", "bold": true}."# },
+        Row { json: r#"[{"text": "wet", "link": "https://example.com"}]"#, want: r#"unknown_field content[0].text[0].link This span has no field "link". | Write the address in round brackets after the words in "text"."# },
+        Row { json: r#"[{"footnote": "At low tide."}]"#, want: r#"unknown_field content[0].text[0].footnote This span has no field "footnote". | Write the note as "text", in round brackets."# },
+        Row { json: r#"[{"text": "wet", "b": true, "bold": true}]"#, want: r#"unknown_field content[0].text[0].b This span has no field "b". | Move what it holds into "bold", which is already there."# },
+        Row { json: r#"["Run ", {"code": "drain --all"}, " now"]"#, want: r#"missing_field content[0].text[1] This span has its words in "code", but they belong in "text". | Write it like this: {"text": "drain --all", "code": true}."# },
+        Row { json: r#"[{"code": "drain", "link": "https://example.com"}]"#, want: r#"missing_field content[0].text[0] This span has its words in "code", but they belong in "text". | Write the words in "text", and the style as true.
+unknown_field content[0].text[0].link This span has no field "link". | Write the address in round brackets after the words in "text"."# },
+        Row { json: r#"["Run ", {"b": "drain", "italic": "true", "strike": false}]"#, want: r#"missing_field content[0].text[1] This span has its words in "b", but they belong in "text". | Write it like this: {"text": "drain", "bold": true, "italic": true}."# },
+        Row { json: r#"["The wall", {"type": "hardBreak"}, "The gate", {"break": true}, "The quay", {"type": "line_break", "text": "\n"}, "End"]"#, want: r#"bad_value content[0].text[1] This item stands for a line break, but it holds no text. | Write \n in the text in its place.
+bad_value content[0].text[3] This item stands for a line break, but it holds no text. | Write \n in the text in its place.
+bad_value content[0].text[5] This item stands for a line break, but it holds no text. | Write \n in the text in its place."# },
+        Row { json: r#"["The wall", {"type": "br"}]"#, want: r#"bad_text content[0].text[1] This item has an empty line. | Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go."# },
+        Row { json: r#"[{"text": "wet", "glow": true}]"#, want: r#"unknown_field content[0].text[0].glow This span has no field "glow". | Move what it holds to a field that fits. The full shape is {"text": "unsafe", "bold": true, "italic": true, "strike": true, "superscript": true, "code": true}."# },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+}
+
+test "headings hold one line of text" {
+    check_rows([
+        Row { json: r#""Findings\nand more""#, want: r#"bad_text content[0].text "text" has a line break, but a heading is one line. | Write a space in its place: "Findings and more"."# },
+        Row { json: r#"["Findings\n", "and more"]"#, want: r#"bad_text content[0].text[0] This item has a line break, but a heading is one line. | Write a space in its place: "Findings "."# },
+        Row { json: r#""**Findings**""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**Findings**". | Write it like this: [{"text": "Findings", "bold": true}]. To print the marks as they are, write [{"text": "**Findings**"}]."# },
+        Row { json: r#""""#, want: r#"bad_text content[0].text "text" holds no text. | Write the words of the heading. If it is only there for space, leave out its block, because the theme sets the space between blocks."# },
+        Row { json: r##""# Findings""##, want: "" },
+        Row { json: r#"["Findings", {"type": "hard_break"}, "and more"]"#, want: r#"bad_value content[0].text[1] This item stands for a line break, but it holds no text. | Write a space in the text in its place."# },
+        Row { json: r#""Findings\ron the wall""#, want: r#"bad_text content[0].text "text" holds a carriage return. | Write a space in its place. If it stands for a backslash and the letter r, write \\r."# },
+        Row { json: r#""[Findings](https://example.com)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[Findings](https://example.com)". | Write it like this: "Findings (https://example.com)". To print the marks as they are, write [{"text": "[Findings](https://example.com)"}]."# },
+        Row { json: r#""**Findings**\n""#, want: r#"bad_text content[0].text "text" has a line break, but a heading is one line. | Write a space in its place.
+markdown content[0].text "text" holds Markdown, which would print with its marks: "**Findings**". | Write that part like this: {"text": "Findings", "bold": true}. Put the text before and after it next to it, as strings in the same list in [ ]. To print the marks as they are, split the text and write that part as {"text": "**Findings**"}."# },
+    ], "$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": ", "}]}")?
+}
+
+test "following a fix word for word is accepted and keeps the words" {
+    let texts = [
+        r#""The **north** wall""#, r#""**Run `a*b` now**""#, r#""请**注意**安全""#, r#""See the [standard](https://example.com/a_(b)).""#, r##""# Findings\nThe **wall** is wet\n- drain it\n\n### Gate""##,
+        r#""The wall.\n \nThe gate.""#, r#""The wall.\n""#, r#""**Findings**\n\nThe wall.""#, r#""- Close the gate""#, r#""> Close\n**it**""#, r#""North\twall""#, r#""North\u0001wall""#,
+        r#"["The ", "**north** wall"]"#, r#"["Do this:\n", "* close"]"#, r#"["a\tb", " wall"]"#, r#"{"text": "wet", "bold": true}"#, r#""**\"wet\" \\ dry\u200b**""#,
+        r#""**wet**\u200b""#, r#""**a\n\u200b\nb** and **c**""#, r#"["Run ", {"code": "drain --all"}]"#,
+    ]
+    for text in texts { assert check_fixes("$BEFORE{\"type\": \"paragraph\", \"text\": $text}]}", true)? > 0 }
+    for text in [r#""See [Findings](#findings)""#, r#""[the office](mailto:office@example.com)""#, r#""[https://example.com](https://example.com)""#, r#""![Crack](https://example.com/a.png) in the wall""#, "95.50"] {
+        assert check_fixes("$BEFORE{\"type\": \"paragraph\", \"text\": $text}]}", false)? > 0
+    }
+    for text in [r#""Findings\nand more""#, r#""**Findings**""#, r#"["Findings\n", "and more"]"#] { assert check_fixes("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": $text}]}", true)? > 0 }
+    for item in [r#""The wall is dry.""#, r##""# Findings\n\nThe **wall**""##, r#""- Close""#] { assert check_fixes("$BEFORE$item]}", true)? > 0 }
+    for content in [r#""The wall is dry.""#, r#"{"type": "paragraph", "text": "Dry."}"#] {
+        assert check_fixes("{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"content\": $content}", false)? > 0
+    }
+}
+
+test "every correction of random Markdown is accepted and keeps the words" {
+    let tokens = ["**", "**", "***", "*", "`", "a", "b", "文", "2", " ", " ", "\\n", "[", "](https://a)", "!", "/", ".", "# ", "- ", "\\u200b", "(", ")", "\\t"]
+    let seed: u64 = 3
+    for i in 0..4_000 {
+        let text = ""
+        for _ in 0..i % 14 + 1 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            text.push(tokens[seed / 65_536 % tokens.len()])
+        }
+        for json in ["\"$text\"", "[\"$text\", \"b\"]", "[\"a\", \"$text\"]"] { check_fixes("$BEFORE{\"type\": \"paragraph\", \"text\": $json}]}", true)? }
+    }
+}
+
+test "stars are bold in all common places" {
+    let rows = [
+        ("在Word**文档**中，请**保存**。", r#"["在Word", {"text": "文档", "bold": true}, "中，请", {"text": "保存", "bold": true}, "。"]"#),
+        ("在Word**文档**中打开。", r#"["在Word", {"text": "文档", "bold": true}, "中打开。"]"#),
+        ("**Owner**/**Reviewer**: Jo Lee", r#"[{"text": "Owner", "bold": true}, "/", {"text": "Reviewer", "bold": true}, ": Jo Lee"]"#),
+        ("The **API**s and the **SDK**s changed.", r#"["The ", {"text": "API", "bold": true}, "s and the ", {"text": "SDK", "bold": true}, "s changed."]"#),
+        ("**Note:**The gate is shut.", r#"[{"text": "Note:", "bold": true}, "The gate is shut."]"#),
+        ("The **north *and* south** walls are wet.", r#"["The ", {"text": "north *and* south", "bold": true}, " walls are wet."]"#),
+        ("**Price*:** 40 euros", r#"[{"text": "Price*:", "bold": true}, " 40 euros"]"#),
+        ("Edit **.env** first", r#"["Edit ", {"text": ".env", "bold": true}, " first"]"#),
+        ("Open **/etc/hosts** now", r#"["Open ", {"text": "/etc/hosts", "bold": true}, " now"]"#),
+        ("Costs 8%**, and **the wall** is wet", r#"["Costs 8%**, and ", {"text": "the wall", "bold": true}, " is wet"]"#),
+        ("See ![the crack](https://example.com/a.png)", r#""See the crack (https://example.com/a.png)""#),
+        ("Stop![The rules](https://example.com)", r#""Stop!The rules (https://example.com)""#),
+    ]
+    for row in rows {
+        let source = "$BEFORE{\"type\": \"paragraph\", \"text\": ${std.json.encode(row.0)}}]}"
+        std.r#test.assert_eq_str(row.0, shown_after(problems(source)?, "Write it like this: ") ?? "", row.1)
+        assert check_fixes(source, !row.0.contains("https"))? == 2
+    }
+}
+
+test "long text gets only the marked part, and the number of the others" {
+    let long = "The wall is wet. ".repeat(130)
+    let marks = [
+        ("**Drain** it.", ""), ("**Drain** the `gate`.", " The text holds 1 more mark, which needs the same."),
+        ("**Drain** the `gate` and [quay](#quay).\\n- now\\n# **End**", " The text holds 4 more marks, and each needs the same."),
+    ]
+    for row in marks {
+        let fixes = problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$long${row.0}\"}]}")?
+        assert fixes.ends_with("Write that part like this: {\"text\": \"Drain\", \"bold\": true}. Put the text before and after it next to it, as strings in the same list in [ ].${row.1} To print the marks as they are, split the text and write that part as {\"text\": \"**Drain**\"}.")
+    }
+    let list = problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"- Drain\\n$long**now**\"}]}")?
+    assert list.ends_with("To print it with this mark, split the text and write that part as {\"text\": \"- Drain\"}. Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}.")
+}
+
+test "full corrections are shown until they add up to 40,000 characters" {
+    let block = "{\"type\": \"paragraph\", \"text\": \"The **north** wall\"}"
+    assert !problems("$BEFORE${std.text.join(Vec.filled(100, block), ", ")}]}")?.contains("Write that part")
+    let long = "{\"type\": \"paragraph\", \"text\": \"${"The wall. ".repeat(90)}**Drain** it.\"}"
+    let lines = problems("$BEFORE${std.text.join(Vec.filled(40, long), ", ")}]}")?.split("\n")
+    let shown: u64 = 0
+    let len: u64 = 0
+    for line in lines {
+        assert line.contains("Write it like this: ") == (len < 40_000)
+        len += line[(line.find("| ")?) + 2..].len()
+        if line.contains("Write it like this: ") { shown += 1 }
+    }
+    assert lines.len() == 40 && shown > 15 && shown < 30
+}
+
+test "very long text is read in reasonable time" {
+    for part in ["[", "**a ", "`` ` ", "](#(", "* ", "**a** ", "# a\\n", "![a](#) "] {
+        let text = "a ${part.repeat(60_000)}"
+        assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?.len() < 5_000
+    }
+    assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"${"[a ".repeat(170_000)}${"[b](#)".repeat(85_000)}\"}]}")?.len() < 5_000
+    let nested = "${"[".repeat(13_000)}wall${"](#)".repeat(13_000)}"
+    for text in [nested.clone(), "- $nested", "# $nested", "**$nested**"] { assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?.len() < 5_000 }
+}
+
+test "styles, line breaks and text are read as written" {
+    let d = solstice.Description.parse("$BEFORE${r#"{"type": "paragraph", "text": ["The \"north\"\r\nwall ", {"text": "**a**", "bold": true, "italic": true, "strike": true, "code": true}, {"text": "2", "superscript": true}, {"text": "i", "subscript": true}]}]}"#}")?
+    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Paragraph(p) = doc.content[0].body else { fail std.Malformed { at: 0 } }
+    assert p.text == [
+        .Span(Span { text: "The \"north\"\nwall " }), .Span(Span { text: "**a**", bold: true, italic: true, strike: true, code: true }),
+        .Span(Span { text: "2", script: .Superscript }), .Span(Span { text: "i", script: .Subscript }),
+    ]
+}
