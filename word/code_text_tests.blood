@@ -1,0 +1,51 @@
+namespace solstice.word
+
+const CODE_BEFORE: str = "$BEFORE{\"type\": \"code\", \"text\": "
+
+test "code may hold tabs, spaces, empty lines and Markdown" {
+    check_rows([Row { json: json.clone(), want: "" } for json in [
+        r#""  if a:\r\n\tb()  ""#, r#""\n\na\n\n\nb\n""#, r##""# a\n- b\n> c\n**d** `e`\n```""##, r#""a\u200bb \u00a0""#,
+    ]], CODE_BEFORE, "}]}")?
+}
+
+test "each mistake in code has a fix" {
+    let generic = r#"Write the code as one text in quotes, such as "if dry:\n    open_gate()". A code block has no styles of its own."#
+    let is_list = r#"wrong_type content[0].text "text" must be text in quotes, not a list."#
+    let is_object = r#"wrong_type content[0].text "text" must be text in quotes, not an object."#
+    let empty = r#"bad_text content[0].text "text" holds no text. | Write the code in it, or leave out this block."#
+    let rows = [Row { json: json.clone(), want: empty.clone() } for json in [r#""""#, r#"" \t\n ""#, r#""\u200b""#, r#""\u0001""#]]
+    for (json, want) in [
+        (r#"["if a:", "\tb()", "", "c"]"#, r#""if a:\n\tb()\n\nc""#), (r#"["if a:\n", "  b()"]"#, r#""if a:\n  b()""#), (r#"["a\nb", "c\r\n", "d", ""]"#, r#""a\nb\nc\nd\n""#),
+        (r#"["a = ", {"text": "1", "bold": true}]"#, r#""a = 1""#), (r#"[{"text": "a"}, {"type": "br"}, {"type": "span", "text": "b", "bold": true}]"#, r#""a\nb""#),
+    ] { rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $want. A code block has no styles of its own." }) }
+    for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "type": "b()"}]"#, r#"[{"text": "a", "break": true}, "b"]"#, r#"[{"text": "a", "footnote": "b"}, "c"]"#, r#"["a", {"text": "b", "link": "https://example.com"}]"#, "[\"${"a".repeat(2_100)}\"]"] {
+        rows.push(Row { json: json.clone(), want: "$is_list | $generic" })
+    }
+    rows.push(Row { json: r#"{"text": "a"}"#, want: "$is_object | Write the code as one text in quotes: \"a\". A code block has no styles of its own." })
+    rows.push(Row { json: r#"{"a": "b"}"#, want: "$is_object | $generic" })
+    rows.append_move([
+        Row { json: "95.50", want: r#"wrong_type content[0].text "text" must be text in quotes, not a number. | Put quotes around it: "95.50"."# },
+        Row { json: "null", want: r#"wrong_type content[0].text "text" must be text in quotes, not null. | Write text in quotes, such as "if dry:\n    open_gate()"."# },
+        Row { json: r#""\ta\u0001 \n\u0001b\u007f""#, want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take that character out and keep the rest of the text: "\ta \nb".
+bad_text content[0].text "text" holds the control character U+007F. | Take that character out and keep the rest of the text: "\ta \nb"."# },
+        Row { json: r#""a\u0001\bb""#, want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take that character out and keep the rest of the text.
+bad_text content[0].text "text" holds a backspace. | Take that character out and keep the rest of the text. If it stands for a backslash and the letter b, write \\b."# },
+        Row { json: r#""a\rb""#, want: r#"bad_text content[0].text "text" holds a carriage return. | Write \n in its place for a line break. If it stands for a backslash and the letter r, write \\r."# },
+        Row { json: r#""a\u0085b\u0092""#, want: r#"bad_text content[0].text "text" holds the line separator U+0085. | Write \n in its place for a line break.
+bad_text content[0].text "text" holds the control character U+0092. | It often stands for a quote mark or a dash that was read wrongly. Write that character in its place, or take it out."# },
+        Row { json: r#""a\uffff""#, want: r#"bad_text content[0].text "text" holds U+FFFF, which is not a character. | Take that character out and keep the rest of the text: "a"."# },
+        Row { json: "\"\\u0001${"a".repeat(2_100)}\"", want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take that character out and keep the rest of the text."# },
+    ])
+    check_rows(rows, CODE_BEFORE, "}]}")?
+    let shown: u64 = 0
+    for row in rows {
+        for line in row.want.split("\n") {
+            for lead in ["in quotes: ", "around it: ", "rest of the text: ", "such as "] {
+                let .Some(json) = shown_after(line, lead) else { continue }
+                std.r#test.assert_eq_str(json, problems("$CODE_BEFORE$json}]}")?, "")
+                shown += 1
+            }
+        }
+    }
+    assert shown > 15
+}

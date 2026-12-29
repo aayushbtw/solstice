@@ -37,6 +37,8 @@ priv fn printed(doc: Document) -> str {
             .Paragraph(p) => out.push(printed_text(p.text)),
             .List(list) => out.push(printed_items(list)),
             .Table(_) => {},
+            .Quote(q) => out.push(printed_text(q.text)),
+            .Code(c) => out.push(letters(c.text)),
         }
     }
     out
@@ -234,9 +236,9 @@ markdown content[0].text "text" holds Markdown, which would print with its marks
         Row { json: r#""- Close\n  - Drain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close". | Write the lines with marks as a list block, with the indented ones in "items" of the item above them, such as {"type": "list", "style": "bullet", "items": [{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}, "Drain the quay"]}. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write [{"text": "- Close\n  - Drain"}]."# },
         Row { json: r#""- Close the gate\n  and lock it.\n- Drain\nThen go.""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close the gate". | Write a block for each part, in place of this one: {"type": "list", "style": "bullet", "items": ["Close the gate\n  and lock it.", "Drain"]}, {"type": "paragraph", "text": "Then go."}. To print the marks as they are, write [{"text": "- Close the gate\n  and lock it.\n- Drain\nThen go."}]."# },
         Row { json: r#""- a\n  more\n  - b""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- a". | Write the lines with marks as a list block, with the indented ones in "items" of the item above them, such as {"type": "list", "style": "bullet", "items": [{"text": "Close the gate", "items": ["Lock the hatch", "Check the seal"]}, "Drain the quay"]}. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write [{"text": "- a\n  more\n  - b"}]."# },
-        Row { json: r#""> Close\n- Drain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "> Close"}]}, {"type": "list", "style": "bullet", "items": ["Drain"]}. To print the marks as they are, write [{"text": "> Close\n- Drain"}]."# },
+        Row { json: r#""> Close\n- Drain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | Write a block for each part, in place of this one: {"type": "quote", "text": "Close"}, {"type": "list", "style": "bullet", "items": ["Drain"]}. To print the marks as they are, write [{"text": "> Close\n- Drain"}]."# },
         Row { json: r#"["- close\n", "Then go."]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "- close". | Write this line as an item of a list block: {"type": "list", "style": "bullet", "items": ["close"]}. The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write {"text": "- close\n"}."# },
-        Row { json: r#""> Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | To print it with this mark, write [{"text": "> Close"}]."# },
+        Row { json: r#""> Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | Write a block for each part, in place of this one: {"type": "quote", "text": "Close"}. To print the marks as they are, write [{"text": "> Close"}]."# },
         Row { json: r#"["Do this:\n- close", " it"]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "- close". | Write this line as an item of a list block, such as {"type": "list", "style": "bullet", "items": ["Close the gate", "Drain the quay"]}. The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it. To print the marks as they are, write {"text": "Do this:\n- close"}."# },
         Row { json: r#""**Findings**\n\nThe wall is wet.""#, want: r#"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "Findings", "bold": true}]}, {"type": "paragraph", "text": "The wall is wet."}.
 markdown content[0].text "text" holds Markdown, which would print with its marks: "**Findings**". | Write a block for each part, in place of this one: {"type": "paragraph", "text": [{"text": "Findings", "bold": true}]}, {"type": "paragraph", "text": "The wall is wet."}. To print the marks as they are, split the text and write that part as {"text": "**Findings**"}."# },
@@ -318,6 +320,47 @@ bad_value content[0].text[5] This item stands for a line break, but it holds no 
     ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
 }
 
+test "a line that starts with > becomes a quote block" {
+    for (text, blocks) in [
+        ("> a\\n> b", r#"{"type": "quote", "text": "a\nb"}"#),
+        ("> > a\\n>  b ", r#"{"type": "quote", "text": "a\nb"}"#),
+        ("> a\\n>\\n> b", r#"{"type": "quote", "text": "a"}, {"type": "quote", "text": "b"}"#),
+        (">\\n> a\\n> \\n>", r#"{"type": "quote", "text": "a"}"#),
+        ("> a **b**", r#"{"type": "quote", "text": ["a ", {"text": "b", "bold": true}]}"#),
+        ("Jo said:\\n> a\\n> b\\nDry.", r#"{"type": "paragraph", "text": "Jo said:"}, {"type": "quote", "text": "a\nb"}, {"type": "paragraph", "text": "Dry."}"#),
+        ("# Wall\\n> a\\n## Gate\\n- b\\n> c", r#"{"type": "heading", "level": 1, "text": "Wall"}, {"type": "quote", "text": "a"}, {"type": "heading", "level": 2, "text": "Gate"}, {"type": "list", "style": "bullet", "items": ["b"]}, {"type": "quote", "text": "c"}"#),
+        ("> a\\n\\n> b", r#"{"type": "quote", "text": "a"}, {"type": "quote", "text": "b"}"#),
+        ("**a**\\n>\\nb\\n> c", r#"{"type": "paragraph", "text": [{"text": "a", "bold": true}, "\n>\nb"]}, {"type": "quote", "text": "c"}"#),
+    ] {
+        let source = "$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}"
+        std.r#test.assert_eq_str(text, shown_after(problems(source)?, "in place of this one: ") ?? "", blocks)
+        assert check_fixes(source, true)? > 0
+        let loose = "$BEFORE\"$text\"]}"
+        std.r#test.assert_eq_str(text, shown_after(problems(loose)?, "as a block: ") ?? "", blocks)
+        assert check_fixes(loose, true)? == 1
+    }
+    let quote = r#"Write this line as a quote block without the mark, such as {"type": "quote", "text": "The north wall is dry."}, together with the lines next to it that have the same mark. Put the other lines in paragraph blocks."#
+    check_rows([
+        Row { json: r#"["> a\n", "b"]"#, want: "markdown content[0].text[0] This item holds Markdown, which would print with its marks: \"> a\". | $quote To print the marks as they are, write {\"text\": \"> a\\n\"}." },
+        Row { json: r#"["Do this:\n> a\n> b\n", "c"]"#, want: "markdown content[0].text[0] This item holds Markdown, which would print with its marks: \"> a\". | $quote The text holds 1 more mark, which needs the same. To print the marks as they are, write {\"text\": \"Do this:\\n> a\\n> b\\n\"}." },
+        Row { json: r#"["**a**\n> b\n", "c"]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "**a**". | Write that part like this: {"text": "a", "bold": true}. Put the text before and after it next to it, as strings in the same list in [ ]. The text holds 1 more mark, which needs the same. To print the marks as they are, write {"text": "**a**\n> b\n"}."# },
+        Row { json: r#"["- a\n> b\n", "c"]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "- a". | Write this line as an item of a list block: {"type": "list", "style": "bullet", "items": ["a"]}. The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it. The text holds 1 more mark, which needs the same. To print the marks as they are, write {"text": "- a\n> b\n"}."# },
+        Row { json: r#"["a > b", "> c"]"#, want: "" },
+    ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
+    let long = problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"> a\\n${"The wall is wet. ".repeat(130)}\"}]}")?
+    std.r#test.assert_eq_str("long", long[(long.find("| ")?) + 2..].clone(), "$quote To print the marks as they are, split the text and write that part as {\"text\": \"> a\"}.")
+}
+
+test "a quote takes spans and line breaks, and refuses what a paragraph refuses" {
+    check_rows([
+        Row { json: r#"["Dry\n", {"text": "all", "italic": true}, " winter"]"#, want: "" },
+        Row { json: r##""# a\n- b\n> c""##, want: "" },
+        Row { json: r#""""#, want: r#"bad_text content[0].text "text" holds no text. | Write the words of the quote, or leave out this block."# },
+        Row { json: r#""a\n\nb""#, want: r#"bad_text content[0].text "text" has an empty line. | Write the text without the empty line."# },
+        Row { json: r#""**a** b""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**a**". | Write it like this: [{"text": "a", "bold": true}, " b"]. To print the marks as they are, write [{"text": "**a** b"}]."# },
+    ], "$BEFORE{\"type\": \"quote\", \"text\": ", "}]}")?
+}
+
 test "headings hold one line of text" {
     check_rows([
         Row { json: r#""Findings\nand more""#, want: r#"bad_text content[0].text "text" has a line break, but a heading is one line. | Write a space in its place: "Findings and more"."# },
@@ -353,7 +396,7 @@ test "following a fix word for word is accepted and keeps the words" {
 }
 
 test "every correction of random Markdown is accepted and keeps the words" {
-    let tokens = ["**", "**", "***", "*", "`", "a", "b", "文", "2", " ", " ", "\\n", "[", "](https://a)", "!", "/", ".", "# ", "- ", "\\u200b", "(", ")", "\\t", "\\\"", "'", ",", "src/**"]
+    let tokens = ["**", "**", "***", "*", "`", "a", "b", "文", "2", " ", " ", "\\n", "[", "](https://a)", "!", "/", ".", "# ", "- ", "> ", ">", "\\u200b", "(", ")", "\\t", "\\\"", "'", ",", "src/**"]
     let seed: u64 = 3
     for i in 0..4_000 {
         let text = ""

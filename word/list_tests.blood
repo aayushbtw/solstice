@@ -74,7 +74,7 @@ test "the first item takes the page break" {
 test "each list block is counted once, and items are no paragraphs" {
     let counts = build_text(describe("", "$MIXED_LISTS, $RESTARTS"))?.counts
     assert counts.lists == 4 && counts.paragraphs == 2
-    assert counts.line() == "A4 portrait, 0 headings, 2 paragraphs, 4 lists, 0 tables."
+    assert counts.line() == "A4 portrait, 0 headings, 2 paragraphs, 4 lists, 0 tables, 0 quotes, 0 code blocks."
 }
 
 test "marks and indents of all nine levels are in the numbering part, and each style names its list" {

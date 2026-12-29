@@ -1,0 +1,11 @@
+namespace solstice
+
+priv fn write_code(mut w: WordWriter, block: solstice.word.CodeBlock) fails { Refused } {
+    open_paragraph(mut w, .Some("HTMLPreformatted"))?
+    open_element(mut w.x, "w:r", [])?
+    write_lines(mut w.x, block.text)?
+    close_element(mut w.x)
+    close_element(mut w.x)
+    w.use_font(CODE_FONT)
+    w.counts.code_blocks += 1
+}
