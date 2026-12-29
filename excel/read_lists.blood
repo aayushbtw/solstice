@@ -1,0 +1,73 @@
+namespace solstice.excel
+
+const MERGED: str = "Solstice does not list merged cells yet."
+const HIDDEN_COLUMN: str = "Solstice prints hidden columns, but does not list them yet."
+const HIDDEN_ROW: str = "Solstice prints hidden rows, but does not list them yet."
+const HIDDEN_ROWS: str = "The sheet hides all rows that do not say otherwise. Solstice prints them, but does not list them yet."
+const LINK: str = "Solstice does not read links yet."
+const PAGE_TEXT: str = "Solstice does not read page headers and footers yet."
+const DEFINED_NAME: str = "Solstice does not list defined names yet."
+const VALIDATION: str = "Solstice does not read rules for data validation."
+const CONDITIONAL: str = "Solstice does not read conditional formats."
+const FILTER: str = "Solstice does not read filters. It also prints the rows that a filter hides."
+const EMBEDDED: str = "Solstice does not read embedded objects."
+const CONTROL: str = "Solstice does not read form controls."
+const SCENARIOS: str = "Solstice does not read scenarios."
+const CONSOLIDATION: str = "Solstice does not read the settings of a data consolidation."
+const SPARKLINES: str = "Solstice does not read sparklines."
+
+/// What belongs to one sheet besides its cells.
+struct SheetLists {}
+
+fn SheetLists.read(_: solstice.Opened, _: Sheet) -> SheetLists fails { solstice.Fault } { SheetLists {} }
+
+/// The blocks under the line of the sheet.
+fn SheetLists.sheet_blocks(_: SheetLists, _: solstice.Place) -> Vec<solstice.Block> { [] }
+
+/// The blocks under a row.
+fn SheetLists.row_blocks(_: SheetLists, _: solstice.Place, _: StoredRow) -> Vec<solstice.Block> { [] }
+
+/// Whether a row or column is hidden. A height or width of zero hides it too.
+priv fn is_hidden(tag: solstice.Tag, size: str) -> bool { is_true(tag.attr(.None, "hidden")) || (std.num.parse_f64(tag.attr(.None, size).trim()) ?? 1.0) == 0.0 }
+
+/// Why a row says less than the sheet shows, or "".
+fn row_reason(tag: solstice.Tag) -> str { if is_hidden(tag, "ht") { HIDDEN_ROW } else { "" } }
+
+/// The elements of a worksheet or the workbook that these lists are about, or None for any other.
+fn list_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
+    if !(parent.space is .Excel) { return .None }
+    if parent.local == "ext" {
+        if !(tag.space is .Excel14) { return .None }
+        return match tag.local {
+            "conditionalFormattings" => .Some(.Named(CONDITIONAL)),
+            "dataValidations" => .Some(.Named(VALIDATION)),
+            "sparklineGroups" => .Some(.Named(SPARKLINES)),
+            _ => .None,
+        }
+    }
+    if !(tag.space is .Excel) { return .None }
+    match parent.local {
+        "worksheet" => match tag.local {
+            "cols" | "mergeCells" | "hyperlinks" | "dataValidations" | "headerFooter" | "oleObjects" | "controls" => .Some(.Enter),
+            "sheetFormatPr" if is_true(tag.attr(.None, "zeroHeight")) => .Some(.Named(HIDDEN_ROWS)),
+            "conditionalFormatting" => .Some(.Named(CONDITIONAL)),
+            "scenarios" => .Some(.Named(SCENARIOS)),
+            "dataConsolidate" => .Some(.Named(CONSOLIDATION)),
+            _ => .None,
+        },
+        "workbook" if tag.local == "definedNames" => .Some(.Enter),
+        "definedNames" if tag.local == "definedName" => .Some(.Named(DEFINED_NAME)),
+        "cols" if tag.local == "col" => .Some(if is_hidden(tag, "width") { .Named(HIDDEN_COLUMN) } else { .NoContent {} }),
+        "mergeCells" if tag.local == "mergeCell" => .Some(.Named(MERGED)),
+        "hyperlinks" if tag.local == "hyperlink" => .Some(.Named(LINK)),
+        "dataValidations" if tag.local == "dataValidation" => .Some(.Named(VALIDATION)),
+        "autoFilter" if tag.local == "filterColumn" => .Some(.Named(FILTER)),
+        "headerFooter" => match tag.local {
+            "oddHeader" | "oddFooter" | "evenHeader" | "evenFooter" | "firstHeader" | "firstFooter" => .Some(.NoContent(PAGE_TEXT)),
+            _ => .None,
+        },
+        "oleObjects" if tag.local == "oleObject" => .Some(.Named(EMBEDDED)),
+        "controls" if tag.local == "control" => .Some(.Named(CONTROL)),
+        _ => .None,
+    }
+}

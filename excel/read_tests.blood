@@ -1,0 +1,285 @@
+namespace solstice.excel
+
+const MC: str = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
+
+fn opened(parts: Vec<solstice.testdata.Part>) -> solstice.Opened fails { solstice.Fault, zip.Error } { solstice.open(solstice.pack(parts)?.to_bytes())? }
+
+fn printed(file: solstice.Opened) -> str fails { solstice.Fault } {
+    let blocks = Blocks.new(file)?
+    let out = solstice.Markdown.new()
+    while blocks.next(file)? is .Some(p) { out.add(p) }
+    out.finish()
+}
+
+fn printed_json(file: solstice.Opened) -> str fails { solstice.Fault } {
+    let blocks = Blocks.new(file)?
+    let lines: Vec<str> = []
+    while blocks.next(file)? is .Some(p) { lines.push(p.json()) }
+    std.text.join(lines, "\n")
+}
+
+/// What `not_checked` says about this part, as the element, its count, its characters and the reason.
+fn unread(file: solstice.Opened, part: str) -> str fails { solstice.Fault } {
+    std.text.join(["${u.element} ${u.count} ${u.characters} ${u.reason}" for u in survey(file)?.not_checked if u.part == part], "\n")
+}
+
+fn unread_in_sheet(body: str) -> str fails { solstice.Fault, zip.Error } { unread(opened(workbook([page(body)], "", "", []))?, "xl/worksheets/s0.xml")? }
+
+fn unread_in_book(before: str, after: str) -> str fails { solstice.Fault, zip.Error } { unread(opened(workbook([page("")], before, after, []))?, "xl/workbook.xml")? }
+
+/// The rows of a sheet with these rows, without its line, column letters and rule.
+fn rows_of(inner: str, more: Vec<(str, str, str)>) -> str fails { solstice.Fault, zip.Error } {
+    let lines = printed(opened(workbook([page(rows(inner))], "", "", more))?)?.trim().lines()
+    std.text.join([lines[i].clone() for i in 3..std.num.max(lines.len(), 3)], "\n")
+}
+
+fn sst(inner: str) -> Vec<(str, str, str)> { [("sharedStrings", "sharedStrings.xml", root("sst", inner))] }
+
+test "sheets come in the order of the workbook with their used range, and gaps are left out" {
+    let costs = Page { name: "Old prices", body: rows("<row r=\"2\"/><row r=\"3\"><c r=\"B3\" s=\"1\"/><c r=\"C3\"><v>1</v></c><c r=\"F3\" t=\"b\"><v>1</v></c></row><row r=\"9\"><c r=\"A9\" t=\"str\"><v>end</v></c><c r=\"XFD9\"><v> </v></c></row>") }
+    let parts = workbook([costs, page(""), Page { name: "Last", body: rows("<row r=\"1048576\"><c r=\"XFD1048576\"><v>7</v></c></row>") }], "", "", [])
+    std.r#test.assert_eq_str("Markdown", printed(opened(parts)?)?, """
+        <!-- sheet 'Old prices', A3:F9 -->
+        | | A | C | F |
+        | --- | --- | --- | --- |
+        | 3 | | 1 | TRUE |
+        | 9 | end | | |
+        <!-- sheet Kites, empty -->
+        <!-- sheet Last, XFD1048576 -->
+        | | XFD |
+        | --- | --- |
+        | 1048576 | 7 |
+
+        """)
+    std.r#test.assert_eq_str("JSON", printed_json(opened(parts)?)?, """
+        {"at": "'Old prices'", "type": "sheet", "name": "Old prices", "range": "A3:F9"}
+        {"at": "'Old prices'!3", "cells": {"C": 1, "F": true}}
+        {"at": "'Old prices'!9", "cells": {"A": "end"}}
+        {"at": "Kites", "type": "sheet", "name": "Kites"}
+        {"at": "Last", "type": "sheet", "name": "Last", "range": "XFD1048576"}
+        {"at": "Last!1048576", "cells": {"XFD": 7}}
+        """)
+}
+
+test "hidden sheets are read, two sheets can share a part, and other kinds of sheets are named once" {
+    let parts = workbook([page(rows("<row><c><v>1</v></c><odd/></row>")), Page { name: "Gone", body: "" }, Page { name: "Chart", body: "" }, Page { name: "Lost", body: "" }], "", "", [])
+    parts = solstice.swap(parts, "xl/workbook.xml", "sheetId=\"7\"", "sheetId=\"7\" state=\"hidden\"")
+    parts = solstice.swap(parts, "xl/workbook.xml", "sheetId=\"5\"", "sheetId=\"5\" state=\"veryHidden\"")
+    parts = solstice.swap(parts, "xl/_rels/workbook.xml.rels", "worksheets/s1.xml", "worksheets/s0.xml")
+    parts = solstice.swap(parts, "xl/_rels/workbook.xml.rels", "worksheets/s3.xml", "worksheets/s9.xml")
+    for i in 0..parts.len() {
+        if parts[i].path == "xl/worksheets/s2.xml" { parts[i].text = root("chartsheet", "<headerFooter><oddHeader>Tide</oddHeader></headerFooter>") }
+    }
+    let file = opened(parts)?
+    std.r#test.assert_eq_str("Markdown", printed(file)?, "<!-- sheet Kites, A1, hidden -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n<!-- sheet Gone, A1, hidden -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n")
+    assert survey(file)?.holds[0].count == 2
+    std.r#test.assert_eq_str("shared", unread(file, "xl/worksheets/s0.xml")?, "odd 1 0 $UNREAD_ELEMENT")
+    std.r#test.assert_eq_str("chart", unread(file, "xl/worksheets/s2.xml")?, "chartsheet 1 4 \"Chart\" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet.")
+    std.r#test.assert_eq_str("missing", unread(file, "xl/workbook.xml")?, " 0 0 The file has no part for the sheet \"Lost\".")
+    std.r#test.assert_eq_str("not listed", unread(file, "xl/worksheets/s1.xml")?, "worksheet 1 0 $UNLISTED_SHEET")
+}
+
+test "each type of cell prints its value, and text that does not fit its type prints as it is and is named" {
+    let texts = "<si><t>Bolt</t></si><si><t/></si>"
+    for (kind, inner, want, json, why) in [
+        ("", "<v>1234.50</v>", "1234.50", "1234.50", ""), ("n", "<v> +07 </v>", "7", "7", ""), ("", "<v>0.10000000000000001</v>", "0.1", "0.10000000000000001", ""), ("", "<v>12x</v>", "12x", "\"12x\"", NOT_A_NUMBER), ("", "<v>INF</v>", "'INF", "\"INF\"", NOT_A_NUMBER),
+        ("s", "<v>0</v>", "Bolt", "\"Bolt\"", ""), ("s", "<v>\n 0 </v>", "Bolt", "\"Bolt\"", ""), ("s", "<v>1</v>", "'", "\"\"", ""), ("s", "<v>b</v>", "b", "\"b\"", NOT_A_SHARED_TEXT),
+        ("inlineStr", "<is><t> a </t></is>", " a ", "\" a \"", ""), ("inlineStr", "<is><r><t>a</t></r><r><t>b</t></r></is>", "ab", "\"ab\"", ""), ("inlineStr", "<v>5</v>", "'5", "\"5\"", ""), ("", "<is><t>odd</t></is>", "odd", "\"odd\"", MISPLACED_TEXT),
+        ("str", "<v>a&amp;<![CDATA[<b>]]>_x0041_</v>", "a&\\<b>A", "\"a&<b>A\"", ""), ("str", "<v/>", "'", "\"\"", ""),
+        ("b", "<v>1</v>", "TRUE", "true", ""), ("b", "<v>false</v>", "FALSE", "false", ""), ("b", "<v>2</v>", "'2", "\"2\"", NOT_A_BOOLEAN),
+        ("e", "<v>#N/A</v>", "#N/A", "{\"error\": \"#N/A\"}", ""), ("e", "<v>oops</v>", "oops", "\"oops\"", NOT_AN_ERROR), ("zz", "<v>7</v>", "'7", "\"7\"", UNKNOWN_TYPE),
+        ("d", "<v>1990-01-02</v>", "1990-01-02", "{\"date\": \"1990-01-02\", \"stored\": \"1990-01-02\"}", ""), ("d", "<v>1990-01-02T00:00:00Z</v>", "1990-01-02", "{\"date\": \"1990-01-02\", \"stored\": \"1990-01-02T00:00:00Z\"}", ""),
+        ("d", "<v>1990-01-02T10:30:00</v>", "1990-01-02 10:30:00", "{\"date\": \"1990-01-02 10:30:00\", \"stored\": \"1990-01-02T10:30:00\"}", ""), ("d", "<v>1990-01-02T10:30:00.250</v>", "1990-01-02 10:30:00.250", "{\"date\": \"1990-01-02 10:30:00.250\", \"stored\": \"1990-01-02T10:30:00.250\"}", ""),
+        ("d", "<v>1990-02-30</v>", "'1990-02-30", "\"1990-02-30\"", NOT_A_DATE), ("d", "<v>1990-01-02T24:00:00</v>", "'1990-01-02T24:00:00", "\"1990-01-02T24:00:00\"", NOT_A_DATE), ("d", "<v>1990-01-02T10:30</v>", "'1990-01-02T10:30", "\"1990-01-02T10:30\"", NOT_A_DATE), ("d", "<v>1990-01-02T10:30:00.</v>", "'1990-01-02T10:30:00.", "\"1990-01-02T10:30:00.\"", NOT_A_DATE),
+    ] {
+        let file = opened(workbook([page(rows("<row r=\"1\"><c r=\"A1\" t=\"$kind\">$inner</c></row>").replace(" t=\"\"", ""))], "", "", sst(texts)))?
+        let label = "$kind $inner"
+        std.r#test.assert_eq_str(label, printed(file)?.lines()[3], "| 1 | $want |")
+        std.r#test.assert_eq_str(label, printed_json(file)?.lines()[1], "{\"at\": \"Kites!1\", \"cells\": {\"A\": $json}}")
+        std.r#test.assert_eq_str(label, unread(file, "xl/worksheets/s0.xml")?, if why == "" { "" } else { "c 1 0 $why" })
+    }
+}
+
+test "a cell without a value is blank, and a shared text that is not there is named" {
+    for (kind, inner, why) in [("", "", ""), ("", "<v/>", ""), ("s", "<v> </v>", ""), ("b", "<v/>", ""), ("str", "", ""), ("s", "<v>12</v>", "c 1 2 $NO_SHARED_TEXT"), ("s", "<v>99999999999999999999</v>", "c 1 20 $NO_SHARED_TEXT")] {
+        let file = opened(workbook([page(rows("<row r=\"1\"><c r=\"A1\" t=\"$kind\">$inner</c></row>").replace(" t=\"\"", ""))], "", "", sst("<si><t>a</t></si>")))?
+        std.r#test.assert_eq_str("$kind $inner", printed(file)?, "<!-- sheet Kites, empty -->\n")
+        std.r#test.assert_eq_str("$kind $inner", unread(file, "xl/worksheets/s0.xml")?, why)
+    }
+    for (kind, want, left) in [("inlineStr", "in", "v 1 1"), ("", "5", "is 1 2")] {
+        let body = "<row r=\"1\"><c r=\"A1\" t=\"$kind\"><v>5</v><is><t>in</t></is></c></row>"
+        std.r#test.assert_eq_str("both", rows_of(body.replace(" t=\"\"", ""), [])?, "| 1 | $want |")
+        std.r#test.assert_eq_str("both", unread_in_sheet(rows(body.replace(" t=\"\"", "")))?, "$left $OTHER_VALUE")
+    }
+}
+
+test "rows and cells without a usable reference are counted from the one before" {
+    for (inner, want, why) in [
+        ("<row><c><v>1</v></c><c><v>2</v></c></row><row><c><v>3</v></c></row>", "| 1 | 1 | 2 |\n| 2 | 3 | |", ""),
+        ("<row r=\"4\"><c r=\"C4\"><v>1</v></c><c><v>2</v></c></row><row><c><v>3</v></c></row>", "| 4 | | 1 | 2 |\n| 5 | 3 | | |", ""),
+        ("<row><c><v>1</v></c><c r=\"D7\"><v>2</v></c></row>", "| 7 | 1 | 2 |", ""),
+        ("<row r=\"2\"><c r=\"B2\"><v>1</v></c><c r=\"?\"><v>2</v></c></row>", "| 2 | 1 | 2 |", "c 1 0 $BAD_REFERENCE"),
+        ("<row r=\"2\"><c r=\"B9\"><v>1</v></c></row>", "| 2 | 1 |", "c 1 0 $OTHER_ROW"),
+        ("<row r=\"x\"><c><v>1</v></c></row>", "| 1 | 1 |", "row 1 0 $BAD_ROW_NUMBER"),
+        ("<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"XFE1\"><v>22</v></c><c r=\"ZZZ1\"><v>3</v></c></row>", "| 1 | 1 |", "c 2 3 $BEYOND"),
+        ("<row r=\"1\"><c r=\"A1\"><v>1</v></c></row><row r=\"1048577\"><c r=\"A1048577\"><v>22</v></c></row><row><c><v>4</v></c></row>", "| 1 | 1 |\n| 2 | 4 |", "row 1 2 $BEYOND"),
+        ("<row r=\"1\"><c r=\"B1\"><v>1</v></c><c r=\"A1\"><v>2</v></c><c r=\"B1\"><v>33</v></c></row>", "| 1 | 2 | 33 |", "c 1 1 $SAME_CELL"),
+        ("<row r=\"5\"><c r=\"A5\"><v>1</v></c></row><row r=\"3\"><c r=\"A3\"><v>2</v></c></row><row r=\"3\"><c r=\"A3\"><v>3</v></c></row>", "| 5 | 1 |\n| 3 | 2 |\n| 3 | 3 |", "row 2 0 $ROW_ORDER"),
+    ] {
+        std.r#test.assert_eq_str(inner, rows_of(inner, [])?, want)
+        std.r#test.assert_eq_str(inner, unread_in_sheet(rows(inner))?, why)
+    }
+}
+
+test "shared texts join their runs, decode their codes and leave out reading aids" {
+    let texts = """
+        <si>
+          <r><rPr><b/><sz val="9"/><strike val="0"/><vertAlign val="baseline"/></rPr><t>10</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>7</t></r><r><rPr><strike/></rPr><t> old</t></r>
+          <rPh sb="0" eb="1"><t>ten</t></rPh><phoneticPr fontId="1"/>
+        </si><si><t>a_x0041__x005F_x0042_<![CDATA[ & ]]>&#x65E5;</t></si><si><odd>new</odd><t>_xD83D__xDE00_</t>loose</si><odd/><extLst><ext uri="x"><odd/></ext></extLst>
+        """
+    let file = opened(workbook([page(rows("<row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c><c t=\"s\"><v>2</v></c><c t=\"s\"><v>1</v></c></row>"))], "", "", sst(texts)))?
+    std.r#test.assert_eq_str("JSON", printed_json(file)?.lines()[1], "{\"at\": \"Kites!1\", \"cells\": {\"A\": \"107 old\", \"B\": \"aA_x0042_ & \u{65E5}\", \"C\": \"\u{1F600}\", \"D\": \"aA_x0042_ & \u{65E5}\"}}")
+    std.r#test.assert_eq_str("not read", unread(file, "xl/sharedStrings.xml")?, "vertAlign 1 0 $RAISED\nstrike 1 0 $STRUCK\nrPh 1 3 $READING_AID\nodd 3 3 $UNREAD_ELEMENT\nsi 1 5 $LOOSE_TEXT")
+    let loose = workbook([page("")], "", "", [("", "sharedStrings.xml", root("sst", "<si><t>abc</t></si>"))])
+    std.r#test.assert_eq_str("not linked", unread(opened(loose)?, "xl/sharedStrings.xml")?, "sst 1 3 $UNUSED_TEXTS")
+}
+
+test "shared texts that no cell prints are named together, with their characters" {
+    let texts = "<si><t>Bolt</t></si><si><t>old_x0041_</t></si><si><t/></si><si><r><t>gr</t></r><r><t>\u{E9}y</t></r></si><si><t>Nut</t></si>"
+    let first = page(rows("<row><c t=\"s\"><v>0</v></c><c t=\"str\"><v>3</v></c><c><v>1</v></c></row>"))
+    let second = Page { name: "Last", body: rows("<row><c t=\"s\"><v>4</v></c><c t=\"s\"><v>0</v></c></row>") }
+    std.r#test.assert_eq_str("two unused", unread(opened(workbook([first, second], "", "", sst(texts)))?, "xl/sharedStrings.xml")?, "si 2 8 $UNUSED_TEXT")
+    let replaced = page(rows("<row><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"A1\" t=\"s\"><v>1</v></c></row>"))
+    std.r#test.assert_eq_str("replaced cell", unread(opened(workbook([replaced], "", "", sst("<si><t>Bolt</t></si><si><t>Nut</t></si>")))?, "xl/sharedStrings.xml")?, "si 1 4 $UNUSED_TEXT")
+    let prefixed: Vec<(str, str, str)> = [("sharedStrings", "sharedStrings.xml", "<x:sst xmlns:x=\"${solstice.SHEET_NS}\"><x:si><x:t>Bolt</x:t></x:si></x:sst>")]
+    std.r#test.assert_eq_str("prefix", unread(opened(workbook([page("")], "", "", prefixed))?, "xl/sharedStrings.xml")?, "x:si 1 4 $UNUSED_TEXT")
+}
+
+test "a row without height and a column without width are hidden" {
+    for zero in ["0", "0.0", "+0", "-0", ".0", "0E1", " 0 "] {
+        std.r#test.assert_eq_str(zero, unread_in_sheet("<cols><col min=\"1\" max=\"1\" width=\"$zero\"/></cols>${rows("<row ht=\"$zero\"/>")}")?, "col 1 0 $HIDDEN_COLUMN\nrow 1 0 $HIDDEN_ROW")
+    }
+    for size in ["", "0.5", "15", "x"] {
+        std.r#test.assert_eq_str(size, unread_in_sheet("<cols><col min=\"1\" max=\"1\" width=\"$size\"/></cols>${rows("<row ht=\"$size\"/>")}")?, "")
+    }
+    std.r#test.assert_eq_str("both", unread_in_sheet(rows("<row hidden=\"1\" ht=\"0\"/>"))?, "row 1 0 $HIDDEN_ROW")
+}
+
+test "Strict files and prefixed names read the same" {
+    let parts = workbook([page(rows("<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"inlineStr\"><is><t>in</t></is></c></row>"))], "", "", sst("<si><t>Bolt</t></si>"))
+    let want = printed(opened(parts)?)?
+    assert want.contains("| 1 | Bolt | in |")
+    std.r#test.assert_eq_str("Strict", printed(opened(solstice.strict_parts(parts))?)?, want)
+    for i in 0..parts.len() {
+        if parts[i].path == "xl/worksheets/s0.xml" { parts[i].text = "<x:worksheet xmlns:x=\"${solstice.SHEET_NS}\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\" t=\"s\"><x:v>0</x:v></x:c><x:c r=\"B1\" t=\"inlineStr\"><x:is><x:t>in</x:t></x:is></x:c><x:c r=\"?\"/></x:row></x:sheetData></x:worksheet>" }
+        if parts[i].path == "xl/sharedStrings.xml" { parts[i].text = "<x:sst xmlns:x=\"${solstice.SHEET_NS}\"><x:si><x:t>Bolt</x:t></x:si></x:sst>" }
+    }
+    std.r#test.assert_eq_str("prefix", printed(opened(parts)?)?, want)
+    std.r#test.assert_eq_str("prefix", unread(opened(parts)?, "xl/worksheets/s0.xml")?, "x:c 1 0 $BAD_REFERENCE")
+}
+
+test "elements of a sheet that hold nothing for a reader are not named" {
+    for inner in [
+        "<sheetPr codeName=\"a\"><tabColor rgb=\"FF0000\"/></sheetPr><dimension ref=\"A1\"/><sheetViews><sheetView><selection/></sheetView></sheetViews><sheetFormatPr/><cols><col min=\"1\" max=\"2\" hidden=\"0\"/></cols>", "\n  <sheetData>\n  </sheetData>\n",
+        "<sheetCalcPr/><sheetProtection/><protectedRanges><protectedRange/></protectedRanges><autoFilter ref=\"A1:B2\"><sortState ref=\"A1\"/></autoFilter><sortState/><customSheetViews/><phoneticPr/>", "<printOptions/><pageMargins/><pageSetup/><headerFooter><oddHeader/></headerFooter><rowBreaks><brk/></rowBreaks><colBreaks/><customProperties/><cellWatches/><ignoredErrors><ignoredError/></ignoredErrors>",
+        "<drawing r:id=\"a\"/><legacyDrawing r:id=\"a\"/><legacyDrawingHF r:id=\"a\"/><picture r:id=\"a\"/><webPublishItems/><tableParts><tablePart r:id=\"a\"/></tableParts>", "<extLst><ext uri=\"a\" xmlns:mx=\"http://schemas.microsoft.com/office/mac/excel/2008/main\"><mx:PLV Mode=\"0\"/></ext></extLst>",
+        "<mc:AlternateContent $MC><mc:Choice Requires=\"a\"><pageSetup/></mc:Choice><mc:Fallback><pageSetup/></mc:Fallback></mc:AlternateContent>",
+    ] { std.r#test.assert_eq_str(inner, unread_in_sheet(inner)?, "") }
+    std.r#test.assert_eq_str("text after all", unread_in_sheet("<pageSetup><odd>a</odd> b</pageSetup>")?, "pageSetup 1 3 $UNREAD_ELEMENT")
+}
+
+test "every other element of a sheet is named once, with all of its text" {
+    let x14 = "xmlns:x=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\""
+    for (inner, want) in [
+        ("<odd><c>ab</c><c> </c></odd><odd/>", "odd 2 3 $UNREAD_ELEMENT"), ("loose<dimension/>", "worksheet 1 5 $LOOSE_TEXT"), (rows("<odd>a</odd>"), "odd 1 1 $UNREAD_ELEMENT"), (rows("<row><odd>a</odd></row>"), "odd 1 1 $UNREAD_ELEMENT"),
+        (rows("<row><c><odd>ab</odd><v>1<odd/></v>x</c></row>"), "odd 2 2 $UNREAD_ELEMENT\nc 1 1 $LOOSE_TEXT"), (rows("<row><c><v>1</v><v>22</v></c></row>"), "v 1 2 $UNREAD_ELEMENT"),
+        (rows("<row $MC><mc:AlternateContent><mc:Choice Requires=\"a\"><c><v>1</v></c></mc:Choice><mc:Fallback><c><v>1</v></c></mc:Fallback></mc:AlternateContent></row>"), "mc:AlternateContent 1 2 $UNREAD_ELEMENT"),
+        ("<mergeCells><mergeCell ref=\"A1:B1\"/><mergeCell ref=\"A2:B2\"/></mergeCells>", "mergeCell 2 0 $MERGED"), ("<cols><col min=\"1\" hidden=\"1\"/><odd/></cols>", "col 1 0 $HIDDEN_COLUMN\nodd 1 0 $UNREAD_ELEMENT"), (rows("<row hidden=\"1\"/><row hidden=\"true\"/><row hidden=\"0\"/>"), "row 2 0 $HIDDEN_ROW"),
+        ("<sheetFormatPr zeroHeight=\"1\"/>", "sheetFormatPr 1 0 $HIDDEN_ROWS"), ("<hyperlinks><hyperlink ref=\"A1\"/></hyperlinks>", "hyperlink 1 0 $LINK"), ("<headerFooter><oddHeader>&amp;L</oddHeader><evenFooter>ab</evenFooter></headerFooter>", "oddHeader 1 2 $PAGE_TEXT\nevenFooter 1 2 $PAGE_TEXT"),
+        ("<dataValidations><dataValidation><formula1>1</formula1></dataValidation></dataValidations>", "dataValidation 1 1 $VALIDATION"), ("<conditionalFormatting><cfRule><formula>A1</formula></cfRule></conditionalFormatting>", "conditionalFormatting 1 2 $CONDITIONAL"),
+        ("<autoFilter><filterColumn/></autoFilter>", "filterColumn 1 0 $FILTER"), ("<scenarios/>", "scenarios 1 0 $SCENARIOS"), ("<dataConsolidate/>", "dataConsolidate 1 0 $CONSOLIDATION"), ("<oleObjects><oleObject/></oleObjects><controls><control/></controls>", "oleObject 1 0 $EMBEDDED\ncontrol 1 0 $CONTROL"),
+        ("<extLst><ext $x14><x:sparklineGroups/></ext><ext $x14><x:dataValidations/><x:conditionalFormattings/><x:odd/></ext></extLst>", "x:sparklineGroups 1 0 $SPARKLINES\nx:dataValidations 1 0 $VALIDATION\nx:conditionalFormattings 1 0 $CONDITIONAL\nx:odd 1 0 $UNREAD_ELEMENT"),
+        ("<x:mergeCells $x14/>", "x:mergeCells 1 0 $UNREAD_ELEMENT"),
+        ("<controls $MC><mc:AlternateContent><mc:Choice Requires=\"a\"><control/></mc:Choice><mc:Fallback><control/><odd>a</odd></mc:Fallback></mc:AlternateContent></controls>", "control 1 0 $CONTROL\ncontrol 1 0 $COPY\nodd 1 1 $COPY"),
+    ] { std.r#test.assert_eq_str(inner, unread_in_sheet(inner)?, want) }
+}
+
+test "the elements of the workbook are named one by one" {
+    let known = "<fileVersion/><fileSharing/><workbookPr/><workbookProtection/><bookViews><workbookView/></bookViews><mc:AlternateContent $MC><mc:Choice Requires=\"a\"><a:absPath xmlns:a=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac\" url=\"a\"/></mc:Choice></mc:AlternateContent><r:revisionPtr xmlns:r=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"/>"
+    let more = "<functionGroups/><externalReferences/><calcPr calcId=\"1\"/><oleSize ref=\"A1\"/><customWorkbookViews/><pivotCaches/><smartTagPr/><smartTagTypes/><webPublishing/><fileRecoveryPr/><webPublishObjects/><extLst><ext uri=\"a\" xmlns:x=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x:workbookPr/></ext></extLst>"
+    std.r#test.assert_eq_str("known", unread_in_book(known, more)?, "")
+    for (after, want) in [
+        ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\">1</definedName></definedNames>", "definedName 2 9 $DEFINED_NAME"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
+        ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
+    ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
+}
+
+test "a formula is named, and its cell is left out when the file holds no value for it" {
+    let body = rows("<row r=\"1\"><c r=\"A1\"><f>1+1</f><v>2</v></c><c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>3</v></c><c r=\"C1\" t=\"str\"><f>\"\"</f><v></v></c><c r=\"D1\"><f>A1</f></c><c r=\"E1\"><f>B1</f><v/></c></row><row r=\"2\"><c r=\"F2\"><f>1</f></c></row>")
+    std.r#test.assert_eq_str("Markdown", printed(opened(workbook([page(body)], "", "", []))?)?, "<!-- sheet Kites, A1:C1 -->\n| | A | B | C |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | ' |\n")
+    std.r#test.assert_eq_str("named", unread_in_sheet(body)?, "f 3 5 $FORMULA\nf 3 5 $NOT_COMPUTED")
+}
+
+test "numbers that a format shows as a date or a time are named" {
+    let formats = [("0", ""), ("9", ""), ("14", DATE_AS_NUMBER), ("20", DATE_AS_NUMBER), ("22", DATE_AS_NUMBER), ("27", DATE_AS_NUMBER), ("37", ""), ("46", DATE_AS_NUMBER), ("49", ""), ("58", DATE_AS_NUMBER)]
+    let codes = [("yyyy-mm-dd", DATE_AS_NUMBER), ("h:mm", DATE_AS_NUMBER), ("[h]:mm", DATE_AS_NUMBER), ("mmm", DATE_AS_NUMBER), ("0&quot; days&quot;", ""), ("[Red]0.0;[Blue]d", ""), ("[&lt;100]0;[h]:mm", MAYBE_DATE), ("[&gt;9]0;0.0", ""), ("General", "")]
+    let cases = [(id.clone(), id.clone(), "", why.clone()) for (id, why) in formats]
+    for i in 0..codes.len() { cases.push((codes[i].0.clone(), "${200 + i}", "<numFmt numFmtId=\"${200 + i}\" formatCode=\"${codes[i].0}\"/>", codes[i].1.clone())) }
+    for (name, id, format, why) in cases {
+        let styles = root("styleSheet", "<numFmts>$format</numFmts><cellXfs><xf/><xf numFmtId=\"$id\"/></cellXfs>")
+        let file = opened(workbook([page(rows("<row><c s=\"1\"><v>45</v></c><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\"/><c><v>1</v></c></row>"))], "", "", [("styles", "styles.xml", styles)]))?
+        std.r#test.assert_eq_str(name, unread(file, "xl/worksheets/s0.xml")?, if why == "" { "" } else { "c 1 0 $why" })
+        assert printed(file)?.contains("| 1 | 45 | a | 1 |")
+    }
+    std.r#test.assert_eq_str("no styles", unread_in_sheet(rows("<row><c><v>1</v></c><c s=\"3\"><v>1</v></c></row>"))?, "c 1 0 $UNKNOWN_FORMAT")
+}
+
+test "an error that stands for a rich value is named as one, and other errors stay errors" {
+    let metadata = root("metadata", "<metadataTypes count=\"2\"><metadataType name=\"XLMDX\"/><metadataType name=\"XLRICHVALUE\"/></metadataTypes><futureMetadata name=\"XLRICHVALUE\"><bk/><bk/></futureMetadata><valueMetadata><bk><rc t=\"2\" v=\"0\"/></bk><bk><rc t=\"1\" v=\"0\"/></bk><bk><rc t=\"9\" v=\"0\"/></bk></valueMetadata>")
+    for (vm, want, why) in [("1", "<!-- rich value -->", ""), ("2", "#VALUE!", ""), ("3", "#VALUE!", UNKNOWN_RICH_VALUE), ("4", "#VALUE!", UNKNOWN_RICH_VALUE), ("0", "#VALUE!", UNKNOWN_RICH_VALUE), ("x", "#VALUE!", UNKNOWN_RICH_VALUE)] {
+        let file = opened(workbook([page(rows("<row><c t=\"e\" vm=\"$vm\"><v>#VALUE!</v></c></row>"))], "", "", [("sheetMetadata", "metadata.xml", metadata.clone())]))?
+        assert printed(file)?.contains("| 1 | $want |")
+        std.r#test.assert_eq_str(vm, unread(file, "xl/worksheets/s0.xml")?, if why == "" { "" } else { "c 1 0 $why" })
+        std.r#test.assert_eq_str("metadata", unread(file, "xl/metadata.xml")?, "metadata 1 0 Solstice does not read this part yet.")
+    }
+}
+
+test "a row whose shared texts do not fit in memory is refused" {
+    let long = std.text.repeat("a", 1_048_576)
+    let file = opened(workbook([page(rows("<row>${std.text.repeat("<c t=\"s\"><v>0</v></c>", 65)}</row>"))], "", "", sst("<si><t>$long</t></si>")))?
+    assert survey(file)?.places.len() == 1
+    let fault = try { let _ = printed(file)?; "" } catch { solstice.Fault { kind, part, why } => if kind is .TooLarge { "$part: $why" } else { why } }
+    std.r#test.assert_eq_str("fault", fault, "xl/worksheets/s0.xml: The texts of row 1 take 68157440 bytes together. The limit is 67108864.")
+}
+
+/// What `--help` says to undo in a cell of a sheet before its text goes into `--set`.
+fn without_marks(cell: str) -> str {
+    let out = ""
+    let text = cell.replace("<br>", "\n")
+    for i in 0..text.len() {
+        if text.byte(i) == '\\' && i + 1 < text.len() && !std.text.is_ascii_alnum(text.byte(i + 1)) { continue }
+        out.push(text[i..i + 1])
+    }
+    out
+}
+
+test "every text, number and boolean that is printed goes back with --set as the same value" {
+    let texts = [("t=\"inlineStr\"", "<is><t>$t</t></is>", std.json.encode(t.replace("&lt;", "<"))) for t in ["007", "TRUE", "5%", "10:30", "=A1", "'x", "", " a ", " ", "a\nb", "a|b", "2026-01-05", "#N/A", "1e5", "-", "&lt;b>", "# x", "1. a", "_x0041_ x".replace("_x", "_x005F_x"), "nan", "$$5", "x"]]
+    let numbers = [("", "<v>$n</v>", n.clone()) for n in ["0", "-1.5", "1234.5", "1E-7", "123456789012345", "0.1"]]
+    let bools = [("t=\"b\"", "<v>$v</v>", w.clone()) for (v, w) in [("1", "true"), ("0", "false")]]
+    for list in [texts, numbers, bools] {
+        for (kind, inner, want) in list {
+            let label = want.replace("_x005F_x", "_x")
+            let body = rows("<row r=\"1\"><c r=\"A1\" $kind>$inner</c></row>")
+            let first = opened(workbook([page(body)], "", "", []))?
+            let before = printed_json(first)?.lines()[1]
+            std.r#test.assert_eq_str(label, before, "{\"at\": \"Kites!1\", \"cells\": {\"A\": $label}}")
+            let line = printed(first)?.lines()[3]
+            let value = without_marks(line["| 1 | ".len()..line.len() - " |".len()].clone())
+            let done = set(workbook([page(body)], "", "", []), [("A1", value.clone())])?
+            let .Some(package) = done.package else { std.r#test.fail_msg("$label: ${done.report.text()}"); continue }
+            std.r#test.assert_eq_str(label, printed_json(solstice.open(package.archive.to_bytes())?)?.lines()[1], before)
+        }
+    }
+}

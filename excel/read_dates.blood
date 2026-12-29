@@ -1,0 +1,32 @@
+namespace solstice.excel
+
+const DATE_AS_NUMBER: str = "This cell shows a date or a time. Solstice prints the number that the file stores for it."
+const MAYBE_DATE: str = "This cell can show a date or a time, which depends on its value. Solstice prints the number that the file stores for it."
+const UNKNOWN_FORMAT: str = "Solstice cannot tell the number format of this cell, so its number can stand for a date or a time."
+
+/// `shown` has one entry for each cell format of the workbook.
+struct DateFormats { shown: Vec<Shown> = [] }
+
+fn DateFormats.read(opened: solstice.Opened) -> DateFormats fails { solstice.Fault } {
+    let .Some(styles) = Styles.read(opened)? else { return DateFormats {} }
+    if styles.unsure { return DateFormats {} }
+    DateFormats { shown: [styles.shown(i) for i in 0..styles.formats.len()] }
+}
+
+priv fn Styles.shown(s: Styles, style: u64) -> Shown {
+    let id = number_of(s.formats[style].tag, "numFmtId") ?? 0
+    if s.codes.get_view(id) is .Some(code) { shown_by(code) } else { shown_by_id(id) }
+}
+
+/// The date or time that a cell with this format shows for the number, or None when it shows a number.
+fn DateFormats.value(_: DateFormats, _: u64, _: str, _: bool) -> Option<solstice.CellValue> { .None }
+
+/// Why the number of a cell with this format says too little, or "".
+fn DateFormats.reason(d: DateFormats, style: u64) -> str {
+    if style >= d.shown.len() { return if style == 0 { "" } else { UNKNOWN_FORMAT } }
+    match d.shown[style] {
+        .Number => "",
+        .Date | .Time => DATE_AS_NUMBER,
+        .Maybe => MAYBE_DATE,
+    }
+}

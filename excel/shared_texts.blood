@@ -1,0 +1,52 @@
+namespace solstice.excel
+
+const READING_AID: str = "Solstice does not read reading aids over East Asian text yet."
+const STRUCK: str = "Solstice does not show that this text is struck through."
+const RAISED: str = "Solstice does not show that this text is raised or lowered."
+
+/// The texts that the cells of a workbook share, one after another. A str for each would take far more memory than the file.
+/// `element` is the name of `si` with the prefix of the file.
+struct SharedTexts { data: std.bytes.Bytes, ends: Vec<u64> = [], element: str = "" }
+
+fn SharedTexts.new() -> SharedTexts { SharedTexts { data: std.bytes.Bytes.new() } }
+
+/// Reads the next text of the part. False at its end.
+fn SharedTexts.read_next(mut s: SharedTexts, mut w: Walker) -> bool fails { solstice.Fault } {
+    if !w.next()? { return false }
+    s.element = name_of(w.reader.tag())
+    s.data.push_str(w.runs()?)
+    s.ends.push(s.data.len())
+    true
+}
+
+priv fn SharedTexts.start(s: SharedTexts, i: u64) -> u64 { if i == 0 { 0 } else { s.ends[i - 1] } }
+
+fn SharedTexts.size(s: SharedTexts, i: u64) -> u64 { s.ends[i] - s.start(i) }
+
+fn SharedTexts.get(s: SharedTexts, i: u64) -> Option<str> {
+    if i < s.ends.len() { .Some(std.text.from_utf8_lossy(s.data.view_range(s.start(i), s.ends[i]))) } else { .None }
+}
+
+fn decoded(text: str) -> str { if text.contains("_x") { decode_escapes(text) } else { text.clone() } }
+
+/// What `Walker.runs` does with an element inside `si`, `is`, `r` or `rPr`.
+fn text_role(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
+    if !(tag.space is .Excel) { return .Named(UNREAD_ELEMENT) }
+    if parent.local != "rPr" {
+        return match tag.local {
+            "t" => .Read,
+            "r" if parent.local != "r" => .Enter,
+            "rPr" if parent.local == "r" => .Enter,
+            "rPh" => .Named(READING_AID),
+            "phoneticPr" => .NoContent {},
+            _ => .Named(UNREAD_ELEMENT),
+        }
+    }
+    let value = tag.attr(.None, "val")
+    match tag.local {
+        "strike" => if value == "0" || value == "false" { .NoContent {} } else { .Named(STRUCK) },
+        "vertAlign" => if value == "superscript" || value == "subscript" { .Named(RAISED) } else { .NoContent {} },
+        "rFont" | "charset" | "family" | "b" | "i" | "outline" | "shadow" | "condense" | "extend" | "color" | "sz" | "u" | "scheme" => .NoContent {},
+        _ => .Named(UNREAD_ELEMENT),
+    }
+}

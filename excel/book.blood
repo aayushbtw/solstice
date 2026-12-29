@@ -1,7 +1,7 @@
 namespace solstice.excel
 
-/// `part` is "" when the sheet is not a worksheet, and `why` then says so.
-struct Sheet { name: str, id: Option<u64>, part: str = "", why: str = "", is_hidden: bool = false, is_missing: bool = false }
+/// `part` is "" when the sheet is not a worksheet, and `why` then says so. `index` is its part of any kind, or None when the file has none.
+struct Sheet { name: str, id: Option<u64>, index: Option<u64> = .None, part: str = "", why: str = "", is_hidden: bool = false }
 
 struct Book { sheets: Vec<Sheet> = [], date1904: bool = false }
 
@@ -16,9 +16,9 @@ fn find_sheet(opened: solstice.Opened, links: Vec<solstice.Relationship>, tag: s
     let part: Option<u64> = if link is .Some(i) { opened.package.find(links[i].target) } else { .None }
     let .Some(index) = part else {
         sheet.why = "The file has no part for the sheet \"${sheet.name}\"."
-        sheet.is_missing = true
         return sheet
     }
+    sheet.index = part
     if opened.roots.any({ r => r.index == index && r.space == .Excel && r.local == "worksheet" }) && links.any({ l => l.id == id && l.kind.ends_with("/relationships/worksheet") }) {
         sheet.part = opened.package.name(index)
     } else {

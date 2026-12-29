@@ -2,6 +2,9 @@ namespace solstice
 
 const READ_USAGE: str = "usage: solstice read FILE [--json]"
 
+/// One run prints at most this much, because the whole output is in memory.
+const MAX_OUTPUT_BYTES: u64 = 67_108_864
+
 const UNREAD_PART: str = "Solstice does not read this part yet."
 
 /// What the first pass finds in the whole file. It keeps no text of the file.
@@ -65,16 +68,16 @@ pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
     .Named(if name.contains("/media/") { "Solstice does not read pictures, sound or video yet." } else { UNREAD_PART })
 }
 
+/// Skips to the end of the element that just opened and returns how many characters it holds.
 /// Copies for older programs count too. White space counts only when it is all that its element holds, because elsewhere it only lays out the XML.
-priv fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
-    let reader = Reader.new(package.name(index), package.read_xml(index)?)?
-    let element = ""
+pub fn Reader.skip_element(mut r: Reader) -> u64 fails { Fault } {
+    let depth = r.depth()
     let characters: u64 = 0
     let run: u64 = 0
     let has_words = false
-    let is_leaf = false
+    let is_leaf = true
     while true {
-        let event = reader.next()?
+        let event = r.next()?
         if event is .Text { text } {
             run += std.text.char_count(text)
             if !std.bytes.trim_ascii(text).is_empty() { has_words = true }
@@ -82,12 +85,20 @@ priv fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
         }
         if event is .End { break }
         if has_words || event is .Close && is_leaf { characters += run }
+        if event is .Close && r.depth() == depth { break }
         run = 0
         has_words = false
         is_leaf = event is .Open
-        if element == "" { element = qualified(reader.tag().prefix, reader.tag().local) }
     }
-    (element, characters)
+    characters
+}
+
+/// The root element of an XML part and the characters in it.
+pub fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
+    let reader = Reader.new(package.name(index), package.read_xml(index)?)?
+    while !(reader.next()? is .Open) {}
+    let element = qualified(reader.tag().prefix, reader.tag().local)
+    (element, reader.skip_element()?)
 }
 
 pub fn extent_of(count: u64, one: str, many: str) -> str { if count == 0 { "no $many" } else { counted(count, one, many) } }
@@ -99,11 +110,19 @@ fn Survey.report(move s: Survey, file: str, format: Format, has_blocks: bool) ->
 }
 
 /// JSON gives one text for each passage, Markdown one for all of them.
-priv fn print_blocks(is_json: bool, next: () -> Option<Passage> fails E) -> Vec<str> fails E {
+priv fn print_blocks(is_json: bool, limit: u64, next: () -> Option<Passage> fails E) -> Vec<str> fails { Fault, E } {
     let texts: Vec<str> = []
     let markdown = Markdown.new()
+    let size: u64 = 0
     while next()? is .Some(passage) {
-        if is_json { texts.push(passage.json()) } else { markdown.add(passage) }
+        if is_json {
+            texts.push(passage.json())
+            size += texts[texts.len() - 1].len()
+        } else {
+            markdown.add(passage)
+            size = markdown.out.len() + markdown.waiting.len()
+        }
+        if size > limit { fail Fault { kind: .TooLarge, why: "The output would take more than $limit bytes, which is the limit." } }
     }
     let text = markdown.finish()
     if text != "" { texts.push(text) }
@@ -114,15 +133,15 @@ priv fn blocks_of(file: Opened, format: Format, is_json: bool) -> Vec<str> fails
     match format {
         .Word => {
             let blocks = solstice.word.Blocks.new(file)?
-            print_blocks(is_json) { => blocks.next(file)? }?
+            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
         },
         .Excel => {
             let blocks = solstice.excel.Blocks.new(file)?
-            print_blocks(is_json) { => blocks.next(file)? }?
+            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
         },
         .PowerPoint => {
             let blocks = solstice.powerpoint.Blocks.new(file)?
-            print_blocks(is_json) { => blocks.next(file)? }?
+            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
         },
     }
 }
