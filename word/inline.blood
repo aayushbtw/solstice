@@ -92,7 +92,7 @@ priv fn span_shape() -> solstice.Shape {
     }
 }
 
-priv struct Piece { at: solstice.Value, span: Span, plain: bool, is_break: bool = false }
+priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool = false }
 
 @derive(Copy)
 priv struct Line { blank: bool = true, start: bool = true }
@@ -381,20 +381,20 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
     add_text(mut out, style, text[at..to])
 }
 
-priv fn corrected(p: Piece, text: str, rule: TextRule, line: Line) -> Vec<Piece> {
+priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line) -> Vec<Chunk> {
     let spans: Vec<Span> = []
     unmark(text, find_links(text), 0, text.len(), Span { text: "" }, mut spans)
-    let pieces: Vec<Piece> = []
+    let pieces: Vec<Chunk> = []
     let now = line
     for span in spans {
         let plain = span == (Span { text: span.text.clone() })
         let is_marked = flaws(span.text, plain, rule, mut now, false).any({ f => f is .Mark(_, _) })
-        pieces.push(Piece { at: p.at, span: span.clone(), plain: plain && !is_marked })
+        pieces.push(Chunk { at: p.at, span: span.clone(), plain: plain && !is_marked })
     }
     pieces
 }
 
-priv fn passes(pieces: Vec<Piece>, rule: TextRule, line: Line, whole: bool) -> bool {
+priv fn passes(pieces: Vec<Chunk>, rule: TextRule, line: Line, whole: bool) -> bool {
     if whole && !pieces.any({ p => has_words(p.span.text) }) { return false }
     let now = line
     for i in 0..pieces.len() {
@@ -403,7 +403,7 @@ priv fn passes(pieces: Vec<Piece>, rule: TextRule, line: Line, whole: bool) -> b
     true
 }
 
-priv fn Piece.json(p: Piece) -> str {
+priv fn Chunk.json(p: Chunk) -> str {
     let text = std.json.encode(p.span.text)
     if p.plain { return text }
     let styles = [
@@ -413,9 +413,9 @@ priv fn Piece.json(p: Piece) -> str {
     "{\"text\": $text${std.text.join([", \"${s.1}\": true" for s in styles if s.0], "")}}"
 }
 
-priv fn items_json(pieces: Vec<Piece>) -> str { std.text.join([p.json() for p in pieces], ", ") }
+priv fn items_json(pieces: Vec<Chunk>) -> str { std.text.join([p.json() for p in pieces], ", ") }
 
-priv fn text_json(pieces: Vec<Piece>) -> str { if pieces.len() == 1 && pieces[0].plain { pieces[0].json() } else { "[${items_json(pieces)}]" } }
+priv fn text_json(pieces: Vec<Chunk>) -> str { if pieces.len() == 1 && pieces[0].plain { pieces[0].json() } else { "[${items_json(pieces)}]" } }
 
 priv fn fitting(json: str, limit: u64) -> Option<str> {
     let (text, is_cut) = solstice.shown_part(json, limit)
@@ -423,15 +423,15 @@ priv fn fitting(json: str, limit: u64) -> Option<str> {
 }
 
 // Level 0 is a paragraph.
-priv struct Part { level: u64, pieces: Vec<Piece> }
+priv struct Part { level: u64, pieces: Vec<Chunk> }
 
 priv fn Part.json(b: Part) -> str {
     if b.level == 0 { "{\"type\": \"paragraph\", \"text\": ${text_json(b.pieces)}}" } else { "{\"type\": \"heading\", \"level\": ${b.level}, \"text\": ${text_json(b.pieces)}}" }
 }
 
-priv fn heading_part(p: Piece, words: str, level: u64) -> Part { Part { level, pieces: corrected(p, words.trim(), heading_rule(), Line {}) } }
+priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { Part { level, pieces: corrected(p, words.trim(), heading_rule(), Line {}) } }
 
-priv fn split(p: Piece, text: str, rule: TextRule) -> Option<Vec<Part>> {
+priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
     if text.len() > 4 * MAX_FIXED { return .None }
     let parts: Vec<Part> = []
     let lines: Vec<str> = []
@@ -452,25 +452,25 @@ priv fn split(p: Piece, text: str, rule: TextRule) -> Option<Vec<Part>> {
 
 priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<str> {
     let lines = text.replace("\r\n", "\n")
-    let parts = split(Piece { at, span: Span { text: lines.clone() }, plain: true }, lines, paragraph_rule(after))?
+    let parts = split(Chunk { at, span: Span { text: lines.clone() }, plain: true }, lines, paragraph_rule(after))?
     if parts.is_empty() { .None } else { fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED) }
 }
 
-priv fn rewritten(p: Piece, rule: TextRule) -> Option<str> {
+priv fn rewritten(p: Chunk, rule: TextRule) -> Option<str> {
     let parts = split(p, p.span.text, rule)?
     if parts.is_empty() { return .None }
     if parts.len() == 1 && parts[0].level == 0 { return .Some("Write it like this: ${fitting(text_json(parts[0].pieces), MAX_FIXED)?}.") }
     .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.")
 }
 
-priv struct Spot { piece: Piece, line: Line, alone: bool, last: bool, after: Vec<Rank> }
+priv struct Spot { piece: Chunk, line: Line, alone: bool, last: bool, after: Vec<Rank> }
 
-priv fn Spot.fitting(s: Spot, new: Vec<Piece>, rule: TextRule, limit: u64) -> Option<str> {
+priv fn Spot.fitting(s: Spot, new: Vec<Chunk>, rule: TextRule, limit: u64) -> Option<str> {
     if !passes(new, rule, s.line, s.last) { return .None }
     fitting(if s.alone { text_json(new) } else { items_json(new) }, limit)
 }
 
-priv fn Spot.with_text(s: Spot, text: str) -> Vec<Piece> { [Piece { at: s.piece.at, span: Span { text: text.clone(), ..s.piece.span.clone() }, plain: s.piece.plain }] }
+priv fn Spot.with_text(s: Spot, text: str) -> Vec<Chunk> { [Chunk { at: s.piece.at, span: Span { text: text.clone(), ..s.piece.span.clone() }, plain: s.piece.plain }] }
 
 priv fn Spot.advise(s: Spot, advice: str, text: str, rule: TextRule) -> str {
     let is_accepted = passes(s.with_text(text), rule, s.line, s.last)
@@ -478,9 +478,9 @@ priv fn Spot.advise(s: Spot, advice: str, text: str, rule: TextRule) -> str {
 }
 
 priv fn Spot.keep(s: Spot, m: Mark, rule: TextRule, limit: u64) -> (str, bool) {
-    let whole = Piece { at: s.piece.at, span: s.piece.span.clone(), plain: false }
+    let whole = Chunk { at: s.piece.at, span: s.piece.span.clone(), plain: false }
     if passes([whole.clone()], rule, s.line, s.last) && fitting(whole.json(), limit) is .Some(json) { return (if s.alone { "write [$json]" } else { "write $json" }, false) }
-    let part = Piece { at: s.piece.at, span: Span { text: s.piece.span.text[m.from..m.to].clone() }, plain: false }
+    let part = Chunk { at: s.piece.at, span: Span { text: s.piece.span.text[m.from..m.to].clone() }, plain: false }
     if passes([part.clone()], rule, Line {}, false) && fitting(part.json(), MAX_FIXED_PART) is .Some(json) { return ("split the text and write that part as $json", true) }
     ("write the text as a span, {\"text\": \"...\"}", false)
 }
@@ -583,7 +583,7 @@ priv fn is_break(d: solstice.Description, v: solstice.Value) -> bool {
     found
 }
 
-priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Piece> {
+priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Chunk> {
     let span = Span { text: "" }
     let at: Option<solstice.Value> = .None
     for field in d.children(v) {
@@ -611,11 +611,11 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
             _ => span.script = .Subscript,
         }
     }
-    .Some(Piece { at: at?, span, plain: false })
+    .Some(Chunk { at: at?, span, plain: false })
 }
 
-priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Piece> {
-    if is_break(d, v) { return .Some(Piece { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }) }
+priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Chunk> {
+    if is_break(d, v) { return .Some(Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }) }
     let hints = span_shape().hints
     if misplaced(d, v, hints) is .Some(p) {
         let count = d.count()
@@ -644,11 +644,11 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         return .None
     }
     span.text = d.text_at(at, rule.example)?.replace("\r\n", "\n")
-    .Some(Piece { at, span, plain: false })
+    .Some(Chunk { at, span, plain: false })
 }
 
-priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut out: Vec<Piece>) {
-    let piece: Option<Piece> = match d.kind(v) {
+priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut out: Vec<Chunk>) {
+    let piece: Option<Chunk> = match d.kind(v) {
         .Array => {
             for item in d.children(v) {
                 if d.kind(item) is .Array { d.wrong_type(item, "text in quotes or a span in { }", "Put its items in the outer list, in its place. A list of text holds no other lists.") }
@@ -661,10 +661,10 @@ priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRu
             d.wrong_type(v, "text in quotes", "Write text in quotes in its place, such as ${rule.example}, or take it out of the list.")
             .None
         },
-        _ => d.text_at(v, rule.example).map({ move text => Piece { at: v, span: Span { text: text.replace("\r\n", "\n") }, plain: true } }),
+        _ => d.text_at(v, rule.example).map({ move text => Chunk { at: v, span: Span { text: text.replace("\r\n", "\n") }, plain: true } }),
     }
     // An unreadable item stands as a word, so that the text around it is not blamed for it.
-    out.push(piece ?? Piece { at: v, span: Span { text: "?" }, plain: false })
+    out.push(piece ?? Chunk { at: v, span: Span { text: "?" }, plain: false })
 }
 
 priv fn read_inline(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Vec<Inline> {
@@ -680,7 +680,7 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         return []
     }
     let count = d.count()
-    let pieces: Vec<Piece> = []
+    let pieces: Vec<Chunk> = []
     read_pieces(mut d, v, rule, mut pieces)
     if pieces.any({ p => has_words(p.span.text) }) {
         let line = Line {}
