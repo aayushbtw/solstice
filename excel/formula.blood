@@ -1,0 +1,871 @@
+namespace solstice.excel
+
+const MAX_FORMULA: u64 = 8_192
+const MAX_STRING: u64 = 255
+const MAX_NESTING: u64 = 64
+const MAX_PARAMETERS: u64 = 253
+const AS_FORMULA_TEXT: str = "Correct the formula, or put ' in front to write it as text."
+
+@derive(Copy, Eq)
+enum Source { Reference, Value, Calculated }
+
+/// What an expression gives. `Many` may be more than one cell, and its `rows` or `cols` are 0 when they are not known. `Lambda` counts its parameters.
+@derive(Copy)
+enum Kind { Empty, One { reference: bool }, Many { rows: u64, cols: u64, source: Source }, Lambda { count: u64 } }
+
+/// A parameter of LET or LAMBDA. `fixed` is true unless its value reads a cell.
+struct Binding { name: str, kind: Kind, fixed: bool = true }
+
+/// `fixed` is as for `Binding`.
+struct Argument { kind: Kind, text: str, fixed: bool = true }
+
+/// Copies a formula to `out` in the form that a file holds. `sheet` and `cell` are where the formula goes, and `seen` is the last place that it named.
+struct Parser {
+    text: str
+    sheet: u64
+    cell: Option<Cell>
+    at: u64 = 0
+    out: str = ""
+    depth: u64 = 0
+    scope: Vec<Binding> = []
+    seen: Option<(u64, Area)> = .None
+    /// How often the formula has read something that can change.
+    reads: u64 = 0
+    /// Whether a reference is only asked for its place, as in `ROW(A1)`.
+    placing: bool = false
+}
+
+fn bad_formula(message: str, fix: str) -> Refusal { Refusal { kind: "bad_formula", message: message.clone(), fix: fix.clone() } }
+
+fn array_formula(message: str) -> Refusal {
+    Refusal { kind: "array_formula", message: "$message That needs an array formula, which is not supported yet.", fix: "Enter the formula in Excel, or reduce the cells to one value with a function such as SUM or SUMPRODUCT." }
+}
+
+fn unsupported(message: str, fix: str) -> Refusal { Refusal { kind: "not_supported", message: "$message, which is not supported yet.", fix: fix.clone() } }
+
+/// The byte at `at`, or 0 at the end of the text.
+fn byte_at(text: str, at: u64) -> u8 { if at < text.len() { text.byte(at) } else { 0 } }
+
+fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b >= 0x80 || b == '_' || b == '.' || b == '$' || b == '\\' || b == '?' }
+
+fn word_end(text: str, from: u64) -> u64 {
+    let i = from
+    while is_word(byte_at(text, i)) { i += 1 }
+    i
+}
+
+/// Whether `name` is a cell in the R1C1 notation, such as `R`, `C5` or `R1C1`.
+fn is_r1c1(name: str) -> bool {
+    let i: u64 = 0
+    if std.text.ascii_lower(byte_at(name, 0)) == 'r' { i = digits_end(name, 1) }
+    if std.text.ascii_lower(byte_at(name, i)) == 'c' { i = digits_end(name, i + 1) }
+    i > 0 && i == name.len()
+}
+
+fn is_boolean(word: str) -> bool { std.text.eq_fold(word, "TRUE") || std.text.eq_fold(word, "FALSE") }
+
+/// Whether a parameter can have this name. Excel does not allow a period in one.
+fn is_parameter(name: str) -> bool {
+    let first = true
+    for c in name.chars() {
+        if !std.text.is_alphabetic(c) && (first || !(c == '_' || c >= '0' && c <= '9')) { return false }
+        first = false
+    }
+    !first && name.len() <= MAX_STRING && parse_cell(name) is .None && !is_r1c1(name) && !is_boolean(name)
+}
+
+fn needs_quotes(sheet: str) -> bool {
+    for i in 0..sheet.len() {
+        let b = sheet.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' { return true }
+    }
+    sheet == "" || std.text.is_ascii_digit(sheet.byte(0)) || sheet.byte(0) == '.' || parse_cell(sheet) is .Some(_) || is_r1c1(sheet) || is_boolean(sheet)
+}
+
+/// Reads one side of `A:C` or `1:3`. The first field says whether it is a row.
+fn parse_line(text: str) -> Option<(bool, u64)> {
+    let word = if text.starts_with("$") { text[1..].clone() } else { text.clone() }
+    if word == "" || word.byte(0) == '0' { return .None }
+    if digits_end(word, 0) == word.len() { return .Some((true, std.num.parse_u64(word) ?? std.u64.MAX)) }
+    if parse_cell("${word}1") is .Some(cell) && cell.row == 1 { .Some((false, cell.col)) } else { .None }
+}
+
+/// Reads `A1:B2`, `A:C` or `1:3`.
+fn parse_span(text: str) -> Option<Area> {
+    if parse_area(text) is .Some(area) { return .Some(area) }
+    let ends = text.split(":")
+    if ends.len() != 2 { return .None }
+    let .Some(a) = parse_line(ends[0]) else { return .None }
+    let .Some(b) = parse_line(ends[1]) else { return .None }
+    if a.0 != b.0 { return .None }
+    let (low, high) = (std.num.min(a.1, b.1), std.num.max(a.1, b.1))
+    .Some(if a.0 { Area { top: low, left: 1, bottom: high, right: MAX_COLUMN } } else { Area { top: 1, left: low, bottom: MAX_ROW, right: high } })
+}
+
+fn Area.kind(a: Area) -> Kind { .Many { rows: a.bottom - a.top + 1, cols: a.right - a.left + 1, source: .Reference } }
+
+fn Kind.is_reference(k: Kind) -> bool {
+    match k {
+        .One { reference } => reference,
+        .Many { source, .. } => source == .Reference,
+        .Empty | .Lambda { .. } => false,
+    }
+}
+
+/// The rows and columns of a value, or 0 for each that is not known.
+fn Kind.shape(k: Kind) -> (u64, u64) { if k is .Many { rows, cols, .. } { (rows, cols) } else { (1, 1) } }
+
+/// What a calculation with both values gives.
+fn combined(a: Kind, b: Kind) -> Kind {
+    if !(a is .Many { .. }) && !(b is .Many { .. }) { return .One { reference: false } }
+    let ((r, c), (s, d)) = (a.shape(), b.shape())
+    if r == 0 || s == 0 || c == 0 || d == 0 { return .Many { rows: 0, cols: 0, source: .Calculated } }
+    .Many { rows: std.num.max(r, s), cols: std.num.max(c, d), source: .Calculated }
+}
+
+/// The place in VALUE, which has a `=` before the text of the parser.
+fn Parser.spot(p: Parser) -> str { "character ${std.text.char_count(p.text[0..p.at]) + 2}" }
+
+fn Parser.bad(p: Parser, message: str, fix: str) -> Refusal { bad_formula("$message at ${p.spot()} of the formula.", fix) }
+
+fn Parser.peek(p: Parser) -> u8 { byte_at(p.text, p.at) }
+
+/// The character that comes next.
+fn Parser.shown(p: Parser) -> str {
+    let end = p.at + 1
+    while end < p.text.len() && !std.text.is_char_boundary(p.text, end) { end += 1 }
+    p.text[p.at..end].clone()
+}
+
+fn Parser.copy_to(mut p: Parser, end: u64) {
+    p.out.push(p.text[p.at..end])
+    p.at = end
+}
+
+fn Parser.step(mut p: Parser) { p.copy_to(p.at + 1) }
+
+fn Parser.spaces(mut p: Parser) { while p.peek() == ' ' || p.peek() == '\n' { p.step() } }
+
+/// Why the parser cannot go on where a value has to start.
+fn Parser.no_value(p: Parser) -> Refusal {
+    match p.peek() {
+        0 => bad_formula("The formula ends where a value has to follow.", AS_FORMULA_TEXT),
+        '@' => p.no_at(),
+        '[' => p.bad("There is a [ without a table name before it", "Write the table name first, such as Table1[Price]. Solstice does not support references to another workbook."),
+        _ => p.bad("There is \"${p.shown()}\" where a value has to be", AS_FORMULA_TEXT),
+    }
+}
+
+fn Parser.no_at(p: Parser) -> Refusal { p.bad("There is an @", "Leave out the @. For the current row of a table, write Table1[[#This Row],[Price]].") }
+
+/// Why the parser cannot go on after a value.
+fn Parser.no_end(p: Parser) -> Refusal {
+    let c = p.peek()
+    let spaced = p.at > 0 && (byte_at(p.text, p.at - 1) == ' ' || byte_at(p.text, p.at - 1) == '\n')
+    match c {
+        0 => bad_formula("The formula has a ( without a ).", "Add the missing )."),
+        ';' => p.bad("There is a ;", "Put commas between arguments."),
+        ',' => unsupported("There is a comma outside the arguments of a function at ${p.spot()} of the formula, which joins references", "Give each range as its own argument, or calculate each one on its own."),
+        ')' => p.bad("There is a ) without a (", "Remove it, or add the missing (."),
+        '@' => p.no_at(),
+        '#' => unsupported("There is a # after a reference at ${p.spot()} of the formula, which names the cells that a formula fills", "Write the range, such as A1:A5."),
+        _ if spaced && c == '(' => p.bad("There is a space before a (", "Remove the space between a function name and its (."),
+        _ if spaced && (is_word(c) || c == '\'' || c == '"' || c == '{') => p.bad("There is a space between two values", "Put an operator or a comma between them. Solstice does not support the space that intersects two ranges."),
+        _ => p.bad("There is \"${p.shown()}\" where an operator or the end has to be", AS_FORMULA_TEXT),
+    }
+}
+
+/// How long the operator is that comes next, or 0.
+fn Parser.operator(p: Parser) -> u64 {
+    match p.peek() {
+        '+' | '-' | '*' | '/' | '^' | '&' | '=' => 1,
+        '<' => if byte_at(p.text, p.at + 1) == '=' || byte_at(p.text, p.at + 1) == '>' { 2 } else { 1 },
+        '>' => if byte_at(p.text, p.at + 1) == '=' { 2 } else { 1 },
+        _ => 0,
+    }
+}
+
+fn Parser.enter(mut p: Parser) fails { Refusal } {
+    p.depth += 1
+    if p.depth > MAX_NESTING { fail p.bad("The formula has more than $MAX_NESTING levels of nesting", "Split the formula over several cells.") }
+}
+
+fn Parser.expression(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let left = p.operand(w)?
+    p.spaces()
+    while p.operator() > 0 {
+        if left is .Lambda { .. } { fail p.no_lambda() }
+        p.copy_to(p.at + p.operator())
+        let right = p.operand(w)?
+        if right is .Lambda { .. } { fail p.no_lambda() }
+        left = combined(left, right)
+        p.spaces()
+    }
+    left
+}
+
+fn Parser.no_lambda(p: Parser) -> Refusal {
+    p.bad("There is a LAMBDA without a call before the text", "Call it, such as LAMBDA(x, x+1)(5), give it a name in LET and call that name, or use it in REDUCE.")
+}
+
+/// A value with the signs before it and the % after it.
+fn Parser.operand(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    p.spaces()
+    let changed = false
+    while p.peek() == '+' || p.peek() == '-' {
+        p.step()
+        p.spaces()
+        changed = true
+    }
+    let kind = p.value(w)?
+    while p.peek() == '%' {
+        p.step()
+        changed = true
+    }
+    if !changed { return kind }
+    if kind is .Lambda { .. } { fail p.no_lambda() }
+    combined(kind, .One { reference: false })
+}
+
+fn Parser.value(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let c = p.peek()
+    if c == '(' { return p.group(w)? }
+    let kind = p.single(w)?
+    if p.peek() != ':' { return kind }
+    // Two plain cells are one place already, so one side is a function here.
+    if !(kind is .One { .. }) || !kind.is_reference() { fail p.bad("There is a : that does not join two cells", AS_FORMULA_TEXT) }
+    p.step()
+    let end = word_end(p.text, p.at)
+    if byte_at(p.text, end) != '(' && parse_cell(p.text[p.at..end]) is .None || byte_at(p.text, end) == '!' { fail p.bad("There is no cell after the :", AS_FORMULA_TEXT) }
+    let right = p.single(w)?
+    if !(right is .One { .. }) || !right.is_reference() { fail p.bad("There is no cell after the : before the text", AS_FORMULA_TEXT) }
+    .Many { rows: 0, cols: 0, source: .Reference }
+}
+
+fn Parser.single(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let c = p.peek()
+    if c == '"' { return p.string()? }
+    if c == '\'' { return p.quoted(w)? }
+    if c == '{' { return p.constant()? }
+    if c == '#' { return p.error()? }
+    if std.text.is_ascii_digit(c) || c == '.' {
+        if p.place(p.sheet)? is .Some(kind) { return kind }
+        return p.number()?
+    }
+    if is_word(c) { return p.word(w)? }
+    fail p.no_value()
+}
+
+fn Parser.group(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    p.enter()?
+    p.step()
+    let kind = p.expression(w)?
+    if kind is .Lambda { .. } { fail p.no_lambda() }
+    if p.peek() != ')' { fail p.no_end() }
+    p.step()
+    p.depth -= 1
+    kind
+}
+
+fn Parser.string(mut p: Parser) -> Kind fails { Refusal } {
+    let i = p.at + 1
+    while byte_at(p.text, i) != '"' || byte_at(p.text, i + 1) == '"' {
+        if i >= p.text.len() { fail p.bad("There is a \" without a closing \"", "Add the missing \". Write a \" inside text as \"\".") }
+        i += if p.text.byte(i) == '"' { 2 } else { 1 }
+    }
+    let size = std.utf16.utf8_to_utf16(p.text[p.at + 1..i].clone().replace("\"\"", "\"")).len()
+    if size > MAX_STRING { fail p.bad("There is a text of $size characters, and Excel allows $MAX_STRING,", "Split the text and join the parts with &.") }
+    p.copy_to(i + 1)
+    .One { reference: false }
+}
+
+fn Parser.number(mut p: Parser) -> Kind fails { Refusal } {
+    let point = digits_end(p.text, p.at)
+    let end = if byte_at(p.text, point) == '.' { digits_end(p.text, point + 1) } else { point }
+    let whole = p.at
+    while whole < point && p.text.byte(whole) == '0' { whole += 1 }
+    let plain = if whole == point { "0" } else { p.text[whole..point].clone() }
+    if end > point + 1 { plain.push(p.text[point..end]) }
+    let any = end - p.at > if end > point { 1 } else { 0 }
+    if std.text.ascii_lower(byte_at(p.text, end)) == 'e' {
+        let from = end + 1
+        if byte_at(p.text, from) == '+' || byte_at(p.text, from) == '-' { from += 1 }
+        let stop = digits_end(p.text, from)
+        if stop > from {
+            plain.push(p.text[end..stop])
+            end = stop
+        }
+    }
+    if !any || is_word(byte_at(p.text, end)) { fail p.bad("There is \"${p.text[p.at..std.num.max(end, word_end(p.text, end))]}\", which is not a number or a name,", AS_FORMULA_TEXT) }
+    let digits = significant_digits(plain) ?? 0
+    if digits > MAX_DIGITS { fail p.bad("There is a number with $digits significant digits, and Excel keeps only $MAX_DIGITS,", "Round the number.") }
+    let size = std.num.parse_f64(plain) ?? 0.0
+    if digits > 0 && !(size >= MIN_NUMBER && size <= MAX_NUMBER) { fail p.bad("There is a number outside the range that Excel can store", "Give a number within the range.") }
+    p.out.push(std.text.ascii_upper_str(p.text[p.at..end].clone()))
+    p.at = end
+    .One { reference: false }
+}
+
+fn Parser.error(mut p: Parser) -> Kind fails { Refusal } {
+    let rest = std.text.ascii_upper_str(p.text[p.at..].clone())
+    for error in ["#N/A", "#DIV/0!", "#VALUE!", "#NAME?", "#NUM!", "#NULL!"] {
+        if !rest.starts_with(error) { continue }
+        p.out.push(error)
+        p.at += error.len()
+        return .One { reference: false }
+    }
+    if rest.starts_with("#REF!") { fail p.bad("There is a #REF!, a reference to cells that are gone,", "Write the reference that belongs there.") }
+    fail p.no_value()
+}
+
+/// An array constant such as `{1,2;3,4}`. Its spaces are left out.
+fn Parser.constant(mut p: Parser) -> Kind fails { Refusal } {
+    let (rows, cols, width) = (1u64, 1u64, 0u64)
+    p.step()
+    while true {
+        p.skip_spaces()
+        if p.peek() == '-' {
+            p.step()
+            if !std.text.is_ascii_digit(p.peek()) && p.peek() != '.' { fail p.no_element() }
+        }
+        let end = word_end(p.text, p.at)
+        match p.peek() {
+            '"' => { p.string()? },
+            '#' => { p.error()? },
+            c if std.text.is_ascii_digit(c) || c == '.' => { p.number()? },
+            _ if is_boolean(p.text[p.at..end]) => {
+                p.out.push(std.text.ascii_upper_str(p.text[p.at..end].clone()))
+                p.at = end
+            },
+            _ => fail p.no_element(),
+        }
+        p.skip_spaces()
+        let c = p.peek()
+        if c == ',' { cols += 1 } else if c == ';' || c == '}' {
+            if width != 0 && width != cols { fail p.bad("The rows of an array constant do not have the same length", "Give each row the same number of values.") }
+            width = cols
+            if c == '}' {
+                p.step()
+                return .Many { rows, cols, source: .Value }
+            }
+            cols = 1
+            rows += 1
+        } else { fail p.no_element() }
+        p.step()
+    }
+    fail p.no_element()
+}
+
+fn Parser.skip_spaces(mut p: Parser) { while p.peek() == ' ' || p.peek() == '\n' { p.at += 1 } }
+
+fn Parser.no_element(p: Parser) -> Refusal {
+    if p.peek() == 0 { return bad_formula("The formula has a { without a }.", "Add the missing }.") }
+    p.bad("There is \"${p.shown()}\" in an array constant", "Use only numbers, texts, TRUE, FALSE and errors, with , between columns and ; between rows.")
+}
+
+/// Records a place that the formula reads.
+fn Parser.touch(mut p: Parser, sheet: u64, area: Area) fails { Refusal } {
+    p.seen = .Some((sheet, area))
+    p.reads += 1
+    if !p.placing && p.cell is .Some(cell) && sheet == p.sheet && area.holds(cell) {
+        fail Refusal { kind: "circular_reference", message: "The formula refers to its own cell, ${cell.name()}, at ${p.spot()} of the formula.", fix: "Leave the cell itself out of the reference." }
+    }
+}
+
+/// Reads a cell, a range, whole rows or whole columns.
+fn Parser.place(mut p: Parser, sheet: u64) -> Option<Kind> fails { Refusal } {
+    let end = word_end(p.text, p.at)
+    let corner = parse_cell(p.text[p.at..end])
+    if byte_at(p.text, end) == ':' {
+        let stop = word_end(p.text, end + 1)
+        let next = byte_at(p.text, stop)
+        if next != '(' && next != '!' && next != '[' && parse_span(p.text[p.at..stop]) is .Some(area) {
+            let sides = p.text[p.at..stop].clone().split(":")
+            if sides.any({ side => p.binding(side) is .Some(_) }) { fail p.bad("There is ${p.text[p.at..stop]}, where a parameter has the name of a column,", "Give the parameter another name.") }
+            if area.bottom > MAX_ROW || area.right > MAX_COLUMN { fail p.beyond(stop) }
+            p.touch(sheet, area)?
+            p.copy_to(stop)
+            return .Some(area.kind())
+        }
+    }
+    let .Some(cell) = corner else { return .None }
+    if !cell.fits() { fail p.beyond(end) }
+    p.touch(sheet, Area { top: cell.row, left: cell.col, bottom: cell.row, right: cell.col })?
+    p.copy_to(end)
+    .Some(.One { reference: true })
+}
+
+fn Parser.beyond(p: Parser, end: u64) -> Refusal { p.bad("There is ${p.text[p.at..end]}, which is beyond XFD1048576, the last cell of a sheet,", "Give a reference inside the sheet.") }
+
+/// A place after a sheet name in quotes.
+fn Parser.quoted(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let end = p.at + 1
+    while byte_at(p.text, end) != '\'' || byte_at(p.text, end + 1) == '\'' {
+        if end >= p.text.len() { fail p.bad("There is a ' without a closing '", "Close the quotes around the sheet name. Write a ' inside a name as ''.") }
+        end += if p.text.byte(end) == '\'' { 2 } else { 1 }
+    }
+    let name = p.text[p.at + 1..end].clone().replace("''", "'")
+    if name.contains("[") || name.contains("]") { fail unsupported("There is a reference to another workbook at ${p.spot()} of the formula", "Copy the values into this workbook first.") }
+    if name.contains(":") { fail p.many_sheets() }
+    if byte_at(p.text, end + 1) == ':' { fail p.many_sheets() }
+    if byte_at(p.text, end + 1) != '!' { fail p.bad("There is a name in ' quotes without a ! after it", "Write 'My sheet'!A1 for a cell, or put text in \" quotes.") }
+    p.on_sheet(w, w.book.sheet(name)?, end + 2)?
+}
+
+fn Parser.many_sheets(p: Parser) -> Refusal { unsupported("There is a reference to several sheets at ${p.spot()} of the formula", "Refer to each sheet on its own.") }
+
+/// What comes after `Sheet1!`, which ends at `from`.
+fn Parser.on_sheet(mut p: Parser, w: World, sheet: u64, from: u64) -> Kind fails { Refusal } {
+    p.copy_to(from)
+    if p.place(sheet)? is .Some(kind) { return kind }
+    let end = word_end(p.text, p.at)
+    let next = byte_at(p.text, end)
+    if end > p.at && next != '(' && next != '[' && next != '!' && w.name(p.text[p.at..end], sheet, true) is .Some(name) { return p.defined(w, name, end)? }
+    if p.peek() == '#' { return p.error()? }
+    fail p.bad("There is no cell, range or name of that sheet after the !", "Write a reference such as Sheet1!A1. Write a name of the whole workbook without a sheet.")
+}
+
+/// A name that the workbook defines.
+fn Parser.defined(mut p: Parser, w: World, name: Name, end: u64) -> Kind fails { Refusal } {
+    let (kind, place) = w.meaning(name)?
+    if place is .Some(at) { p.touch(at.0, at.1)? }
+    p.copy_to(end)
+    kind
+}
+
+/// The text of a defined name, when it is a constant or a place that does not move.
+fn Parser.definition(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let c = p.peek()
+    if c == '"' { return p.string()? }
+    if c == '-' || std.text.is_ascii_digit(c) || c == '.' {
+        if c == '-' { p.step() }
+        return p.number()?
+    }
+    if is_boolean(p.text) {
+        p.copy_to(p.text.len())
+        return .One { reference: false }
+    }
+    let end = word_end(p.text, 0)
+    let kind = if c == '\'' { p.quoted(w)? } else if byte_at(p.text, end) == '!' { p.on_sheet(w, w.book.sheet(p.text[0..end])?, end + 1)? } else { fail p.no_value() }
+    let from = (std.text.rfind(p.text, "!") ?? 0) + 1
+    let place = p.text[from..].clone()
+    let fixed = place.split("$").len() - 1
+    // A cell has two parts that can move and each side of 1:3 or A:C has one.
+    let corners = [parse_cell(side) is .Some(_) for side in place.split(":")]
+    if fixed != if corners[0] { 2 * corners.len() } else { corners.len() } { fail p.no_value() }
+    kind
+}
+
+fn Parser.word(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let end = word_end(p.text, p.at)
+    let word = p.text[p.at..end].clone()
+    let next = byte_at(p.text, end)
+    if next == '(' { return p.call(w, word, end)? }
+    if next == ':' && (byte_at(p.text, end + 1) == '\'' || byte_at(p.text, word_end(p.text, end + 1)) == '!') { fail p.many_sheets() }
+    if next == '!' {
+        let sheet = w.book.sheet(word)?
+        if needs_quotes(word) { fail p.bad("The sheet name $word has no quotes", "Write '$word'! instead.") }
+        return p.on_sheet(w, sheet, end + 1)?
+    }
+    if next == '[' { return p.table(w, word, end)? }
+    if is_boolean(word) {
+        p.out.push(std.text.ascii_upper_str(word))
+        p.at = end
+        return .One { reference: false }
+    }
+    if p.place(p.sheet)? is .Some(kind) { return kind }
+    if p.binding(word) is .Some(b) {
+        p.out.push("_xlpm.${b.name}")
+        p.at = end
+        if !b.fixed { p.reads += 1 }
+        return b.kind
+    }
+    if std.text.ascii_lower_str(word).starts_with("_xl") { fail p.bad("There is $word, a name that Excel keeps for itself,", "Write the name without the _xl prefix.") }
+    if w.name(word, p.sheet, false) is .Some(name) { return p.defined(w, name, end)? }
+    if w.table(word) is .Some(t) {
+        // Excel stores a whole table as `Table1[]`.
+        let (top, bottom) = t.1.data()
+        let area = Area { top, bottom, ..t.1.area }
+        if top > bottom { fail p.bad("The table $word has no rows of data", AS_FORMULA_TEXT) }
+        p.touch(t.0, area)?
+        p.copy_to(end)
+        p.out.push("[]")
+        return area.kind()
+    }
+    let after = end
+    while byte_at(p.text, after) == ' ' || byte_at(p.text, after) == '\n' { after += 1 }
+    if byte_at(p.text, after) == '(' {
+        p.at = after
+        fail p.no_end()
+    }
+    fail Refusal { kind: "unknown_name", message: "There is no name $word in the workbook, at ${p.spot()} of the formula, so Excel would show #NAME?.", fix: "Correct the name. Put text in \" quotes, and ( ) after a function name." }
+}
+
+/// The parameter that `word` names, which may have the prefix that a file uses. The last one with the name counts.
+fn Parser.binding(p: Parser, word: str) -> Option<Binding> {
+    let name = if word.starts_with("_xlpm.") { word[6..].clone() } else { word.clone() }
+    let i = p.scope.len()
+    while i > 0 {
+        i -= 1
+        if std.text.eq_fold(p.scope[i].name, name) { return .Some(Binding { name, kind: p.scope[i].kind, fixed: p.scope[i].fixed }) }
+    }
+    .None
+}
+
+fn Parser.call(mut p: Parser, w: World, word: str, end: u64) -> Kind fails { Refusal } {
+    let lower = std.text.ascii_lower_str(word)
+    let prefix = if lower.starts_with("_xlfn._xlws.") { "_xlfn._xlws." } else if lower.starts_with("_xlfn.") { "_xlfn." } else { "" }
+    let name = std.text.ascii_upper_str(word[prefix.len()..].clone())
+    let found = find_function(name)
+    if p.binding(word) is .Some(b) {
+        if found is .Some(_) || ARRAY_FUNCTIONS.split(" ").contains(name) { fail p.bad("There is $word( where $word is both a parameter and a function", "Give the parameter another name.") }
+        p.out.push("_xlpm.${b.name}")
+        p.at = end
+        return p.call_lambda(w, b.kind)?
+    }
+    if ARRAY_FUNCTIONS.split(" ").contains(name) { fail array_formula("$name at ${p.spot()} of the formula can return more than one value.") }
+    let .Some(f) = found else {
+        fail Refusal { kind: "unknown_function", message: "Solstice does not know the function $word at ${p.spot()} of the formula.", fix: "Correct the name. Functions from macros and add-ins are not supported yet." }
+    }
+    if prefix != "" && prefix != f.prefix { fail p.bad("The function $name has the wrong prefix $prefix", "Write $name without a prefix.") }
+    p.out.push(if f.prefix == "" { word.clone() } else { "${f.prefix}$name" })
+    p.at = end
+    p.enter()?
+    p.step()
+    let placing = p.placing
+    p.placing = false
+    let kind = match name {
+        "LET" => p.let_values(w)?,
+        "LAMBDA" => p.lambda(w)?,
+        _ => p.function(w, f)?,
+    }
+    p.placing = placing
+    p.depth -= 1
+    if name == "LAMBDA" && p.peek() == '(' { return p.call_lambda(w, kind)? }
+    kind
+}
+
+/// The arguments and the closing parenthesis of a function.
+fn Parser.function(mut p: Parser, w: World, known: Function) -> Kind fails { Refusal } {
+    let f = known.clone()
+    let args: Vec<Argument> = []
+    let each: Option<Kind> = .None
+    p.placing = "ROW ROWS COLUMN COLUMNS".split(" ").contains(f.name)
+    if f.name == "RANDBETWEEN" || f.least == 0 && !"TRUE FALSE PI NA".split(" ").contains(f.name) { p.reads += 1 }
+    p.spaces()
+    while p.peek() != ')' || !args.is_empty() {
+        let from = p.at
+        let reads = p.reads
+        let kind: Kind = .Empty
+        if p.peek() != ',' && p.peek() != ')' { kind = p.expression(w)? }
+        if f.name == "AGGREGATE" && args.len() == 2 { f = p.aggregate(args[0].text)? }
+        let takes = f.takes(args.len())
+        if takes == 's' && kind is .Many { .. } && EACH_CELL.split(" ").contains(f.name) {
+            each = .Some(combined(each ?? .One { reference: false }, kind))
+        } else if takes != 0 { check_argument(f.name, args.len() + 1, takes, kind)? }
+        args.push(Argument { kind, text: p.text[from..p.at].trim().clone(), fixed: p.reads == reads })
+        if p.peek() == ')' { break }
+        if p.peek() != ',' { fail p.no_end() }
+        p.step()
+        p.spaces()
+    }
+    if !f.takes_count(args.len()) { fail p.bad("${f.name} takes ${f.counts()}, not ${args.len()}, before the )", "Give the arguments that ${f.name} needs.") }
+    p.step()
+    each ?? result_of(f.name, args)
+}
+
+/// Functions 14 to 19 of AGGREGATE take an array, and the others take ranges.
+fn Parser.aggregate(p: Parser, number: str) -> Function fails { Refusal } {
+    let n = std.num.parse_u64(number) ?? 0
+    if n < 1 || n > 19 { fail p.bad("The first argument of AGGREGATE is not a number from 1 to 19", "Write the number of the function, such as 9 for SUM.") }
+    if n < 14 { read_function("AGGREGATE 3 ssr(r)", "_xlfn.") } else { read_function("AGGREGATE 4 ssas", "_xlfn.") }
+}
+
+fn check_argument(name: str, number: u64, takes: u8, kind: Kind) fails { Refusal } {
+    let what = "Argument $number of $name"
+    if kind is .Lambda { count } {
+        if takes == 'l' && count == 2 { return }
+        fail bad_formula(if takes == 'l' { "$what is a LAMBDA with the wrong number of parameters: $count, not 2." } else { "$what is a LAMBDA without a call." }, "Call the LAMBDA, or use it with 2 parameters in REDUCE.")
+    }
+    match takes {
+        'l' => fail bad_formula("$what has to be a LAMBDA with 2 parameters.", "Write it as LAMBDA(total, value, total+value)."),
+        'r' | 'c' => {
+            if !kind.is_reference() { fail bad_formula("$what has to be a cell or a range.", "Give a reference, such as A1:A5.") }
+            if takes == 'c' && kind is .Many { .. } { fail array_formula("$what is one cell, but the formula gives a range.") }
+        },
+        's' => if kind is .Many { .. } { fail array_formula("$what is one value, but the formula gives more than one.") },
+        'a' => if kind is .Empty { fail bad_formula("$what is empty.", "Give a range.") },
+        _ => if kind is .Many { source, .. } && source == .Calculated { fail array_formula("$what calculates with more than one cell at a time.") },
+    }
+}
+
+/// Whether an index is or could be a fixed 0, which stands for the whole row or column. Only a plain number is sure to be another one.
+fn Argument.is_zero(a: Argument) -> bool {
+    if a.kind is .Empty { return true }
+    // `inf` can be a parameter, but `parse_f64` reads it as a number.
+    if !std.text.is_ascii_alpha(byte_at(a.text, 0)) && (try std.num.parse_f64(a.text)).ok() is .Some(n) { n < 1.0 } else { a.fixed }
+}
+
+fn indexed(args: Vec<Argument>) -> Kind {
+    let (rows, cols) = args[0].kind.shape()
+    let reference = args[0].kind.is_reference()
+    let (top, left): (u64, u64) = if args.len() > 2 {
+        (if args[1].is_zero() { rows } else { 1 }, if args[2].is_zero() { cols } else { 1 })
+    } else if args[1].is_zero() { (rows, cols) } else if rows == 1 || cols == 1 { (1, 1) } else { (1, cols) }
+    if top == 1 && left == 1 { return .One { reference } }
+    .Many { rows: top, cols: left, source: if reference { .Reference } else { .Value } }
+}
+
+fn looked_up(args: Vec<Argument>) -> Kind {
+    let ((rows, cols), (r, c)) = (args[1].kind.shape(), args[2].kind.shape())
+    let reference = args[2].kind.is_reference()
+    if cols == 1 && rows != 1 && c == 1 || rows == 1 && cols != 1 && r == 1 || rows == 1 && cols == 1 && r == 1 && c == 1 { return .One { reference } }
+    .Many { rows: 0, cols: 0, source: if reference { .Reference } else { .Value } }
+}
+
+/// What a function returns for these arguments.
+fn result_of(name: str, args: Vec<Argument>) -> Kind {
+    match name {
+        "ROW" | "COLUMN" => if args.len() == 1 && args[0].kind is .Many { rows, cols, .. } {
+            return if name == "ROW" { .Many { rows, cols: 1, source: .Calculated } } else { .Many { rows: 1, cols, source: .Calculated } }
+        },
+        "LINEST" | "LOGEST" if args.len() < 4 => return .Many { rows: 1, cols: 0, source: .Calculated },
+        "FREQUENCY" | "GROWTH" | "LINEST" | "LOGEST" | "MINVERSE" | "MMULT" | "MUNIT" | "TREND" => return .Many { rows: 0, cols: 0, source: .Calculated },
+        "OFFSET" => {
+            for i in 0..args.len() {
+                if args[i].kind is .Many { .. } || i > 2 && !(args[i].kind is .Empty) { return .Many { rows: 0, cols: 0, source: .Reference } }
+            }
+            return .One { reference: true }
+        },
+        "INDIRECT" => {
+            // Only a fixed text shows that the result is one cell.
+            let text = args[0].text.replace("\"", "")
+            let parts = text.split("!")
+            if args.len() == 1 && args[0].text == "\"$text\"" && parse_cell(parts[parts.len() - 1]) is .Some(_) { return .One { reference: true } }
+            return .Many { rows: 0, cols: 0, source: .Reference }
+        },
+        "INDEX" => return indexed(args),
+        "XLOOKUP" => return looked_up(args),
+        "IF" | "CHOOSE" => if args[1..].any({ a => a.kind is .Many { .. } }) { return .Many { rows: 0, cols: 0, source: .Value } },
+        _ => {},
+    }
+    .One { reference: false }
+}
+
+/// The end of the name that is followed by a comma, as a parameter is.
+fn Parser.declares(p: Parser) -> Option<u64> {
+    let end = word_end(p.text, p.at)
+    let next = end
+    while byte_at(p.text, next) == ' ' || byte_at(p.text, next) == '\n' { next += 1 }
+    if end > p.at && !std.text.is_ascii_digit(p.peek()) && p.peek() != '.' && byte_at(p.text, next) == ',' { .Some(end) } else { .None }
+}
+
+/// Copies the name of a new parameter and the comma after it.
+fn Parser.declare(mut p: Parser, end: u64, taken: Vec<str>) -> str fails { Refusal } {
+    let word = p.text[p.at..end].clone()
+    let name = if word.starts_with("_xlpm.") { word[6..].clone() } else { word }
+    if !is_parameter(name) { fail p.bad("There is $name, which cannot be the name of a parameter,", "Start the name with a letter, use only letters, digits and _, and do not use a cell reference or R or C.") }
+    if taken.any({ t => std.text.eq_fold(t, name) }) { fail p.bad("The parameter $name is there twice", "Give each parameter its own name.") }
+    p.out.push("_xlpm.$name")
+    p.at = end
+    p.spaces()
+    p.step()
+    name
+}
+
+fn Parser.let_values(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let outer = p.scope.len()
+    let names: Vec<str> = []
+    while true {
+        p.spaces()
+        let .Some(end) = p.declares() else { break }
+        let name = p.declare(end, names)?
+        let reads = p.reads
+        let kind = p.expression(w)?
+        if kind is .Many { source, .. } && source == .Calculated { fail array_formula("The value of $name in LET calculates with more than one cell at a time.") }
+        if p.peek() == ')' { fail p.bad("LET has no calculation after its last value", "Add the calculation that uses the names.") }
+        if p.peek() != ',' { fail p.no_end() }
+        p.step()
+        names.push(name.clone())
+        p.scope.push(Binding { name, kind, fixed: p.reads == reads })
+        if names.len() > MAX_PARAMETERS / 2 { fail p.bad("LET has more than ${MAX_PARAMETERS / 2} names", "Use fewer names.") }
+    }
+    if names.is_empty() { fail p.bad("LET does not start with a name", "Write it as LET(name, value, calculation).") }
+    let kind = p.expression(w)?
+    if kind is .Lambda { .. } { fail p.no_lambda() }
+    if kind is .Many { source, .. } && source == .Calculated { fail array_formula("The calculation of LET gives more than one value.") }
+    if p.peek() == ',' { fail p.bad("There is an argument after the calculation of LET", "Put the calculation last, after the pairs of names and values.") }
+    if p.peek() != ')' { fail p.no_end() }
+    p.step()
+    p.scope.truncate(outer)
+    kind
+}
+
+fn Parser.lambda(mut p: Parser, w: World) -> Kind fails { Refusal } {
+    let outer = p.scope.len()
+    let names: Vec<str> = []
+    while true {
+        p.spaces()
+        if p.peek() == '[' { fail unsupported("There is an optional parameter at ${p.spot()} of the formula", "Give the parameter without the [ ].") }
+        let .Some(end) = p.declares() else { break }
+        names.push(p.declare(end, names)?)
+    }
+    if names.is_empty() { fail p.bad("LAMBDA has no parameter", "Write it as LAMBDA(x, x+1)(5).") }
+    if names.len() >= MAX_PARAMETERS { fail p.bad("LAMBDA has too many parameters", "Use fewer parameters.") }
+    for name in names { p.scope.push(Binding { name: name.clone(), kind: .One { reference: false } }) }
+    let kind = p.expression(w)?
+    if kind is .Lambda { .. } { fail p.no_lambda() }
+    if kind is .Many { .. } { fail array_formula("The calculation of LAMBDA gives more than one value.") }
+    if p.peek() == ',' { fail p.bad("There is an argument after the calculation of LAMBDA", "Put the calculation last, after the names of the parameters.") }
+    if p.peek() != ')' { fail p.no_end() }
+    p.step()
+    p.scope.truncate(outer)
+    .Lambda { count: names.len() }
+}
+
+/// The arguments of a call to a LAMBDA.
+fn Parser.call_lambda(mut p: Parser, w: World, kind: Kind) -> Kind fails { Refusal } {
+    let .Lambda { count } = kind else { fail p.bad("There is a call of a name that is not a LAMBDA", AS_FORMULA_TEXT) }
+    p.enter()?
+    let given: u64 = 0
+    while given == 0 || p.peek() == ',' {
+        p.step()
+        given += 1
+        check_argument("the LAMBDA", given, 's', p.expression(w)?)?
+    }
+    if p.peek() != ')' { fail p.no_end() }
+    if given != count { fail p.bad("The LAMBDA takes ${if count == 1 { "1 argument" } else { "$count arguments" }}, not $given, before the )", "Give one argument for each parameter.") }
+    p.step()
+    p.depth -= 1
+    .One { reference: false }
+}
+
+/// The column that `raw` names, or None when a character that needs a ' before it has none.
+fn column_name(raw: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        let escaped = raw.byte(i) == '\''
+        if escaped { i += 1 }
+        let c = byte_at(raw, i)
+        let special = c == '[' || c == ']' || c == '#' || c == '@' || c == '\''
+        if escaped != special { return .None }
+        out.push_byte(c)
+        i += 1
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+/// Where the bracket that opens at `from` closes, or None.
+fn bracket_end(text: str, from: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = from
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\'' { i += 1 } else if c == '[' { depth += 1 } else if c == ']' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The keywords and the column names in the brackets of a table reference, or None when they do not have the form that Excel stores.
+fn read_brackets(inner: str) -> Option<(str, Vec<str>)> {
+    if inner == "" { return .Some(("", [])) }
+    if inner.starts_with("#") { return .Some((inner.clone(), [])) }
+    let columns: Vec<str> = []
+    if !inner.starts_with("[") {
+        if inner.trim() != inner { return .None }
+        columns.push(column_name(inner)?)
+        return .Some(("", columns))
+    }
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while true {
+        if byte_at(inner, i) != '[' { return .None }
+        let end = bracket_end(inner, i)?
+        let raw = inner[i + 1..end].clone()
+        let word = raw.starts_with("#")
+        if word {
+            if !columns.is_empty() { return .None }
+            words.push(raw)
+        } else { columns.push(column_name(raw)?) }
+        i = end + 1
+        if i == inner.len() { return .Some((std.text.join(words, ","), columns)) }
+        if inner.byte(i) != if word { ',' } else { ':' } || columns.len() > 1 { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// A reference such as `Table1[Price]` or `Table1[[#Totals],[Price]]`. `open` is where its bracket starts.
+fn Parser.table(mut p: Parser, w: World, word: str, open: u64) -> Kind fails { Refusal } {
+    let .Some((sheet, t)) = w.table(word) else {
+        fail Refusal { kind: "unknown_name", message: "The workbook has no table $word, at ${p.spot()} of the formula.", fix: "Correct the name of the table." }
+    }
+    let .Some(end) = bracket_end(p.text, open) else { fail p.bad("There is a [ without a ]", "Add the missing ]. Write a ' before a [, ], #, @ or ' in a column name.") }
+    let inner = p.text[open + 1..end].clone()
+    if inner.starts_with("@") {
+        p.at = open + 1
+        fail p.no_at()
+    }
+    let .Some((words, names)) = read_brackets(inner) else {
+        fail p.bad("The brackets after $word do not have the form that Excel stores", "Write Table1[Price], Table1[[Price]:[Tax]] or Table1[[#Totals],[Price]], without spaces around the brackets and with a ' before a [, ], #, @ or ' in a column name.")
+    }
+    let (first, last) = t.data()
+    let (top, bottom) = match words {
+        "" | "#Data" => (first, last),
+        "#All" => (t.area.top, t.area.bottom),
+        "#Headers" => (t.area.top, t.area.top + t.header - std.num.min(t.header, 1)),
+        "#Totals" => (last + 1, t.area.bottom),
+        "#Headers,#Data" => (t.area.top, last),
+        "#Data,#Totals" => (first, t.area.bottom),
+        "#This Row" => {
+            let .Some(cell) = p.cell else { fail p.no_value() }
+            if sheet != p.sheet || !t.area.holds(cell) || cell.row < first || cell.row > last {
+                fail p.bad("There is a [#This Row], but the cell of the formula is not in a data row of the table $word,", "Use [#This Row] only in the rows of the table, or give one cell.")
+            }
+            (cell.row, cell.row)
+        },
+        _ => fail p.bad("The table $word has no part \"$words\"", "Use #All, #Data, #Headers, #Totals or #This Row, written like that."),
+    }
+    if words.contains("#Headers") && t.header == 0 || words.contains("#Totals") && t.totals == 0 || top > bottom {
+        fail p.bad("The table $word does not have the rows that the reference names", "Turn that row on in Excel, or refer to other rows.")
+    }
+    let sides: Vec<u64> = []
+    for name in names {
+        let .Some(i) = t.columns.find_index({ c => std.text.eq_fold(c, name) }) else {
+            fail Refusal { kind: "unknown_name", message: "The table $word has no column \"$name\", at ${p.spot()} of the formula.", fix: "Use one of its columns: ${std.text.join([std.text.fmt_quoted(c) for c in t.columns], ", ")}." }
+        }
+        sides.push(t.area.left + i)
+    }
+    let area = Area { top, bottom, ..t.area }
+    if !sides.is_empty() {
+        area.left = std.num.min(sides[0], sides[sides.len() - 1])
+        area.right = std.num.max(sides[0], sides[sides.len() - 1])
+    }
+    p.touch(sheet, area)?
+    p.copy_to(end + 1)
+    if sides.len() == 1 && (words == "#Headers" || words == "#Totals" || words == "#This Row") { .One { reference: true } } else { area.kind() }
+}
+
+/// Reads VALUE, which starts with `=`, for one cell.
+fn parse_formula(w: World, value: str, sheet: u64, cell: Cell) -> Value fails { Refusal } {
+    let p = Parser { text: value[1..].clone(), sheet, cell: .Some(cell) }
+    try { solstice.refuse_banned(p.text)? } catch { solstice.Refused { why } => fail bad_formula(why, "Remove that character.") }
+    if p.text.contains("\r") { fail bad_formula("The formula has a carriage return.", "Use only line feeds in the formula.") }
+    if p.text.trim() == "" { fail bad_formula("There is no formula after the =.", "Write the formula, or put ' in front to write the = as text.") }
+    let kind = p.expression(w)?
+    if p.at < p.text.len() { fail p.no_end() }
+    if kind is .Lambda { .. } { fail p.no_lambda() }
+    if kind is .Many { .. } { fail array_formula("The formula gives more than one value.") }
+    let text = p.out.trim().clone()
+    let size = std.utf16.utf8_to_utf16(text).len()
+    if size > MAX_FORMULA { fail bad_formula("The formula has $size characters as the file stores it, and Excel allows $MAX_FORMULA.", "Split the formula over several cells.") }
+    for i in 0..text.len() {
+        if escape_at(text, i) is .Some(_) { fail unsupported("The formula has \"${text[i..i + 7]}\", which Excel reads as an escaped character", "Split that text and join the parts with &.") }
+    }
+    .Formula(text)
+}

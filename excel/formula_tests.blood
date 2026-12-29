@@ -1,0 +1,199 @@
+namespace solstice.excel
+
+/// Boats is in H1:J5 of Kites, with a header row and a totals row. Rafts is in A1:A3 of the sheet x, without them.
+fn harbor() -> Vec<solstice.testdata.Part> {
+    let boats = root("table", "<tableColumns><tableColumn id=\"1\" name=\"Name\"/><tableColumn id=\"2\" name=\"Unit price\"/><tableColumn id=\"3\" name=\"Tax#1 [a]\"/></tableColumns>").replace("<table ", "<table displayName=\"Boats\" ref=\"H1:J5\" totalsRowCount=\"1\" ")
+    let rafts = root("table", "<tableColumns><tableColumn id=\"1\" name=\"Name\"/></tableColumns>").replace("<table ", "<table displayName=\"Rafts\" ref=\"A1:A3\" headerRowCount=\"0\" ")
+    let names = [
+        ("rate", "", "0.2"), ("minus", "", "-5"), ("motto", "", "\"fly\""), ("on", "", "TRUE"), ("one", "", "Kites!$$C$$3"), ("many", "", "'It''s'!$$A$$1:$$B$$9"), ("cols", "", "Kites!$$A:$$B"), ("lines", "", "Kites!$$1:$$3"), ("spot", " localSheetId=\"1\"", "Kites!$$C$$4"),
+        ("rate", " localSheetId=\"1\"", "Kites!$$A$$1:$$A$$2"), ("moves", "", "Kites!C3"), ("half", "", "Kites!$$C3"), ("sums", "", "SUM(Kites!$$A$$1:$$A$$2)"), ("lost", "", "#REF!"), ("two", "", "Kites!$$A$$1,Kites!$$B$$1"), ("list", "", "{1,2}"), ("other", "", "[1]Kites!$$A$$1"), ("code", " function=\"1\"", "1"), ("whole", "", "Boats[Name]"),
+    ]
+    let defined = std.text.join(["<definedName name=\"${n.0}\"${n.1}>${n.2}</definedName>" for n in names], "")
+    let pages: Vec<Page> = [
+        Page { name: "Kites", body: rows(""), extra: solstice.link("t", "table", "../table1.xml") }, Page { name: "It's", body: rows("") }, Page { name: "SUM", body: rows("") },
+        Page { name: "x", body: rows(""), extra: solstice.link("t", "table", "../table2.xml") }, Page { name: "Q1", body: rows("") }, Page { name: "Chart", body: "" },
+    ]
+    let parts = workbook(pages, "", "<definedNames>$defined</definedNames>", [("", "table1.xml", boats), ("", "table2.xml", rafts)])
+    for p in mut parts {
+        if p.path == "xl/worksheets/s5.xml" { p.text = root("chartsheet", "") }
+    }
+    parts
+}
+
+fn harbor_world() -> World fails { solstice.Fault, zip.Error } {
+    let opened = solstice.open(solstice.pack(harbor())?.to_bytes())?
+    World.read(opened, Book.read(opened)?)?
+}
+
+/// The stored form of a formula in Z9 of the sheet `sheet`, or the kind of the refusal and its message.
+fn stored(w: World, value: str, sheet: u64, cell: Cell) -> str {
+    match try parse_formula(w, value, sheet, cell) {
+        .Ok(v) => v.report()["formula =".len()..].clone(),
+        .Err(r) => "${r.kind}: ${r.message}",
+    }
+}
+
+const Z9: Cell = Cell { row: 9, col: 26 }
+
+fn all_stored(w: World, cases: Vec<(str, str)>) needs { std.r#test.Asserts } {
+    let wrong = ""
+    for (value, want) in cases {
+        let got = stored(w, value, 0, Z9)
+        if got != want { wrong.push("\n$value: $got") }
+    }
+    if wrong != "" { std.r#test.fail_msg(wrong) }
+}
+
+/// Every formula is stored as it is given.
+fn same(w: World, formulas: Vec<str>) needs { std.r#test.Asserts } { all_stored(w, [(f.clone(), f[1..].clone()) for f in formulas]) }
+
+/// Each case is a formula, the kind of its refusal and a part of the message.
+fn all_refused(w: World, cases: Vec<(str, str, str)>) needs { std.r#test.Asserts } {
+    let wrong = ""
+    for (value, kind, part) in cases {
+        let got = stored(w, value, 0, Z9)
+        if !got.starts_with("$kind: ") || !got.contains(part) { wrong.push("\n$value: $got") }
+    }
+    if wrong != "" { std.r#test.fail_msg(wrong) }
+}
+
+test "a formula without new functions is stored as it is given" {
+    same(harbor_world()?, [
+        "=1", "=A1", "=$$a$$1+B$$2", "=-A1^2%+--B1*(C1-.5)/2.50&\"x\"", "=1<>2", "=A1<=B1", "=A1>=B1", "=A1<B1", "=A1=B1", "=1E+5", "=1E5%%", "=5.", "=XFD1048576", "=sum(A1:B2, C3)", "=SUM(A:C,1:3,$$A:$$B,$$1:2)", "=LOG10(A1)+ATAN2(1,2)",
+        "=\"say \"\"hi\"\" to SUM(A1; [x], @y\"", "=IF(A1>1,,\"\")", "=IF(A1,B1)", "=ROUND(A1,)", "=TRUE()", "=NOW( )", "=#N/A", "=IFERROR(A1,#DIV/0!)", "=A1\n+ 2", "=SUM( A1 , (B1) )",
+        "=Kites!A1", "='Kites'!A1+0*SUM(1)", "=SUM('It''s'!A1:B2)", "=SUM!A1+SUM(SUM!A1:A3)", "='Q1'!A1", "=x!A1", "=rate", "=RATE+one+minus&motto&on", "=SUM(many,cols,lines)", "='It''s'!spot", "=SUM('It''s'!RATE)",
+        "=SUM(Boats[Unit price])", "=SUM(Boats[[Unit price]])", "=SUM(Boats[[Name]:[Unit price]])", "=SUM(Boats[#All],Boats[#Data],Boats[])", "=Boats[[#Headers],[Name]]", "=boats[[#Totals],[name]]", "=SUM(Boats[[#Headers],[#Data],[Unit price]])", "=COUNTA(Boats[[#Data],[#Totals]])",
+        "=SUM(Boats[[#All],[Name]:[Unit price]])", "=SUM(Boats[Tax'#1 '[a']])", "=SUM(Rafts[Name])",
+        "=SUM({1,2;-3.5,\"a;}\"})", "=SUM({TRUE,#N/A})", "=INDEX({1,2;3,4},2,1)", "=SUM(A1:INDEX(A:A,5))", "=SUM(OFFSET(A1,1,1):B5)", "=INDIRECT(\"Kites!A1\")", "=SUM(INDIRECT(B1&\"!A1:A3\"))",
+    ])
+}
+
+test "functions newer than the file format get their prefix once" {
+    let w = harbor_world()?
+    all_stored(w, [
+        ("=concat(A1:A3,\"concat(\")", "_xlfn.CONCAT(A1:A3,\"concat(\")"), ("=Ifs(A1>1,stdev.s(B1:B3),TRUE,sum(1))", "_xlfn.IFS(A1>1,_xlfn.STDEV.S(B1:B3),TRUE,sum(1))"), ("=_xlfn.XLOOKUP(A1,B1:B9,C1:C9)", "_xlfn.XLOOKUP(A1,B1:B9,C1:C9)"),
+        ("=_XLFN.textjoin(\",\",true,A1:A3)", "_xlfn.TEXTJOIN(\",\",TRUE,A1:A3)"), ("=FORECAST.LINEAR(1,A1:A3,B1:B3)+ISOWEEKNUM(C1)", "_xlfn.FORECAST.LINEAR(1,A1:A3,B1:B3)+_xlfn.ISOWEEKNUM(C1)"),
+        ("=NETWORKDAYS.INTL(A1,B1)+IFERROR(1,2)+COUNTIFS(A1:A3,1)+SUMIFS(A1:A3,B1:B3,1)", "NETWORKDAYS.INTL(A1,B1)+IFERROR(1,2)+COUNTIFS(A1:A3,1)+SUMIFS(A1:A3,B1:B3,1)"),
+        ("=1e5+2.5e-3", "1E5+2.5E-3"), ("=true&#n/a", "TRUE&#N/A"), ("= A1 ", "A1"), ("=SUM({ 1 , 2 ; 3 , 4 })", "SUM({1,2;3,4})"), ("=ROWS(Boats)", "ROWS(Boats[])"), ("=VLOOKUP(A1,boats,2,FALSE)", "VLOOKUP(A1,boats[],2,FALSE)"),
+    ])
+    all_refused(w, [("=_xlfn._xlws.XLOOKUP(A1,B1:B9,C1:C9)", "bad_formula", "wrong prefix"), ("=_xlfn.SUM(1)", "bad_formula", "wrong prefix"), ("=_xlfn._xlfn.CONCAT(1)", "unknown_function", ""), ("=_xlws.SORT(A1:A3)", "unknown_function", ""), ("=_xlpm.y", "bad_formula", "keeps for itself")])
+}
+
+test "the names of LET and LAMBDA get a prefix where they are parameters and nowhere else" {
+    let w = harbor_world()?
+    all_stored(w, [
+        ("=LET(a,1,a+1)", "_xlfn.LET(_xlpm.a,1,_xlpm.a+1)"), ("=LET( a , 1 , b , a*2 , A+b )", "_xlfn.LET( _xlpm.a , 1 , _xlpm.b , _xlpm.a*2 , _xlpm.A+_xlpm.b )"),
+        ("=LET(x,2,x&\"x\"&x!A1&'x'!B1)", "_xlfn.LET(_xlpm.x,2,_xlpm.x&\"x\"&x!A1&'x'!B1)"), ("=LET(name,1,name+SUM(Boats[Name]))", "_xlfn.LET(_xlpm.name,1,_xlpm.name+SUM(Boats[Name]))"), ("=LET(boats,1,boats+SUM(Boats[Name]))", "_xlfn.LET(_xlpm.boats,1,_xlpm.boats+SUM(Boats[Name]))"),
+        ("=LET(rate,A1,rate)+rate", "_xlfn.LET(_xlpm.rate,A1,_xlpm.rate)+rate"), ("=LET(rate,rate,rate)", "_xlfn.LET(_xlpm.rate,rate,_xlpm.rate)"), ("=LET(a,1,LET(A,a+1,b,A,a+b)+a)", "_xlfn.LET(_xlpm.a,1,_xlfn.LET(_xlpm.A,_xlpm.a+1,_xlpm.b,_xlpm.A,_xlpm.a+_xlpm.b)+_xlpm.a)"),
+        ("=LET(_xlpm.a,1,_xlpm.a+a)", "_xlfn.LET(_xlpm.a,1,_xlpm.a+_xlpm.a)"), ("=LET(sum,1,sum+MAX(sum,2))", "_xlfn.LET(_xlpm.sum,1,_xlpm.sum+MAX(_xlpm.sum,2))"), ("=LET(rng,A1:A3,1)", "_xlfn.LET(_xlpm.rng,A1:A3,1)"),
+        ("=LET(rng,A1:A3,SUM(rng)/COUNTIF(rng,1))", "_xlfn.LET(_xlpm.rng,A1:A3,SUM(_xlpm.rng)/COUNTIF(_xlpm.rng,1))"), ("=LET(höhe,1,höhe)", "_xlfn.LET(_xlpm.höhe,1,_xlpm.höhe)"),
+        ("=LAMBDA(q,q+1)(5)", "_xlfn.LAMBDA(_xlpm.q,_xlpm.q+1)(5)"), ("=LAMBDA(a,b,a*b)(A1,(2))", "_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a*_xlpm.b)(A1,(2))"),
+        ("=LET(f,LAMBDA(q,q+1),f(2)+F(f(3)))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.q,_xlpm.q+1),_xlpm.f(2)+_xlpm.F(_xlpm.f(3)))"), ("=LET(a,1,f,LAMBDA(a,a+1),f(a))", "_xlfn.LET(_xlpm.a,1,_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1),_xlpm.f(_xlpm.a))"),
+        ("=REDUCE(0,A1:A3,LAMBDA(a,v,a+v))", "_xlfn.REDUCE(0,A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.v,_xlpm.a+_xlpm.v))"),
+    ])
+    all_refused(w, [
+        ("=LET(a,1)", "bad_formula", "no calculation"), ("=LET(a,1,b,2)", "bad_formula", "no calculation"), ("=LET(1,2,3)", "bad_formula", "does not start with a name"), ("=LET(\"a\",1,2)", "bad_formula", "does not start"), ("=LET(a,1,a,2,a)", "bad_formula", "twice"), ("=LET(a,1,a+1,3)", "bad_formula", "after the calculation"),
+        ("=LET(a,,a)", "bad_formula", ""), ("=LET(a,a,1)", "unknown_name", ""), ("=LET(a,1,b)", "unknown_name", "b"), ("=LET(a,1,a)+a", "unknown_name", ""), ("=LET(A1,1,A1)", "bad_formula", "A1, which cannot"), ("=LET(XFE1,1,2)", "bad_formula", "cannot"), ("=LET(r,1,2)", "bad_formula", "cannot"), ("=LET(R1C1,1,2)", "bad_formula", "cannot"),
+        ("=LET(a.b,1,2)", "bad_formula", "cannot"), ("=LET(true,1,2)", "bad_formula", "cannot"), ("=LET(_a,1,2)", "bad_formula", "cannot"), ("=LET(sum,1,sum(2))", "bad_formula", "both a parameter and a function"), ("=LET(a,1,a(2))", "bad_formula", "not a LAMBDA"), ("=LET(a,A1:A3*2,SUM(a))", "array_formula", "a in LET"), ("=LET(a,A1:A3,a)", "array_formula", ""), ("=LET(a,A1:A3,a+1)", "array_formula", ""),
+        ("=LAMBDA(q,q)", "bad_formula", "without a call"), ("=LET(f,LAMBDA(q,q),f)", "bad_formula", "without a call"), ("=LET(f,LAMBDA(q,q),f+1)", "bad_formula", "without a call"), ("=SUM(LAMBDA(q,q))", "bad_formula", "without a call"), ("=LAMBDA(q,q)(1,2)", "bad_formula", "takes 1 argument, not 2"), ("=LAMBDA(q,q)()", "bad_formula", ""), ("=LAMBDA(q,q)(A1:A2)", "array_formula", ""), ("=LAMBDA([q],q)(1)", "not_supported", "optional"),
+        ("=LAMBDA(5)()", "bad_formula", "no parameter"), ("=LAMBDA(q,A1:A2)(1)", "array_formula", ""), ("=LAMBDA(q,q,1)(1,2)", "bad_formula", "twice"), ("=LAMBDA(q,q)(1)+q", "unknown_name", ""), ("=REDUCE(0,A1:A3,LAMBDA(a,a))", "bad_formula", "1, not 2"), ("=REDUCE(0,A1:A3,SUM)", "unknown_name", ""), ("=REDUCE(0,A1:A3,1)", "bad_formula", "LAMBDA"),
+    ])
+}
+
+test "a formula that Excel would not read is refused, with the place" {
+    let w = harbor_world()?
+    let deep = "=${std.text.repeat("ABS(", 65)}1${std.text.repeat(")", 65)}"
+    all_refused(w, [
+        ("=", "bad_formula", "no formula"), ("= ", "bad_formula", "no formula"), ("==A1", "bad_formula", "\"=\" where a value"), ("=A1+", "bad_formula", "ends where a value"), ("=*A1", "bad_formula", "character 2"), ("=1+*2", "bad_formula", "character 4"), ("=A1< =2", "bad_formula", ""), ("=(A1", "bad_formula", "without a )"), ("=A1)", "bad_formula", "without a ("), ("=SUM(A1", "bad_formula", "without a )"),
+        ("=SUM(A1;B1)", "bad_formula", "; at character 8"), ("=\"a", "bad_formula", "closing \""), ("='Kites!A1", "bad_formula", "closing '"), ("='Kites'A1", "bad_formula", "without a !"), ("=Boats[Name", "bad_formula", "[ without a ]"), ("={1,2", "bad_formula", "{ without a }"), ("=SUM({1,2;3})", "bad_formula", "same length"), ("=SUM({A1})", "bad_formula", "array constant"), ("=SUM({1,})", "bad_formula", "array constant"), ("=SUM({-\"a\"})", "bad_formula", "array constant"),
+        ("=SUM (A1)", "bad_formula", "space before a ("), ("=rate (A1)", "bad_formula", "space before"), ("=SUM(A1:A3 A2:B2)", "bad_formula", "space between"), ("=A1 B1", "bad_formula", "space between"), ("=A1\tB1", "bad_formula", ""), ("=SUM((A1,B1))", "not_supported", "joins references"), ("=A1,B1", "not_supported", "joins references"),
+        ("=5x", "bad_formula", "\"5x\""), ("=1.2.3", "bad_formula", ""), ("=.", "bad_formula", ""), ("=1234567890123456", "bad_formula", "16 significant"), ("=1E400", "bad_formula", "outside the range"), ("=A1!", "unknown_sheet", ""), ("=~1", "bad_formula", "\"~\""), ("=“a”", "unknown_name", ""), ("=SUM(A1:)", "bad_formula", "no cell after the :"), ("=A1:B", "bad_formula", ""), ("=1:B", "bad_formula", ""), ("=SUM(A1:B2:C3)", "bad_formula", "does not join"), ("=SUM(A1:Kites!B2)", "not_supported", "several sheets"),
+        ("=ROUND(1)", "bad_formula", "ROUND takes 2 arguments, not 1, before the ) at character 9"), ("=ROUND(1,2,3)", "bad_formula", "not 3"), ("=PI(1)", "bad_formula", "takes no arguments"), ("=SUM()", "bad_formula", "1 or more"), ("=SUMIFS(A1:A3,B1:B3,1,C1:C3)", "bad_formula", "3 arguments, and then 2 more at a time, not 4"), ("=IF(1,2,3,4)", "bad_formula", "2 to 3"), ("=SWITCH(1,2)", "bad_formula", ""), ("=SUM(${std.text.repeat("1,", 255)}1)", "bad_formula", "not 256"),
+        ("=COUNTIF({1,2},1)", "bad_formula", "Argument 1 of COUNTIF has to be a cell"), ("=SUBTOTAL(9,5)", "bad_formula", "Argument 2"), ("=SUMIF(,1)", "bad_formula", "Argument 1"), ("=SUMPRODUCT(A1:A3,)", "bad_formula", "empty"),
+        ("=Boats!A1", "unknown_sheet", "Boats"), ("=Q1!A1", "bad_formula", "no quotes"), ("=Chart!A1", "not_a_worksheet", ""), ("=Kites:SUM!A1", "not_supported", "several sheets"), ("='Kites:SUM'!A1", "not_supported", "several sheets"), ("='Kites':'SUM'!A1", "not_supported", "several sheets"), ("=[Boats.xlsx]Kites!A1", "bad_formula", "["), ("='[Boats.xlsx]Kites'!A1", "not_supported", "another workbook"), ("=[Name]", "bad_formula", "table name"),
+        ("=XFE1", "bad_formula", "beyond"), ("=A1048577", "bad_formula", "beyond"), ("=SUM(A1:A1048577)", "bad_formula", "beyond"), ("=SUM(A:XFE)", "bad_formula", "beyond"), ("=A0", "unknown_name", ""), ("=R1C1", "unknown_name", ""), ("=Kites!rate", "bad_formula", "after the !"), ("=Kites!", "bad_formula", "after the !"), ("='It''s'!one", "bad_formula", "after the !"), ("=#REF!", "bad_formula", "#REF!"), ("=Kites!#REF!", "bad_formula", "#REF!"), ("=#SPILL!", "bad_formula", ""),
+        ("=@A1", "bad_formula", "@"), ("=SUM(@A1:A3)", "bad_formula", "@"), ("=Boats[@Name]", "bad_formula", "@"), ("=Boats[[#This Row],[Name]]", "bad_formula", "data row"), ("=A1#", "not_supported", "#"), ("=Boats[Age]", "unknown_name", "no column \"Age\""), ("=Rows[Name]", "unknown_name", "no table"), ("=SUM(Boats[[Name], [Unit price]])", "bad_formula", "brackets"), ("=SUM(Boats[[#All], [Name]])", "bad_formula", "brackets"), ("=SUM(Boats[Tax#1 [a]])", "bad_formula", "brackets"), ("=SUM(Boats['Name])", "bad_formula", "brackets"),
+        ("=SUM(Boats[#all])", "bad_formula", "no part"), ("=SUM(Rafts[#Headers])", "bad_formula", "does not have the rows"), ("=SUM(Rafts[[#Totals],[Name]])", "bad_formula", "does not have the rows"),
+        ("=SUMM(A1)", "unknown_function", "SUMM"), ("=MyMacro(1)", "unknown_function", ""), ("=Rate1(1)", "unknown_function", ""), ("=nope", "unknown_name", "nope in the workbook, at character 2"), ("=SUM", "unknown_name", ""), (deep, "bad_formula", "64 levels"), ("=${std.text.repeat("(", 65)}1${std.text.repeat(")", 65)}", "bad_formula", "64 levels"),
+        ("=\"${std.text.repeat("a", 256)}\"", "bad_formula", "256 characters"), ("=${std.text.repeat("1+", 4096)}1", "bad_formula", "8193 characters"), ("=\"_x0041_\"", "not_supported", "_x0041_"), ("=1\r+1", "bad_formula", "carriage return"), ("=\"\u{1}\"", "bad_formula", ""),
+        ("=moves", "not_supported", "moves"), ("=half", "not_supported", ""), ("=sums", "not_supported", ""), ("=lost", "not_supported", ""), ("=SUM(two)", "not_supported", ""), ("=SUM(list)", "not_supported", ""), ("=other", "not_supported", ""), ("=code", "not_supported", ""), ("=SUM(whole)", "not_supported", ""),
+    ])
+    same(w, ["=${std.text.repeat("ABS(", 64)}1${std.text.repeat(")", 64)}", "=\"${std.text.repeat("a", 253)}\"\"b\"", "=${std.text.repeat("1+", 4095)}10"])
+}
+
+test "a formula that gives more than one value is refused as an array formula" {
+    let w = harbor_world()?
+    all_refused(w, [(f.clone(), "array_formula", "not supported yet") for f in [
+        "=A1:A3", "=A1:A1", "=A1:A3*2", "=-A1:A3", "=many", "=Boats[Name]", "=Boats", "=SUM(Boats[#Headers])&Boats[#Headers]", "={1,2}", "=ABS(A1:A3)", "=SUM(A1:A3*2)", "=SUM(ABS(A1:A3))", "=IF(A1:A3>1,1,2)", "=IF(A1,B1:B3,0)", "=VLOOKUP(A:A,B:C,2)", "=SUM(LEN(A1:A3))", "=SUMPRODUCT(IF(A1:A3>1,1,0))",
+        "=FILTER(A1:A3,B1:B3)", "=_xlfn._xlws.SORT(A1:A3)", "=SUM(UNIQUE(A1:A3))", "=SEQUENCE(3)", "=TRANSPOSE(A1:B2)", "=SUMPRODUCT(TRANSPOSE(A1:B2))", "=_xlfn.ANCHORARRAY(A1)", "=MODE.MULT(A1:A3)", "=FREQUENCY(A1:A3,B1:B3)", "=LINEST(A1:A3,B1:B3)", "=SUM(MMULT(A1:B2,C1:D2))",
+        "=OFFSET(A1,1,1,2,2)", "=OFFSET(A1:A3,1,1)", "=OFFSET(A1,1,1,,1)", "=INDEX(A1:C3,0,1)", "=INDEX(A1:C3,(0),1)", "=INDEX(MOD(B2:D9,C2:C9),2)", "=INDEX(MID(A2:A9,{1,2},1),2)", "=LET(inf,0,INDEX(A2:A9,inf))", "=INDEX(A1:C3,1-1,1)", "=INDEX(A1:C3,\"0\",1)", "=INDEX(A1:C3,FALSE(),1)", "=INDEX(A1:C3,INT(0.5),1)", "=LET(z,0,INDEX(A1:C3,z,1))", "=LAMBDA(z,INDEX(A1:C3,z,1))(0)", "=INDEX(A1:C3,1,)", "=INDEX(A1:C3,2)", "=INDEX(A1:C1,0)", "=INDEX(A1:A3,FALSE)", "=XLOOKUP(1,A1:A3,B1:D3)", "=XLOOKUP(1,A1:C1,A2:C4)", "=XLOOKUP(1,A1,B1:D1)", "=XLOOKUP(A1:A2,A1:A3,B1:B3)", "=INDIRECT(A1)", "=INDIRECT(\"A1:A3\")", "=ROW(A1:A3)", "=SUM(ROW(A1:A3))", "=A1:INDEX(A:A,3)", "=FORMULATEXT(A1:A3)",
+    ]])
+    same(w, [
+        "=SUMPRODUCT((A1:A3=\"a\")*(B1:B3>1),C1:C3)", "=SUMPRODUCT(--(Boats[Name]=\"a\"),Boats[Unit price])", "=SUMPRODUCT(ROW(1:8)*{1})", "=SUMPRODUCT(MMULT(A1:B2,C1:D2*2))", "=INDEX(LINEST(A1:A3,B1:B3),1,2)", "=LOOKUP(2,1/(A1:A9<>\"\"),B1:B9)", "=MATCH(1,INDEX((A1:A9=1)*(B1:B9=2),0),0)",
+        "=SUMPRODUCT(LEN(A1:A9)-LEN(SUBSTITUTE(A1:A9,\"a\",\"\")))", "=SUMPRODUCT(--ISNUMBER(SEARCH(\"a\",A1:A9)),B1:B9)", "=SUMPRODUCT((MONTH(A1:A9)=2)*B1:B9)", "=INDEX(LINEST(B1:B9,A1:A9),1)", "=INDEX(A1:C3,ROW()-1,1)", "=INDEX(A2:A9,RANDBETWEEN(1,8))", "=INDEX(MOD(A2:A9,2),3)", "=INDEX(A1:C3,MATCH(E1,A1:A3,0),2)",
+        "=INDEX(A1:C3,2,B9)", "=INDEX(A1:A3,2)", "=INDEX(A1:C1,2)", "=INDEX(A1:C1,0,2)", "=INDEX(Boats[Name],MATCH(1,Boats[Unit price],0))", "=SUM(INDEX(A1:C3,0,1))", "=OFFSET(A1,1,1)", "=SUM(OFFSET(A1,1,1,2,2))", "=SUM(IF(A1,B1:B3,C1:C3))", "=VLOOKUP(A1,CHOOSE(2,A:B,C:D),2,0)", "=COLUMN()+ROW(B2)+ROWS(A1:A3)",
+    ])
+    all_stored(w, [("=XLOOKUP(1,A1:C1,A2:C2,\"none\")", "_xlfn.XLOOKUP(1,A1:C1,A2:C2,\"none\")"), ("=SUM(XLOOKUP(1,A1:A3,B1:D3))", "SUM(_xlfn.XLOOKUP(1,A1:A3,B1:D3))"), ("=AGGREGATE(15,6,ROW(A1:A9)/(A1:A9=1),1)", "_xlfn.AGGREGATE(15,6,ROW(A1:A9)/(A1:A9=1),1)"), ("=AGGREGATE(9,5,A1:A9,B1:B9)", "_xlfn.AGGREGATE(9,5,A1:A9,B1:B9)")])
+    all_stored(w, [("=LET(z,E1,INDEX(A1:C3,z,1))", "_xlfn.LET(_xlpm.z,E1,INDEX(A1:C3,_xlpm.z,1))")])
+    all_refused(w, [("=LET(a,A1,b,B1,SUM(a:b))", "bad_formula", "name of a column"), ("=LET(sort,LAMBDA(x,x+1),sort(1))", "bad_formula", "both a parameter and a function")])
+    same(w, ["=SUM(${std.text.join(["1" for _ in 0..255], ",")})"])
+    all_refused(w, [("=AGGREGATE(9,5,A1:A9*2)", "bad_formula", "Argument 3"), ("=AGGREGATE(15,6,A1:A9)", "bad_formula", "not 3"), ("=AGGREGATE(A1,6,A1:A9)", "bad_formula", "1 to 19")])
+}
+
+test "a formula cannot refer to its own cell, and a table row only from inside the table" {
+    let w = harbor_world()?
+    for (value, sheet, name, want) in [
+        ("=B2", 0u64, "B2", "circular_reference"), ("=$$b$$2+1", 0, "B2", "circular_reference"), ("=SUM(A1:C3)", 0, "B2", "circular_reference"), ("=SUM(A:B)", 0, "B2", "circular_reference"), ("=SUM(2:2)", 0, "B2", "circular_reference"), ("=SUM(Kites!A1:C3)", 0, "B2", "circular_reference"), ("=SUM(SUM!A1:C3)", 0, "B2", ""), ("=SUM(A1:C3)", 1, "D4", ""),
+        ("=one", 0, "C3", "circular_reference"), ("=one", 1, "C3", ""), ("=SUM(Boats[Unit price])", 0, "I4", "circular_reference"), ("=SUM(Boats[Unit price])", 0, "I5", ""), ("=SUM(Boats)", 0, "H2", "circular_reference"), ("=Kites!B2", 0, "B2", "circular_reference"), ("=Kites!B2", 1, "B2", ""), ("=\"B2\"&B3", 0, "B2", ""), ("=ROW(B2)+ROWS(B$$1:B2)+COLUMN(B2)+COLUMNS($$A2:B2)", 0, "B2", ""), ("=ROWS(B$$1:B2)+B2", 0, "B2", "circular_reference"), ("=ROWS(INDEX(A1:C3,B2,0))", 0, "B2", "circular_reference"),
+        ("=Boats[[#This Row],[Unit price]]*2", 0, "J3", ""), ("=SUM(Boats[[#This Row],[Name]:[Unit price]])", 0, "J3", ""), ("=Boats[[#This Row],[Unit price]]", 0, "I3", "circular_reference"), ("=Boats[[#This Row],[Unit price]]", 0, "J5", "bad_formula"), ("=Boats[[#This Row],[Unit price]]", 0, "K3", "bad_formula"), ("=Boats[[#This Row],[Unit price]]", 1, "J3", "bad_formula"),
+        ("=spot", 1, "A1", ""), ("=spot", 0, "A1", "unknown_name"), ("=rate", 0, "Z1", ""), ("=rate", 1, "Z1", "array_formula"),
+    ] {
+        let .Some(cell) = parse_cell(name) else { continue }
+        let got = stored(w, value, sheet, cell)
+        if want == "" { std.r#test.assert_eq_str("$value in $name", "=$got", value) } else if !got.starts_with("$want: ") { std.r#test.fail_msg("$value in $name: $got") }
+    }
+}
+
+test "the table of functions has no repeats and no bad lines" {
+    let seen: std.Set<str> = std.Set.new()
+    for name in ARRAY_FUNCTIONS.split(" ") { assert seen.insert(name.clone()) }
+    for line in "$FUNCTIONS\n$NEW_FUNCTIONS".lines() {
+        let words = line.split(" ")
+        if words.len() != 3 || !seen.insert(words[0].clone()) || words[0] != std.text.ascii_upper_str(words[0]) { std.r#test.fail_msg(line) }
+        let f = read_function(line, "")
+        for i in 0..f.first.len() + f.tail.len() {
+            if !"srcvpal".contains(std.text.from_utf8_lossy([f.takes(i)])) { std.r#test.fail_msg(line) }
+        }
+        let shape = if f.tail == "" { f.first.clone() } else { "${f.first}(${f.tail})" }
+        if words[2] != if shape == "" { "-" } else { shape } || "${f.least}" != words[1] { std.r#test.fail_msg(line) }
+        if f.name != "LET" && f.name != "LAMBDA" && f.least > f.first.len() { std.r#test.fail_msg(line) }
+    }
+    assert seen.len() > 400
+}
+
+test "a formula goes into the cell without a value, and the report shows what is stored" {
+    let before = rows("<row r=\"1\"><c r=\"A1\" s=\"2\" t=\"s\" cm=\"1\"><v>3</v><extLst><ext uri=\"u\"/></extLst></c><c r=\"B1\"><f>1+1</f><v>2</v></c></row>")
+    let done = set(workbook([page(before)], "", "", []), [("A1", "=ifs(C1<2,\"a&b\")"), ("B1", "=C1"), ("D1", "=C1"), ("D1", "7"), ("E1", "7"), ("E1", "=SUM(C1:D1)")])?
+    std.r#test.assert_eq_str("sheet", done.sheets[0], rows("<row r=\"1\"><c r=\"A1\" s=\"2\"><f>_xlfn.IFS(C1&lt;2,\"a&amp;b\")</f><extLst><ext uri=\"u\"/></extLst></c><c r=\"B1\"><f>C1</f></c><c r=\"D1\"><v>7</v></c><c r=\"E1\"><f>SUM(C1:D1)</f></c></row>"))
+    std.r#test.assert_eq_str("wrote", done.report.edits[0].wrote, "formula =_xlfn.IFS(C1<2,\"a&b\")")
+    assert text_of(done, "workbook.xml")?.contains("<calcPr fullCalcOnLoad=\"1\"/>") && done.report.not_checked.len() == 1 && done.report.not_checked[0].reason.contains("has no value until")
+    let mixed = set(workbook([page(formulas(["A1"]))], "", "", []), [("B1", "=A1")])?.report
+    assert ["${n.check} ${n.part}" for n in mixed.not_checked] == ["recalculation xl/workbook.xml", "recalculation xl/workbook.xml"]
+    let refused = set(workbook([page(rows(""))], "", "", []), [("A1", "=A1"), ("Boats!A1", "=)"), ("B1", "=)"), ("C1", "=A2")])?.report
+    assert ["${p.edit ?? 0} ${p.kind}" for p in refused.problems] == ["1 circular_reference", "2 unknown_sheet", "3 bad_formula"]
+    assert solstice.kinds(set(harbor(), [("Kites!H1", "=A1")])?.report) == ["table_header"]
+}
+
+test "the calculation chain stays when it lists every formula that was written, and goes otherwise" {
+    let chain = root("calcChain", "<c r=\"A1\" i=\"7\"/><c r=\"B1\"/><c r=\"A1\" i=\"5\"/>")
+    let pages: Vec<Page> = [Page { name: "One", body: formulas(["A1", "B1"]) }, Page { name: "Two", body: formulas(["A1"]) }]
+    let cases: Vec<(Vec<(str, str)>, str)> = [
+        ([("One!A1", "=C1")], chain.clone()), ([("One!A1", "=C1"), ("One!B1", "5")], root("calcChain", "<c r=\"A1\" i=\"7\"/><c r=\"A1\" i=\"5\"/>")), ([("One!A1", "5"), ("Two!A1", "=C1")], root("calcChain", "<c i=\"7\" r=\"B1\"/><c r=\"A1\" i=\"5\"/>")),
+        ([("One!C1", "=D1")], "gone"), ([("Two!B1", "=D1"), ("One!A1", "5")], "gone"), ([("One!C1", "=D1"), ("One!C1", "5")], chain.clone()),
+    ]
+    for (edits, want) in cases {
+        let done = set(workbook(pages, "", "", [("calcChain", "calcChain.xml", chain.clone())]), edits)?
+        std.r#test.assert_eq_str("chain", text_of(done, "calcChain.xml")?, want)
+        assert text_of(done, "_rels/workbook.xml.rels")?.contains("calcChain") == (want != "gone")
+    }
+}

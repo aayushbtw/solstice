@@ -11,8 +11,8 @@ const ERRORS: [str; 17] = [
 const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 const AS_TEXT: str = "Put ' in front to write it as text"
 
-/// `Number` holds the text that the file gets.
-enum Value { Empty, Number { text: str }, Bool { on: bool }, Text { text: str }, Date { text: str, serial: u64 } }
+/// `Number` and `Formula` hold the text that the file gets.
+enum Value { Empty, Number { text: str }, Bool { on: bool }, Text { text: str }, Date { text: str, serial: u64 }, Formula { text: str } }
 
 fn bad_value(message: str, fix: str) -> Refusal { Refusal { kind: "bad_value", message: message.clone(), fix: fix.clone() } }
 
@@ -112,12 +112,10 @@ fn parse_text(text: str) -> Value fails { Refusal } {
     .Text(text.clone())
 }
 
+/// Reads every VALUE but a formula.
 fn parse_value(text: str, date1904: bool) -> Value fails { Refusal } {
     if text == "" { return .Empty }
     if text.starts_with("'") { return parse_text(text[1..].clone())? }
-    if text.starts_with("=") {
-        fail Refusal { kind: "not_supported", message: "Solstice cannot write formulas yet.", fix: "Enter the formula in Excel, or put ' in front to write it as text." }
-    }
     let upper = std.text.ascii_upper_str(text)
     if upper == "TRUE" || upper == "FALSE" { return .Bool(upper == "TRUE") }
     if significant_digits(text) is .Some(digits) { return parse_number(text, digits)? }
@@ -152,6 +150,7 @@ fn Value.report(v: Value) -> str {
         .Bool { on } => if on { "boolean TRUE" } else { "boolean FALSE" },
         .Text { .. } => "text",
         .Date { text, serial } => "date $text, stored as $serial",
+        .Formula { text } => "formula =$text",
     }
 }
 
@@ -160,7 +159,7 @@ fn Value.kind(v: Value) -> str {
     match v {
         .Bool { .. } => "b",
         .Text { .. } => "inlineStr",
-        .Empty | .Number { .. } | .Date { .. } => "",
+        .Empty | .Number { .. } | .Date { .. } | .Formula { .. } => "",
     }
 }
 
@@ -206,6 +205,7 @@ fn Value.xml(v: Value, prefix: str) -> str fails { solstice.Refused } {
     let p = if prefix == "" { "" } else { "$prefix:" }
     let plain = match v {
         .Empty => return "",
+        .Formula { text } => return "<${p}f>${solstice.text_xml(text)?}</${p}f>",
         .Text { text } => {
             let space = if text.trim() == text { "" } else { " xml:space=\"preserve\"" }
             return "<${p}is><${p}t$space>${solstice.text_xml(escape_escapes(text))?}</${p}t></${p}is>"

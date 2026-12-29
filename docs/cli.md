@@ -83,21 +83,35 @@ How `VALUE` is stored:
 - `YYYY-MM-DD` is stored as a date. A General-formatted cell gets a date format. Cells with a non-date format (such as time or percentage) are refused.
 - `'` followed by text is stored as literal text without the leading `'` (for example, `'007`).
 - Other text is stored as a string, except values that look like ambiguous numbers, dates, times, or errors (`007`, `1,000`, `5%`, `10:30`, `5-Jan-2026`, `nan`, `#N/A`) are refused.
-- Values starting with `=` are refused until formula writing is added.
+- `=` followed by a formula is stored as a formula.
+
+Write a formula as in the English version of Excel, with commas between arguments. Solstice adds the prefixes that the file format needs, so `=LET(x, 2, x+1)` is stored as `_xlfn.LET(_xlpm.x, 2, _xlpm.x+1)`, and `wrote` shows that text. Solstice refuses:
+
+- Formulas that can give more than one value, such as `=A1:A3*2`, or that use `FILTER`, `UNIQUE`, `SORT`, `TRANSPOSE`, or another function that returns an array. `SUMPRODUCT` and `INDEX` can calculate over a range, also with functions such as `LEN` or `MONTH`, but not with `IF`.
+- `INDIRECT` where one value is needed, unless its text is one fixed cell.
+- References to other workbooks or to several sheets at once, the space that intersects ranges, `(A1,B1)`, `A1#`, and `@`. For the current row of a table, write `Table1[[#This Row],[Price]]`.
+- Functions from macros or add-ins, cube functions, and any other function that is not in [excel/functions.blood](../excel/functions.blood).
+- Defined names that stand for anything but one cell, a range, or a constant number, text, or boolean.
+
+Two mistakes are not caught. `INDEX` with a row or column number that comes from a cell holding 0 shows one value instead of the whole row or column, and a circle that runs over several cells is not detected.
 
 Excel refusal kinds:
 
 | Kind | Reason |
 | --- | --- |
-| `bad_reference`, `sheet_needed`, `unknown_sheet`, `not_a_worksheet` | `KEY` does not name one cell of one worksheet. |
+| `bad_reference`, `sheet_needed`, `unknown_sheet`, `not_a_worksheet` | `KEY` does not name one cell of one worksheet, or a formula names a sheet that does not exist. |
 | `bad_value` | `VALUE` is ambiguous or cannot be stored by Excel. |
 | `number_format` | A date would not display as a date in that cell. |
-| `shared_formula`, `array_formula`, `data_table` | Other cells depend on the formula in that cell. |
+| `bad_formula`, `unknown_name`, `unknown_function` | Excel could not read the formula, or would show `#NAME?`. |
+| `circular_reference` | The formula refers to its own cell. |
+| `not_supported` | Solstice does not write that kind of formula yet. |
+| `array_formula` | The formula needs an array formula, or the cell is part of one. |
+| `shared_formula`, `data_table` | Other cells depend on the formula in that cell. |
 | `merged_cell` | The cell is covered by a merged cell. |
 | `table_header`, `table_totals`, `pivot_table` | The cell belongs to a table header, totals row, or pivot table. |
 | `unsupported_sheet`, `unsupported_part` | A row or cell has no reference or is out of order, or a part is not UTF-8 or UTF-16. |
 
-Solstice does not evaluate formulas yet. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
+Solstice does not evaluate formulas yet, so a new formula has no value until Excel or another program calculates the workbook. When a workbook has formulas, it marks the workbook for full recalculation on next open and lists `recalculation` (plus charts and pivot tables) under `not_checked`.
 
 ## `diff`
 

@@ -7,7 +7,7 @@ enum Guard { Array, DataTable, Merged, Totals, Pivot }
 @derive(Copy)
 struct Block { kind: Guard, area: Area }
 
-struct Table { area: Area, header: u64, columns: Vec<str> = [] }
+struct Table { name: str, area: Area, header: u64, totals: u64, columns: Vec<str> = [] }
 
 struct Guards { blocks: Vec<Block> = [], tables: Vec<Table> = [] }
 
@@ -31,7 +31,7 @@ fn Guards.add(mut g: Guards, r: solstice.Reader) {
     if is_table {
         let totals = std.num.min(number_of(tag, "totalsRowCount") ?? 0, area.bottom - area.top + 1)
         if totals > 0 { g.blocks.push(Block { kind: .Totals, area: Area { top: area.bottom + 1 - totals, ..area } }) }
-        g.tables.push(Table { area, header: number_of(tag, "headerRowCount") ?? 1 })
+        g.tables.push(Table { name: tag.attr(.None, "displayName").to_owned(), area, header: number_of(tag, "headerRowCount") ?? 1, totals })
     } else {
         g.blocks.push(Block { kind: .Pivot, area })
         if pages_of(area, tag) is .Some(pages) { g.blocks.push(Block { kind: .Pivot, area: pages }) }

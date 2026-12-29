@@ -36,7 +36,7 @@ fn Styles.read(opened: solstice.Opened) -> Option<Styles> fails { solstice.Fault
 
 /// Whether a number format code shows the day, month or year of a positive number. An `m` next to hours or seconds is minutes.
 fn shows_date(code: str) -> bool {
-    let lower = std.text.ascii_lower_str(code)
+    let lower = std.text.ascii_lower_str(code).replace("am/pm", "").replace("a/p", "")
     let month = false
     let time = false
     let i: u64 = 0
@@ -48,6 +48,8 @@ fn shows_date(code: str) -> bool {
             '[' => {
                 let end = std.text.find_from(lower, "]", i + 1) ?? lower.len()
                 if end > i + 1 && lower[i + 1..end].clone().replace("h", "").replace("m", "").replace("s", "") == "" { time = true }
+                // A condition such as `[<100]` can send the date to another section.
+                if end > i + 1 && "<>=".contains(lower[i + 1..i + 2]) { return false }
                 i = end
             },
             'y' | 'd' => return true,
