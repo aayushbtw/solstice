@@ -6,6 +6,9 @@ const CODE_FONT: str = "Consolas"
 @derive(Copy, Eq)
 priv enum Ink { Accent, Muted, Link }
 
+@derive(Copy, Eq)
+priv enum StyleFrame { Plain, Bar, Code }
+
 @derive(Copy)
 priv struct TextLook { half_points: u64, bold: bool = false, italic: bool = false, centred: bool = false, ink: Option<Ink> = .None, points_before: u64 = 0, points_after: u64 }
 
@@ -25,9 +28,10 @@ priv struct Look {
     subtitle: TextLook
     headings: Vec<TextLook>
     caption: TextLook
+    quote: TextLook
 }
 
-priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false }
+priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, frame: StyleFrame = .Plain }
 
 priv fn rgb(hex: u64) -> solstice.word.Color { solstice.word.Color { r: (hex >> 16).to_u8(), g: (hex >> 8 & 0xFF).to_u8(), b: (hex & 0xFF).to_u8() } }
 
@@ -60,6 +64,7 @@ priv fn theme_look(theme: solstice.word.Theme) -> Look {
                 TextLook { half_points: 22, bold: true, italic: true, ink: .Some(.Accent), points_before: 10, points_after: 2 },
             ],
             caption: TextLook { half_points: 18, ink: .Some(.Muted), points_after: 8 },
+            quote: TextLook { half_points: 22, ink: .Some(.Muted), points_after: 8 },
         },
         .Classic => Look {
             name: "Classic", font: "Georgia", panose: "02040502050405020303", family: "roman",
@@ -76,6 +81,7 @@ priv fn theme_look(theme: solstice.word.Theme) -> Look {
                 TextLook { half_points: 21, italic: true, ink: .Some(.Accent), points_before: 10, points_after: 2 },
             ],
             caption: TextLook { half_points: 18, italic: true, ink: .Some(.Muted), points_after: 8 },
+            quote: TextLook { half_points: 21, ink: .Some(.Muted), points_after: 8 },
         },
     }
 }
@@ -89,6 +95,8 @@ priv fn style_rows(look: Look) -> Vec<StyleRow> {
         rows.push(StyleRow { id: "Heading${i + 1}", name: "heading ${i + 1}", priority: 9, level: .Some(i), look: look.headings[i], major_font: true, single_line: true, keep_next: true })
     }
     rows.push(StyleRow { id: "Caption", name: "caption", priority: 35, look: look.caption })
+    rows.push(StyleRow { id: "Quote", name: "Quote", priority: 29, look: look.quote, frame: .Bar })
+    rows.push(StyleRow { id: "HTMLPreformatted", name: "HTML Preformatted", priority: 99, look: TextLook { half_points: 19, points_after: 8 }, single_line: true, frame: .Code })
     rows
 }
 
@@ -110,6 +118,24 @@ priv fn write_color(mut x: XmlWriter, look: Look, ink: Ink) fails { Refused } {
     leaf(mut x, "w:color", [("w:val", hex_of(color)), ("w:themeColor", slot)])?
 }
 
+priv fn write_code_fonts(mut x: XmlWriter) fails { Refused } { leaf(mut x, "w:rFonts", [("w:ascii", CODE_FONT), ("w:hAnsi", CODE_FONT), ("w:cs", CODE_FONT)])? }
+
+priv fn write_code_fill(mut x: XmlWriter) fails { Refused } {
+    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
+}
+
+/// Word draws a border outside the indents, at `space` points from the text.
+priv fn write_borders(mut x: XmlWriter, look: Look, frame: StyleFrame) fails { Refused } {
+    let (sides, size, space, color, slot): (Vec<str>, str, str, solstice.word.Color, str) = match frame {
+        .Plain => return,
+        .Bar => (["w:left"], "18", "12", look.accent, "accent1"),
+        .Code => (["w:top", "w:left", "w:bottom", "w:right"], "4", "6", solstice.word.DARKEST_FILL, "background2"),
+    }
+    open_element(mut x, "w:pBdr", [])?
+    for side in sides { leaf(mut x, side, [("w:val", "single"), ("w:sz", size.clone()), ("w:space", space.clone()), ("w:color", hex_of(color)), ("w:themeColor", slot.clone())])? }
+    close_element(mut x)
+}
+
 priv fn open_style(mut x: XmlWriter, kind: str, id: str, name: str) fails { Refused } {
     open_element(mut x, "w:style", [("w:type", kind.clone()), ("w:styleId", id.clone())])?
     leaf(mut x, "w:name", [("w:val", name.clone())])?
@@ -125,18 +151,27 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
     open_element(mut x, "w:pPr", [])?
     if row.keep_next { leaf(mut x, "w:keepNext", [])? }
     if row.level.is_some() { leaf(mut x, "w:keepLines", [])? }
+    write_borders(mut x, look, row.frame)?
+    if row.frame is .Code { write_code_fill(mut x)? }
     let spacing: Vec<(str, str)> = [("w:before", "${own.points_before * 20}"), ("w:after", "${own.points_after * 20}")]
     if row.single_line {
         spacing.push(("w:line", "240"))
         spacing.push(("w:lineRule", "auto"))
     }
     leaf(mut x, "w:spacing", spacing)?
+    let indent = match row.frame {
+        .Plain => "",
+        .Bar => "360",
+        .Code => "130",
+    }
+    if indent != "" { leaf(mut x, "w:ind", [("w:left", indent.clone()), ("w:right", indent.clone())])? }
     if own.centred { leaf(mut x, "w:jc", [("w:val", "center")])? }
     if row.level is .Some(level) { leaf(mut x, "w:outlineLvl", [("w:val", "$level")])? }
     close_element(mut x)
     open_element(mut x, "w:rPr", [])?
     if row.major_font { write_fonts(mut x, "major")? }
-    for (on, name) in [(own.bold, "w:b"), (own.bold, "w:bCs"), (own.italic, "w:i"), (own.italic, "w:iCs")] { if on { leaf(mut x, name, [])? } }
+    if row.frame is .Code { write_code_fonts(mut x)? }
+    for (on, name) in [(own.bold, "w:b"), (own.bold, "w:bCs"), (own.italic, "w:i"), (own.italic, "w:iCs"), (row.frame is .Code, "w:noProof")] { if on { leaf(mut x, name, [])? } }
     if own.ink is .Some(ink) { write_color(mut x, look, ink)? }
     write_size(mut x, own.half_points)?
     close_element(mut x)
@@ -175,9 +210,9 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     leaf(mut x, "w:uiPriority", [("w:val", "99")])?
     leaf(mut x, "w:unhideWhenUsed", [])?
     open_element(mut x, "w:rPr", [])?
-    leaf(mut x, "w:rFonts", [("w:ascii", CODE_FONT), ("w:hAnsi", CODE_FONT), ("w:cs", CODE_FONT)])?
+    write_code_fonts(mut x)?
     leaf(mut x, "w:noProof", [])?
-    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
+    write_code_fill(mut x)?
     finish_xml(move x)
 }
 

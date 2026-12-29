@@ -6,6 +6,8 @@ namespace solstice
     pub orientation: str
     pub headings: u64 = 0
     pub paragraphs: u64 = 0
+    pub quotes: u64 = 0
+    pub code_blocks: u64 = 0
 }
 
 fn BuildCounts.line(c: BuildCounts) -> str {
@@ -13,6 +15,8 @@ fn BuildCounts.line(c: BuildCounts) -> str {
         "${c.page_size} ${c.orientation}",
         counted(c.headings, "heading", "headings"),
         counted(c.paragraphs, "paragraph", "paragraphs"),
+        counted(c.quotes, "quote", "quotes"),
+        counted(c.code_blocks, "code block", "code blocks"),
     ]
     "${std.text.join(parts, ", ")}."
 }
@@ -35,6 +39,8 @@ priv fn write_blocks(mut w: WordWriter, blocks: Vec<solstice.word.Block>) fails 
         match block.body {
             .Heading(b) => write_heading(mut w, b)?,
             .Paragraph(b) => write_paragraph(mut w, b)?,
+            .Quote(b) => write_quote(mut w, b)?,
+            .Code(b) => write_code(mut w, b)?,
         }
         if w.pending_page_break { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A block took no notice of the page break before it." } }
     }

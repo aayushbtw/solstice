@@ -10,6 +10,8 @@ const EVERY_STYLE: str = """
     <w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>Hinges</w:t></w:r></w:p>
     <w:p><w:r><w:t xml:space="preserve">See the </w:t></w:r><w:hyperlink w:anchor="findings"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>findings</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>
     <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>The north wall in May</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>The wall was dry all winter.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="HTMLPreformatted"/></w:pPr><w:r><w:t>open_gate()</w:t></w:r></w:p>
     """
 
 const THEMES: [solstice.word.Theme; 2] = [.Clean, .Classic]
@@ -52,7 +54,7 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Title|Title|Normal|Normal|10||next", "paragraph Subtitle|Subtitle|Normal|Normal|11||next",
         "paragraph Heading1|heading 1|Normal|Normal|9|0|next lines", "paragraph Heading2|heading 2|Normal|Normal|9|1|next lines",
         "paragraph Heading3|heading 3|Normal|Normal|9|2|next lines", "paragraph Heading4|heading 4|Normal|Normal|9|3|next lines",
-        "paragraph Caption|caption|Normal|Normal|35||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
+        "paragraph Caption|caption|Normal|Normal|35||", "paragraph Quote|Quote|Normal|Normal|29||", "paragraph HTMLPreformatted|HTML Preformatted|Normal|Normal|99||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
         "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]
     for theme in THEMES {
@@ -90,7 +92,7 @@ test "titles and headings use the major fonts, other text the minor ones, and ea
         let users: Vec<str> = []
         for s in b.all("w:rFonts") {
             let id = b.value(b.parent(b.parent(s)), "w:styleId")
-            if id == "HTMLCode" { continue }
+            if id == "HTMLCode" || id == "HTMLPreformatted" { continue }
             let set = if id == "" { "minor" } else { "major" }
             users.push(id)
             assert b.node(s).attributes.len() == 4
@@ -115,6 +117,21 @@ test "code has its own font, a light fill and no size, so that it can stand in a
     }
 }
 
+test "a quote has a bar in the accent colour, and a code block a light box inside the margins" {
+    let accent = solstice.word.Color { r: 0x0A, g: 0x5C, b: 0x36 }
+    for (theme, size) in [(solstice.word.Theme.Clean, "22"), (solstice.word.Theme.Classic, "21")] {
+        let p = themed("Harbour survey", "en-GB", theme, .Some(accent))?
+        let xml = part_text(p, "word/styles.xml")?
+        for (id, want) in [
+            ("Quote", "<w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"12\" w:color=\"0A5C36\" w:themeColor=\"accent1\"/></w:pBdr><w:spacing w:before=\"0\" w:after=\"160\"/><w:ind w:left=\"360\" w:right=\"360\"/></w:pPr><w:rPr><w:color w:val=\"595959\" w:themeColor=\"text2\"/><w:sz w:val=\"$size\"/><w:szCs w:val=\"$size\"/></w:rPr>"),
+            ("HTMLPreformatted", "<w:pPr><w:pBdr>${std.text.join(["<w:$side w:val=\"single\" w:sz=\"4\" w:space=\"6\" w:color=\"F2F2F2\" w:themeColor=\"background2\"/>" for side in ["top", "left", "bottom", "right"]], "")}</w:pBdr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F2F2F2\" w:themeFill=\"background2\"/><w:spacing w:before=\"0\" w:after=\"160\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"130\" w:right=\"130\"/></w:pPr><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/><w:noProof/><w:sz w:val=\"19\"/><w:szCs w:val=\"19\"/></w:rPr>"),
+        ] {
+            let style = xml[std.text.find(xml, "w:styleId=\"$id\"")?..].clone()
+            std.r#test.assert_eq_str(id, style[std.text.find(style, "<w:pPr>")?..std.text.find(style, "</w:style>")?].clone(), want)
+        }
+    }
+}
+
 test "colours come from the theme part, each name from its own slot" {
     for theme in THEMES {
         let b = built(theme, "en-GB", .None)?
@@ -122,7 +139,7 @@ test "colours come from the theme part, each name from its own slot" {
         for i in 1..=6 { slots.push(("accent$i", "a:accent$i")) }
         for (name, element) in slots { std.r#test.assert_eq_str(name, theme_color(b, name), slot_value(b, element)) }
         let colors = b.all("w:color")
-        assert colors.len() == 7
+        assert colors.len() == 8
         for s in colors { std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), theme_color(b, b.value(s, "w:themeColor"))) }
     }
 }

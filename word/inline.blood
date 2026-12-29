@@ -8,6 +8,7 @@ const BREAKS: Vec<str> = ["hardbreak", "break", "br", "linebreak"]
 const STYLES: Vec<str> = ["bold", "italic", "strike", "code", "superscript", "subscript"]
 const NO_WORDS: Vec<str> = ["yes", "no", "on", "off", "y", "n", "0", "1", "none", "normal"]
 const QUOTE_PAIRS: Vec<(str, str)> = [("\"", "\""), ("'", "'"), ("“", "”"), ("„", "“"), ("”", "”"), ("‘", "’"), ("‚", "‘"), ("’", "’"), ("«", "»"), ("»", "«"), ("‹", "›"), ("›", "‹"), ("「", "」")]
+const QUOTE: str = "{\"type\": \"quote\", \"text\": \"The north wall is dry.\"}"
 const SPACED: str = "Put a space between them if they are separate words."
 const LOOKS: str = "Leave the looks to the theme. Write \"theme\" and \"accent\" at the top level to choose them."
 
@@ -60,6 +61,8 @@ priv fn paragraph_rule(after: Vec<Rank>) -> TextRule {
     }
 }
 
+priv fn quote_rule() -> TextRule { TextRule { noun: "quote", example: "\"The north wall is dry.\"", empty: "Write the words of the quote, or leave out this block.", line_breaks: true } }
+
 priv fn field(name: str, example: str, required: bool) -> solstice.Field { solstice.Field { name: name.clone(), example: example.clone(), required } }
 
 priv fn renamed(names: Vec<str>, instead: str) -> Vec<solstice.Hint> {
@@ -101,7 +104,7 @@ priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool 
 priv struct Line { blank: bool = true, start: bool = true }
 
 @derive(Copy, Eq)
-priv enum MarkKind { Code, Bold, BoldItalic, Link, Heading, List }
+priv enum MarkKind { Code, Bold, BoldItalic, Link, Heading, List, Quote }
 
 @derive(Copy)
 priv struct Mark { kind: MarkKind, from: u64, to: u64, inner: u64, end: u64 }
@@ -183,7 +186,8 @@ priv fn line_mark(text: str, start: u64, started: bool) -> Option<Mark> {
         if is_start {
             let signs = heading_signs(line)
             if signs > 0 { return .Some(Mark { kind: .Heading, from, to, inner: from + signs + 1, end: to }) }
-            for mark in ["- ", "* ", "• ", "> "] {
+            if line.starts_with("> ") { return .Some(Mark { kind: .Quote, from, to, inner: from + 2, end: to }) }
+            for mark in ["- ", "* ", "• "] {
                 if line.starts_with(mark) { return .Some(Mark { kind: .List, from, to, inner: from + mark.len(), end: to }) }
             }
         }
@@ -193,6 +197,8 @@ priv fn line_mark(text: str, start: u64, started: bool) -> Option<Mark> {
     }
     .None
 }
+
+priv fn has_quote_line(text: str, started: bool) -> bool { started && text.starts_with("> ") || text.contains("\n> ") }
 
 priv fn run_length(text: str, from: u64) -> u64 {
     let end = from
@@ -405,7 +411,7 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
                 let address = std.text.strip_prefix(written, "mailto:") ?? written.to_owned()
                 if !written.starts_with("#") && words != written && words != address { add_text(mut out, style, " ($address)") }
             },
-            .Heading | .List => {},
+            .Heading | .List | .Quote => {},
         }
         at = m.to
     }
@@ -453,32 +459,47 @@ priv fn fitting(json: str, limit: u64) -> Option<str> {
     if is_cut { .None } else { .Some(text) }
 }
 
-// Level 0 is a paragraph.
-priv struct Part { level: u64, pieces: Vec<Chunk> }
+// Level 0 is a paragraph or a quote.
+priv struct Part { level: u64 = 0, is_quote: bool = false, pieces: Vec<Chunk> }
 
 priv fn Part.json(b: Part) -> str {
-    if b.level == 0 { "{\"type\": \"paragraph\", \"text\": ${text_json(b.pieces)}}" } else { "{\"type\": \"heading\", \"level\": ${b.level}, \"text\": ${text_json(b.pieces)}}" }
+    if b.is_quote { "{\"type\": \"quote\", \"text\": ${text_json(b.pieces)}}" } else if b.level == 0 { "{\"type\": \"paragraph\", \"text\": ${text_json(b.pieces)}}" } else { "{\"type\": \"heading\", \"level\": ${b.level}, \"text\": ${text_json(b.pieces)}}" }
 }
 
 priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { Part { level, pieces: corrected(p, words.trim(), heading_rule(), Line {}) } }
+
+priv fn text_part(p: Chunk, lines: Vec<str>, is_quote: bool, rule: TextRule) -> Part { Part { is_quote, pieces: corrected(p, std.text.join(lines, "\n"), if is_quote { quote_rule() } else { rule }, Line {}) } }
+
+/// The words of a line without its `> ` marks, or "" for a line that is only marks.
+priv fn quoted_words(line: str) -> str {
+    let rest = line.trim()
+    while rest.starts_with("> ") { rest = rest[2..].trim() }
+    if rest == ">" { "" } else { rest }
+}
 
 priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
     if text.len() > 4 * MAX_FIXED { return .None }
     let parts: Vec<Part> = []
     let lines: Vec<str> = []
     let ranks = rule.after.clone()
-    for line in text.split("\n") {
+    let in_quote = false
+    let all = text.split("\n")
+    for i in 0..all.len() {
+        let line = all[i].clone()
         let level = marked_level(line, mut ranks)
-        if level == 0 && has_words(line) {
-            lines.push(line.clone())
-            continue
+        let is_quote = line.starts_with("> ") || line.trim() == ">" && (in_quote || i + 1 < all.len() && all[i + 1].starts_with("> "))
+        let words = if is_quote { quoted_words(line) } else { line.clone() }
+        let is_text = level == 0 && has_words(words)
+        if !lines.is_empty() && (!is_text || is_quote != in_quote) {
+            parts.push(text_part(p, lines, in_quote, rule))
+            lines.clear()
         }
-        if !lines.is_empty() { parts.push(Part { level: 0, pieces: corrected(p, std.text.join(lines, "\n"), rule, Line {}) }) }
-        lines.clear()
+        in_quote = is_quote
+        if is_text { lines.push(words) }
         if level > 0 { parts.push(heading_part(p, line[heading_signs(line)..], level)) }
     }
-    if !lines.is_empty() { parts.push(Part { level: 0, pieces: corrected(p, std.text.join(lines, "\n"), rule, Line {}) }) }
-    if parts.all({ part => passes(part.pieces, if part.level == 0 { rule } else { heading_rule() }, Line {}, true) }) { .Some(parts) } else { .None }
+    if !lines.is_empty() { parts.push(text_part(p, lines, in_quote, rule)) }
+    if parts.all({ part => passes(part.pieces, if part.is_quote { quote_rule() } else if part.level == 0 { rule } else { heading_rule() }, Line {}, true) }) { .Some(parts) } else { .None }
 }
 
 priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<str> {
@@ -490,7 +511,7 @@ priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<st
 priv fn rewritten(p: Chunk, rule: TextRule) -> Option<str> {
     let parts = split(p, p.span.text, rule)?
     if parts.is_empty() { return .None }
-    if parts.len() == 1 && parts[0].level == 0 { return .Some("Write it like this: ${fitting(text_json(parts[0].pieces), MAX_FIXED)?}.") }
+    if parts.len() == 1 && parts[0].level == 0 && !parts[0].is_quote { return .Some("Write it like this: ${fitting(text_json(parts[0].pieces), MAX_FIXED)?}.") }
     .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.")
 }
 
@@ -528,6 +549,7 @@ priv fn Spot.fix_part(s: Spot, m: Mark, rule: TextRule) -> str {
         let around = "Put the lines before and after it in paragraph blocks."
         return if shown is .Some(json) { "Write this line as a block of its own: $json. $around" } else { "Write this line as a heading block of its own, such as {\"type\": \"heading\", \"level\": $level, \"text\": \"Findings\"}. $around" }
     }
+    if m.kind is .Quote { return "Write this line as a quote block without the mark, such as $QUOTE, together with the lines next to it that have the same mark. Put the other lines in paragraph blocks." }
     let pieces = corrected(s.piece, if is_short { text[m.from..m.to] } else { "" }, rule, Line { start: false })
     let shown: Option<str> = if !pieces.is_empty() && passes(pieces, rule, Line {}, false) { fitting(items_json(pieces), MAX_FIXED_PART) } else { .None }
     let around = "Put the text before and after it next to it, as strings in the same list in [ ]."
@@ -545,15 +567,18 @@ priv fn Spot.fix_mark(s: Spot, m: Mark, more: u64, rule: TextRule, is_full: bool
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
     let has_headings = rule.line_marks && !marked_levels(p.span.text, s.line.start, mut ranks).is_empty()
+    let is_quote = m.kind is .Quote && rule.splits
+    let has_quotes = rule.splits && has_quote_line(p.span.text, s.line.start)
+    let quotes = if has_quotes && !is_quote { " Write lines that start with > as a quote block without the mark, such as $QUOTE." } else { "" }
     let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
-    let fix: Option<str> = if !is_short { .None } else if s.alone && rule.splits { rewritten(p, rule) } else if has_headings { .None } else {
+    let fix: Option<str> = if !is_short { .None } else if s.alone && rule.splits { rewritten(p, rule) } else if has_headings || has_quotes { .None } else {
         s.fitting(corrected(p, p.span.text, rule, s.line), rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json." } else { "Write this in its place: $json." } })
     }
-    if m.kind is .List && !has_headings && (fix is .None || !has_styles) {
+    if (m.kind is .List || m.kind is .Quote && !is_quote) && !has_headings && (fix is .None || !has_styles && !has_quotes) {
         let styles = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}." } else if is_part { others } else { "" }
-        return "To print it with this mark, $keep.$styles"
+        return "To print it with this mark, $keep.$styles$quotes"
     }
-    "${fix ?? "${s.fix_part(m, rule)}$others"} To print the marks as they are, $keep."
+    "${fix ?? "${s.fix_part(m, rule)}$others$quotes"} To print the marks as they are, $keep."
 }
 
 priv fn char_advice(c: u32, rule: TextRule) -> (str, str, str, bool) {

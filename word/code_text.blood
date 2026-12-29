@@ -1,0 +1,72 @@
+namespace solstice.word
+
+const CODE_TEXT: str = "\"if dry:\\n    open_gate()\""
+
+priv fn code_hints() -> Vec<solstice.Hint> {
+    all_hints([
+        renamed(["code", "content", "source", "value", "body", "lines", "string"], "text"),
+        advised(["language", "lang", "syntax"], "Code is not coloured, so leave this out. To show the name of the language, put it in a paragraph block before the code, such as {\"type\": \"paragraph\", \"text\": \"Python\"}."),
+        advised(["title", "caption", "filename"], "Put it in a paragraph block before the code, such as {\"type\": \"paragraph\", \"text\": \"gate.py\"}."),
+        advised(["style", "font", "size", "color", "align"], LOOKS),
+    ])
+}
+
+priv fn is_banned_in_code(c: u32) -> bool { is_banned(c) && c != '\t' }
+
+priv fn is_code(text: str) -> bool {
+    for c in text.chars() { if is_banned_in_code(c) { return false } }
+    has_words(text)
+}
+
+priv fn code_piece(d: solstice.Description, item: solstice.Value) -> Option<str> {
+    if d.string(item) is .Some(text) { return .Some(text.replace("\r\n", "\n")) }
+    if !(d.kind(item) is .Object) { return .None }
+    if is_break(d, item) { return .Some("\n") }
+    let texts = [field for field in d.children(item) if known_name(d, field, []) == "text"]
+    if texts.len() == 1 { d.string(texts[0]).map({ move text => text.replace("\r\n", "\n") }) } else { .None }
+}
+
+/// The code that a list of lines or spans stands for, as JSON text.
+priv fn joined_code(d: solstice.Description, v: solstice.Value) -> Option<str> {
+    let items: Vec<solstice.Value> = if d.kind(v) is .Array { d.children(v) } else { [v] }
+    let are_lines = items.all({ item => d.kind(item) is .Str })
+    let code = ""
+    for i in 0..items.len() {
+        let piece = code_piece(d, items[i])?
+        code.push(piece)
+        if are_lines && i + 1 < items.len() && !piece.ends_with("\n") { code.push("\n") }
+    }
+    if is_code(code) { fitting(std.json.encode(code), MAX_FIXED) } else { .None }
+}
+
+/// Text that is kept exactly, with each line break as "\n".
+priv fn read_code(mut d: solstice.Description, v: solstice.Value) -> str {
+    if d.kind(v) is .Array | .Object {
+        let how = if joined_code(d, v) is .Some(json) { ": $json" } else { ", such as $CODE_TEXT" }
+        d.wrong_type(v, "text in quotes", "Write the code as one text in quotes$how. A code block has no styles of its own.")
+        return ""
+    }
+    let code = (d.text_at(v, CODE_TEXT) ?? return "").replace("\r\n", "\n")
+    let name = d.subject(v)
+    if !has_words(code) {
+        d.mistake(v, .BadText, "$name holds no text.", "Write the code in it, or leave out this block.")
+        return code
+    }
+    let rule = TextRule { noun: "code block", line_breaks: true }
+    let banned: Vec<u32> = []
+    let clean = ""
+    for char in code.chars() {
+        let c: u32 = char
+        let is_wrong = is_banned_in_code(c)
+        if is_wrong && !banned.contains(c) { banned.push(c) }
+        if !is_wrong || !char_advice(c, rule).3 { clean.push_char(char) }
+    }
+    let shown: Option<str> = if !banned.is_empty() && is_code(clean) { fitting(std.json.encode(clean), MAX_FIXED) } else { .None }
+    for c in banned {
+        let (what, advice, letter, can_go) = char_advice(c, rule)
+        let fix = if can_go && shown is .Some(json) { "$advice: $json." } else { "$advice." }
+        if letter != "" { fix.push(" If it stands for a backslash and the letter $letter, write \\\\$letter.") }
+        d.mistake(v, .BadText, "$name holds $what.", fix)
+    }
+    code
+}
