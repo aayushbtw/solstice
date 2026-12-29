@@ -1,0 +1,39 @@
+namespace solstice
+
+// Copied from the published package schemas (ECMA-376 5th edition). schema_tests.blood explains the notation.
+// Core properties can come in any order, so their row has the one order that Solstice writes.
+
+fn package_rows() -> Rows {
+    let package = "application/vnd.openxmlformats-package"
+    Rows {
+        spaces: [
+            ("ct", TYPES_NS), ("rel", LINKS_NS), ("cp", "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"),
+            ("dc", "http://purl.org/dc/elements/1.1/"),
+        ],
+        parts: [
+            ("", "", "ct:Types:CT_Types"), ("", "$package.relationships+xml", "rel:Relationships:CT_Relationships"),
+            (CORE_LINK, "$package.core-properties+xml", "cp:coreProperties:CT_CoreProperties"),
+            ("$OFFICE_LINK/image", "image/png", ""), ("$OFFICE_LINK/image", "image/jpeg", ""),
+        ],
+        types: PACKAGE_TYPES, values: PACKAGE_VALUES,
+    }
+}
+
+const PACKAGE_TYPES: str = """
+    CT_CoreProperties dc:title:SimpleLiteral? dc:language:SimpleLiteral? cp:category:XSD_string? cp:contentStatus:XSD_string? dcterms:created:W3CDTF? dc:creator:SimpleLiteral? dc:description:SimpleLiteral? dc:identifier:SimpleLiteral? cp:keywords:CT_Keywords? cp:lastModifiedBy:XSD_string? cp:lastPrinted:XSD_dateTime? dcterms:modified:W3CDTF? cp:revision:XSD_string? dc:subject:SimpleLiteral? cp:version:XSD_string?
+    CT_Default @Extension:ST_Extension @ContentType:ST_ContentType
+    CT_Override @ContentType:ST_ContentType @PartName:ST_AnyURI
+    CT_Relationship @TargetMode:ST_TargetMode? @Target:ST_AnyURI @Type:ST_AnyURI @Id:ST_ID
+    CT_Relationships rel:Relationship:CT_Relationship*
+    CT_Types (ct:Default:CT_Default|ct:Override:CT_Override)*
+    SimpleLiteral #ST_Literal
+    """
+
+const PACKAGE_VALUES: str = """
+    ST_AnyURI #uri
+    ST_ContentType #mime
+    ST_Extension #word
+    ST_ID #name
+    ST_Literal #text
+    ST_TargetMode External|Internal
+    """

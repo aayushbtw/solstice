@@ -1,0 +1,292 @@
+namespace solstice
+
+/// Elements that use a relationship, and the kind it must have.
+const LINK_USERS: [(str, str); 4] = [("a:blip", "image"), ("w:footerReference", "footer"), ("w:headerReference", "header"), ("w:hyperlink", "hyperlink")]
+
+/// Elements that name a style, and the kind it must have.
+const STYLE_USERS: [(str, str); 6] = [
+    ("w:next", "paragraph"), ("w:numStyleLink", "numbering"), ("w:pStyle", "paragraph"), ("w:rStyle", "character"), ("w:styleLink", "numbering"), ("w:tblStyle", "table"),
+]
+
+struct Unique { parent: str, name: str, attribute: str, everywhere: bool = false, fold: bool = false }
+
+/// Values that must differ, in one part or `everywhere` in the file. `fold` ignores upper and lower case.
+fn unique_values() -> Vec<Unique> {
+    [
+        Unique { parent: "ct:Types", name: "ct:Default", attribute: "Extension", fold: true },
+        Unique { parent: "ct:Types", name: "ct:Override", attribute: "PartName", fold: true },
+        Unique { parent: "rel:Relationships", name: "rel:Relationship", attribute: "Id" },
+        Unique { parent: "w:styles", name: "w:style", attribute: "w:styleId" },
+        Unique { parent: "w:numbering", name: "w:abstractNum", attribute: "w:abstractNumId" },
+        Unique { parent: "w:numbering", name: "w:num", attribute: "w:numId" },
+        Unique { parent: "w:abstractNum", name: "w:lvl", attribute: "w:ilvl" },
+        Unique { parent: "w:footnotes", name: "w:footnote", attribute: "w:id" },
+        Unique { parent: "", name: "w:bookmarkStart", attribute: "w:id", everywhere: true },
+        Unique { parent: "", name: "w:bookmarkStart", attribute: "w:name", everywhere: true, fold: true },
+        Unique { parent: "", name: "wp:docPr", attribute: "id", everywhere: true },
+    ]
+}
+
+fn repeated_values(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in unique_values() {
+        let seen: std.Set<str> = std.Set.new()
+        for s in b.all(u.name) {
+            let up = b.parent(s)
+            let .Some(value) = b.node(s).attr(u.attribute) else { continue }
+            if u.parent != "" && b.node(up).name != u.parent { continue }
+            // Levels repeat in each list, so the parent is part of the key.
+            let scope = if u.everywhere { "" } else { "${s.part} ${up.node} " }
+            if !seen.insert("$scope${if u.fold { std.text.ascii_lower_str(value) } else { value.clone() }}") { out.push(b.fault(s, "${u.attribute}=\"$value\" is used twice")) }
+        }
+    }
+    out
+}
+
+fn short_kind(kind: str) -> str { kind[(std.text.rfind(kind, "/") catch { std.NotFound { .. } => return kind.clone() }) + 1..].clone() }
+
+/// The type that [Content_Types].xml gives a part, or "".
+fn content_type(b: Built, name: str) -> str {
+    let wanted = same_name("/$name")
+    for s in b.all("ct:Override") { if same_name(b.value(s, "PartName")) == wanted { return b.value(s, "ContentType") } }
+    for s in b.all("ct:Default") { if wanted.ends_with(".${std.text.ascii_lower_str(b.value(s, "Extension"))}") { return b.value(s, "ContentType") } }
+    ""
+}
+
+/// What is wrong with a relationship to a part of the file.
+fn target_fault(b: Built, kind: str, target: str) -> str {
+    let .Some(i) = b.package.find(target) else { return "it links to $target, which does not exist" }
+    let type = content_type(b, target)
+    let known = [p.clone() for p in b.table.parts if p.0 == kind]
+    if known.is_empty() { return "the kind ${short_kind(kind)} is not in the table" }
+    let .Some(k) = known.find_index({ p => p.1 == type }) else { return "$target has the type \"$type\", which does not fit the kind ${short_kind(kind)}" }
+    let .Some(part) = b.parts.find_index({ p => p.name == b.package.name(i) }) else { return "" }
+    let root = b.parts[part].nodes[0].name
+    if named(known[k].2).0 == root { "" } else { "$target starts with $root, which does not fit the kind ${short_kind(kind)}" }
+}
+
+/// Relationships, content types, and parts that nothing links to.
+fn package_faults(b: Built) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    let names = [b.package.name(i) for i in 0..b.package.len()]
+    let sources: Vec<str> = [""]
+    sources.append_cloned(names)
+    let reached: Vec<str> = [""]
+    let at: u64 = 0
+    while at < reached.len() {
+        for r in b.package.relationships(reached[at])? { if !reached.contains(same_name(r.target)) { reached.push(same_name(r.target)) } }
+        at += 1
+    }
+    for name in names {
+        if name == "[Content_Types].xml" { continue }
+        if content_type(b, name) == "" { out.push("$name: the part has no content type.") }
+        if name.ends_with(".rels") {
+            if !sources.any({ s => same_name(rels_of(s)) == same_name(name) }) { out.push("$name: the part that these relationships belong to does not exist.") }
+        } else if !reached.contains(same_name(name)) { out.push("$name: nothing links to the part.") }
+    }
+    for s in b.all("ct:Override") {
+        let name = b.value(s, "PartName")
+        if !name.starts_with("/") || b.package.find(name[1..].clone()) is .None { out.push(b.fault(s, "the part $name does not exist")) }
+    }
+    for source in sources {
+        let .Some(part) = b.parts.find_index({ p => same_name(p.name) == same_name(rels_of(source)) }) else { continue }
+        let inside = b.package.relationships(source)?
+        for s in b.children(NodeAt { part, node: 0 }, "rel:Relationship") {
+            let kind = b.value(s, "Type")
+            let external = b.value(s, "TargetMode") == "External"
+            let id = b.value(s, "Id")
+            let why = if external != (kind == "$OFFICE_LINK/hyperlink") { "a relationship of the kind ${short_kind(kind)} cannot be ${if external { "external" } else { "internal" }}" }
+                else if external { "" }
+                else if inside.find_index({ r => r.id == id }) is .Some(i) { target_fault(b, kind, inside[i].target) }
+                else { "it links to no part" }
+            if why != "" { out.push(b.fault(s, why)) }
+        }
+    }
+    out
+}
+
+/// Attributes that hold a relationship id.
+fn link_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in 0..b.parts.len() {
+        let kinds: std.Map<str, str> = std.Map.new()
+        if b.parts.find_index({ p => same_name(p.name) == same_name(rels_of(b.parts[part].name)) }) is .Some(rels) {
+            for s in b.children(NodeAt { part: rels, node: 0 }, "rel:Relationship") { kinds.insert(b.value(s, "Id"), b.value(s, "Type")) }
+        }
+        for node in 0..b.parts[part].nodes.len() {
+            let n = b.parts[part].nodes[node]
+            for (key, id) in n.attributes {
+                if !key.starts_with("r:") { continue }
+                let user = LINK_USERS.find_index({ u => u.0 == n.name })
+                let why = if user is .Some(i) {
+                    if kinds.get_cloned(id) is .Some(kind) {
+                        if kind == "$OFFICE_LINK/${LINK_USERS[i].1}" { "" } else { "the relationship $id has the kind ${short_kind(kind)}, not ${LINK_USERS[i].1}" }
+                    } else { "the relationship $id does not exist" }
+                } else { "LINK_USERS does not say which kind of relationship this element needs" }
+                if why != "" { out.push(b.parts[part].fault(node, why)) }
+            }
+        }
+    }
+    out
+}
+
+/// The w:val of a child element, or "".
+fn Built.val(b: Built, s: NodeAt, child: str) -> str { if b.child(s, child) is .Some(c) { b.value(c, "w:val") } else { "" } }
+
+fn style(b: Built, id: str, kind: str) -> Option<NodeAt> {
+    for s in b.all("w:style") { if b.value(s, "w:styleId") == id && b.value(s, "w:type") == kind { return .Some(s) } }
+    .None
+}
+
+/// The style that this one is based on.
+fn base_of(b: Built, s: NodeAt) -> Option<NodeAt> { style(b, b.val(s, "w:basedOn"), b.value(s, "w:type")) }
+
+fn style_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    let uses: Vec<(NodeAt, str)> = []
+    for (name, kind) in STYLE_USERS { for s in b.all(name) { uses.push((s, kind.clone())) } }
+    for s in b.all("w:basedOn") { uses.push((s, b.value(b.parent(s), "w:type"))) }
+    for s in b.all("w:link") { uses.push((s, if b.value(b.parent(s), "w:type") == "paragraph" { "character" } else { "paragraph" })) }
+    for (s, kind) in uses {
+        let id = b.value(s, "w:val")
+        if style(b, id, kind) is .None { out.push(b.fault(s, "there is no $kind style $id")) }
+    }
+    for s in b.all("w:styles") {
+        for kind in ["paragraph", "character", "table", "numbering"] {
+            let count = b.children(s, "w:style").count({ c => b.value(c, "w:type") == kind && b.node(c).attr("w:default") is .Some(on) && solstice.word.is_on(on) })
+            if count != 1 { out.push(b.fault(s, "there are $count default $kind styles, not 1")) }
+        }
+    }
+    let looped: Vec<NodeAt> = []
+    for s in b.all("w:style") {
+        let chain: Vec<NodeAt> = [s]
+        while base_of(b, chain[chain.len() - 1]) is .Some(next) {
+            if next == s && !looped.contains(s) {
+                out.push(b.fault(s, "the style is based on itself through w:basedOn"))
+                looped.append_copy(chain)
+            }
+            if chain.contains(next) { break }
+            chain.push(next)
+        }
+    }
+    out
+}
+
+fn numbering_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    // Each w:num with the levels of its list, or "any" when the list is missing or keeps its levels in a style.
+    let levels: std.Map<str, Vec<str>> = std.Map.new()
+    for s in b.all("w:num") {
+        let id = b.val(s, "w:abstractNumId")
+        let own: Vec<str> = ["any"]
+        if b.all("w:abstractNum").find_index({ a => b.value(a, "w:abstractNumId") == id }) is .Some(i) {
+            let list = b.all("w:abstractNum")[i]
+            if b.child(list, "w:numStyleLink") is .None { own = [b.value(l, "w:ilvl") for l in b.children(list, "w:lvl")] }
+        } else { out.push(b.fault(s, "there is no w:abstractNum $id")) }
+        for l in b.children(s, "w:lvlOverride") {
+            if !own.contains("any") && !own.contains(b.value(l, "w:ilvl")) { out.push(b.fault(l, "the list has no level ${b.value(l, "w:ilvl")}")) }
+        }
+        levels.insert(b.value(s, "w:numId"), own)
+    }
+    for s in b.all("w:numPr") {
+        let id = b.val(s, "w:numId")
+        if id == "" || id == "0" { continue }
+        let level = b.val(s, "w:ilvl")
+        if level == "" { level = "0" }
+        if levels.get_cloned(id) is .Some(own) {
+            if !own.contains("any") && !own.contains(level) { out.push(b.fault(s, "the list $id has no level $level")) }
+        } else { out.push(b.fault(s, "there is no w:num $id")) }
+    }
+    out
+}
+
+/// The bookmarks that a field instruction names.
+fn bookmarks_in(instruction: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let pieces = instruction.split("\"")
+    for i in 0..pieces.len() {
+        if i % 2 == 1 { words.push(pieces[i].clone()) } else { words.append_move([w.clone() for w in pieces[i].split(" ") if w != ""]) }
+    }
+    let after: Option<u64> = match std.text.ascii_lower_str(words.get_cloned(0) ?? "") {
+        "pageref" | "ref" => .Some(0),
+        "hyperlink" => words.find_index({ w => std.text.ascii_lower_str(w) == "\\l" }),
+        _ => .None,
+    }
+    if after is .Some(i) { [words.get_cloned(i + 1) ?? ""] } else { [] }
+}
+
+/// Field instructions, each with the element that ends it. Word may split one over several runs.
+fn instructions(b: Built) -> Vec<(NodeAt, str)> {
+    let out = [(s, b.value(s, "w:instr")) for s in b.all("w:fldSimple")]
+    for part in 0..b.parts.len() {
+        let open: Vec<str> = []
+        for node in 0..b.parts[part].nodes.len() {
+            let s = NodeAt { part, node }
+            let n = b.node(s)
+            if n.name == "w:instrText" && !open.is_empty() { open[open.len() - 1].push(n.text) }
+            if n.name != "w:fldChar" { continue }
+            let kind = b.value(s, "w:fldCharType")
+            if kind == "begin" { open.push("") } else if !open.is_empty() {
+                let text = open[open.len() - 1].clone()
+                if text != "" { out.push((s, text)) }
+                open[open.len() - 1] = ""
+                if kind == "end" { open.truncate(open.len() - 1) }
+            }
+        }
+    }
+    out
+}
+
+fn bookmark_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    let names: Vec<str> = ["_top"]
+    for part in 0..b.parts.len() {
+        let open: Vec<(str, u64)> = []
+        for node in 0..b.parts[part].nodes.len() {
+            let s = NodeAt { part, node }
+            let id = b.value(s, "w:id")
+            if b.node(s).name == "w:bookmarkStart" {
+                names.push(std.text.ascii_lower_str(b.value(s, "w:name")))
+                open.push((id, node))
+            } else if b.node(s).name == "w:bookmarkEnd" {
+                if open.find_index({ o => o.0 == id }) is .Some(i) { open = [o.clone() for o in open if o.1 != open[i].1] } else { out.push(b.fault(s, "no open bookmark has the id $id")) }
+            }
+        }
+        for (id, node) in open { out.push(b.parts[part].fault(node, "the bookmark $id has no w:bookmarkEnd")) }
+    }
+    let uses = [(s, b.value(s, "w:anchor")) for s in b.all("w:hyperlink") if b.node(s).attr("r:id") is .None]
+    for (s, text) in instructions(b) { for name in bookmarks_in(text) { uses.push((s, name.clone())) } }
+    for (s, name) in uses {
+        if !names.contains(std.text.ascii_lower_str(name)) { out.push(b.fault(s, "there is no bookmark \"$name\"")) }
+    }
+    out
+}
+
+fn footnote_faults(b: Built) -> Vec<str> {
+    let out: Vec<str> = []
+    let notes: std.Map<str, bool> = std.Map.new()
+    for s in b.all("w:footnote") {
+        if b.node(b.parent(s)).name == "w:footnotes" { notes.insert(b.value(s, "w:id"), b.node(s).attr("w:type") is .None || b.value(s, "w:type") == "normal") }
+    }
+    for s in b.all("w:footnoteReference") {
+        if notes.get_cloned(b.value(s, "w:id")) != .Some(true) { out.push(b.fault(s, "there is no footnote ${b.value(s, "w:id")}")) }
+    }
+    for s in b.all("w:footnote") {
+        if b.node(b.parent(s)).name == "w:footnotePr" && notes.get_cloned(b.value(s, "w:id")) != .Some(false) { out.push(b.fault(s, "there is no footnote separator ${b.value(s, "w:id")}")) }
+    }
+    out
+}
+
+/// References that lead nowhere, and ids that repeat.
+fn reference_faults(b: Built) -> Vec<str> fails { Fault } {
+    let out = package_faults(b)?
+    for more in [link_faults(b), style_faults(b), numbering_faults(b), bookmark_faults(b), footnote_faults(b), repeated_values(b)] { out.append_cloned(more) }
+    out
+}
+
+test "field instructions name their bookmarks" {
+    for (text, want) in [
+        (" PAGEREF _Toc1 \\h ", "_Toc1"), ("ref \"a b\"", "a b"), (" HYPERLINK \"https://example.com\" \\l \"part\" ", "part"), (" HYPERLINK \\l part", "part"),
+        (" HYPERLINK \"https://example.com\"", ""), (" PAGE ", ""), ("", ""), (" TOC \\o \"1-3\" \\h", ""), ("PAGEREF", ""),
+    ] { std.r#test.assert_eq_str(text, std.text.join(bookmarks_in(text), ","), want) }
+}

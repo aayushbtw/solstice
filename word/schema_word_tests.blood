@@ -1,0 +1,234 @@
+namespace solstice
+
+// Copied from the published schema wml.xsd (ECMA-376 5th edition, Transitional). schema_tests.blood explains the notation.
+// Where the schema lets properties come in any order, as in w:rPr and w:trPr, a row has the one order that Solstice writes.
+
+fn word_rows() -> Rows {
+    Rows {
+        spaces: [("w", WORD_NS), ("r", OFFICE_LINK), ("xml", "http://www.w3.org/XML/1998/namespace")],
+        parts: [
+            ("$OFFICE_LINK/officeDocument", "$WORD_TYPE.document.main+xml", "w:document:CT_Document"),
+            ("$OFFICE_LINK/styles", "$WORD_TYPE.styles+xml", "w:styles:CT_Styles"),
+            ("$OFFICE_LINK/settings", "$WORD_TYPE.settings+xml", "w:settings:CT_Settings"),
+            ("$OFFICE_LINK/fontTable", "$WORD_TYPE.fontTable+xml", "w:fonts:CT_FontsList"),
+            ("$OFFICE_LINK/numbering", "$WORD_TYPE.numbering+xml", "w:numbering:CT_Numbering"),
+            ("$OFFICE_LINK/footnotes", "$WORD_TYPE.footnotes+xml", "w:footnotes:CT_Footnotes"),
+            ("$OFFICE_LINK/header", "$WORD_TYPE.header+xml", "w:hdr:CT_HdrFtr"),
+            ("$OFFICE_LINK/footer", "$WORD_TYPE.footer+xml", "w:ftr:CT_HdrFtr"),
+        ],
+        types: WORD_TYPES, values: WORD_VALUES,
+    }
+}
+
+const WORD_TYPES: str = """
+    CT_AbstractNum @w:abstractNumId:ST_DecimalNumber w:nsid:CT_LongHexNumber? w:multiLevelType:CT_MultiLevelType? w:tmpl:CT_LongHexNumber? w:name:CT_String? w:styleLink:CT_String? w:numStyleLink:CT_String? w:lvl:CT_Lvl{0,9}
+    CT_Body (EG_BlockLevelElts)* w:sectPr:CT_SectPr?
+    CT_Bookmark @w:id:ST_DecimalNumber @w:displacedByCustomXml:ST_DisplacedByCustomXml? @w:colFirst:ST_DecimalNumber? @w:colLast:ST_DecimalNumber? @w:name:ST_String
+    CT_Border @w:val:ST_Border @w:color:ST_HexColor? @w:themeColor:ST_ThemeColor? @w:themeTint:ST_UcharHexNumber? @w:themeShade:ST_UcharHexNumber? @w:sz:ST_EighthPointMeasure? @w:space:ST_PointMeasure? @w:shadow:ST_OnOff? @w:frame:ST_OnOff?
+    CT_Br @w:type:ST_BrType? @w:clear:ST_BrClear?
+    CT_CharacterSpacing @w:val:ST_CharacterSpacing
+    CT_Charset @w:val:ST_UcharHexNumber? @w:characterSet:ST_String?
+    CT_Cnf @w:val:ST_Cnf? @w:firstRow:ST_OnOff? @w:lastRow:ST_OnOff? @w:firstColumn:ST_OnOff? @w:lastColumn:ST_OnOff? @w:oddVBand:ST_OnOff? @w:evenVBand:ST_OnOff? @w:oddHBand:ST_OnOff? @w:evenHBand:ST_OnOff? @w:firstRowFirstColumn:ST_OnOff? @w:firstRowLastColumn:ST_OnOff? @w:lastRowFirstColumn:ST_OnOff? @w:lastRowLastColumn:ST_OnOff?
+    CT_Color @w:val:ST_HexColor @w:themeColor:ST_ThemeColor? @w:themeTint:ST_UcharHexNumber? @w:themeShade:ST_UcharHexNumber?
+    CT_ColorSchemeMapping @w:bg1:ST_WmlColorSchemeIndex? @w:t1:ST_WmlColorSchemeIndex? @w:bg2:ST_WmlColorSchemeIndex? @w:t2:ST_WmlColorSchemeIndex? @w:accent1:ST_WmlColorSchemeIndex? @w:accent2:ST_WmlColorSchemeIndex? @w:accent3:ST_WmlColorSchemeIndex? @w:accent4:ST_WmlColorSchemeIndex? @w:accent5:ST_WmlColorSchemeIndex? @w:accent6:ST_WmlColorSchemeIndex? @w:hyperlink:ST_WmlColorSchemeIndex? @w:followedHyperlink:ST_WmlColorSchemeIndex?
+    CT_Column @w:w:ST_TwipsMeasure? @w:space:ST_TwipsMeasure?
+    CT_Columns @w:equalWidth:ST_OnOff? @w:space:ST_TwipsMeasure? @w:num:ST_DecimalNumber? @w:sep:ST_OnOff? w:col:CT_Column{0,45}
+    CT_Compat w:useSingleBorderforContiguousCells:CT_OnOff? w:wpJustification:CT_OnOff? w:noTabHangInd:CT_OnOff? w:noLeading:CT_OnOff? w:spaceForUL:CT_OnOff? w:noColumnBalance:CT_OnOff? w:balanceSingleByteDoubleByteWidth:CT_OnOff? w:noExtraLineSpacing:CT_OnOff? w:doNotLeaveBackslashAlone:CT_OnOff? w:ulTrailSpace:CT_OnOff? w:doNotExpandShiftReturn:CT_OnOff? w:spacingInWholePoints:CT_OnOff? w:lineWrapLikeWord6:CT_OnOff? w:printBodyTextBeforeHeader:CT_OnOff? w:printColBlack:CT_OnOff? w:wpSpaceWidth:CT_OnOff? w:showBreaksInFrames:CT_OnOff? w:subFontBySize:CT_OnOff? w:suppressBottomSpacing:CT_OnOff? w:suppressTopSpacing:CT_OnOff? w:suppressSpacingAtTopOfPage:CT_OnOff? w:suppressTopSpacingWP:CT_OnOff? w:suppressSpBfAfterPgBrk:CT_OnOff? w:swapBordersFacingPages:CT_OnOff? w:convMailMergeEsc:CT_OnOff? w:truncateFontHeightsLikeWP6:CT_OnOff? w:mwSmallCaps:CT_OnOff? w:usePrinterMetrics:CT_OnOff? w:doNotSuppressParagraphBorders:CT_OnOff? w:wrapTrailSpaces:CT_OnOff? w:footnoteLayoutLikeWW8:CT_OnOff? w:shapeLayoutLikeWW8:CT_OnOff? w:alignTablesRowByRow:CT_OnOff? w:forgetLastTabAlignment:CT_OnOff? w:adjustLineHeightInTable:CT_OnOff? w:autoSpaceLikeWord95:CT_OnOff? w:noSpaceRaiseLower:CT_OnOff? w:doNotUseHTMLParagraphAutoSpacing:CT_OnOff? w:layoutRawTableWidth:CT_OnOff? w:layoutTableRowsApart:CT_OnOff? w:useWord97LineBreakRules:CT_OnOff? w:doNotBreakWrappedTables:CT_OnOff? w:doNotSnapToGridInCell:CT_OnOff? w:selectFldWithFirstOrLastChar:CT_OnOff? w:applyBreakingRules:CT_OnOff? w:doNotWrapTextWithPunct:CT_OnOff? w:doNotUseEastAsianBreakRules:CT_OnOff? w:useWord2002TableStyleRules:CT_OnOff? w:growAutofit:CT_OnOff? w:useFELayout:CT_OnOff? w:useNormalStyleForList:CT_OnOff? w:doNotUseIndentAsNumberingTabStop:CT_OnOff? w:useAltKinsokuLineBreakRules:CT_OnOff? w:allowSpaceOfSameStyleInTable:CT_OnOff? w:doNotSuppressIndentation:CT_OnOff? w:doNotAutofitConstrainedTables:CT_OnOff? w:autofitToFirstFixedWidthCell:CT_OnOff? w:underlineTabInNumList:CT_OnOff? w:displayHangulFixedWidth:CT_OnOff? w:splitPgBreakAndParaMark:CT_OnOff? w:doNotVertAlignCellWithSp:CT_OnOff? w:doNotBreakConstrainedForcedTable:CT_OnOff? w:doNotVertAlignInTxbx:CT_OnOff? w:useAnsiKerningPairs:CT_OnOff? w:cachedColBalance:CT_OnOff? w:compatSetting:CT_CompatSetting*
+    CT_CompatSetting @w:name:ST_String? @w:uri:ST_String? @w:val:ST_String?
+    CT_DecimalNumber @w:val:ST_DecimalNumber
+    CT_DecimalNumberOrPrecent @w:val:ST_DecimalNumberOrPercent
+    CT_DocDefaults w:rPrDefault:CT_RPrDefault? w:pPrDefault:CT_PPrDefault?
+    CT_DocGrid @w:type:ST_DocGrid? @w:linePitch:ST_DecimalNumber? @w:charSpace:ST_DecimalNumber?
+    CT_Document @w:conformance:ST_ConformanceClass? w:background:CT_Background? w:body:CT_Body?
+    CT_Empty
+    CT_FldChar @w:fldCharType:ST_FldCharType @w:fldLock:ST_OnOff? @w:dirty:ST_OnOff? (w:fldData:CT_Text|w:ffData:CT_FFData|w:numberingChange:CT_TrackChangeNumbering)?
+    CT_Font @w:name:ST_String w:altName:CT_String? w:panose1:CT_Panose? w:charset:CT_Charset? w:family:CT_FontFamily? w:notTrueType:CT_OnOff? w:pitch:CT_Pitch? w:sig:CT_FontSig? w:embedRegular:CT_FontRel? w:embedBold:CT_FontRel? w:embedItalic:CT_FontRel? w:embedBoldItalic:CT_FontRel?
+    CT_FontFamily @w:val:ST_FontFamily
+    CT_FontSig @w:usb0:ST_LongHexNumber @w:usb1:ST_LongHexNumber @w:usb2:ST_LongHexNumber @w:usb3:ST_LongHexNumber @w:csb0:ST_LongHexNumber @w:csb1:ST_LongHexNumber
+    CT_Fonts @w:hint:ST_Hint? @w:ascii:ST_String? @w:hAnsi:ST_String? @w:eastAsia:ST_String? @w:cs:ST_String? @w:asciiTheme:ST_Theme? @w:hAnsiTheme:ST_Theme? @w:eastAsiaTheme:ST_Theme? @w:cstheme:ST_Theme?
+    CT_FontsList w:font:CT_Font*
+    CT_Footnotes w:footnote:CT_FtnEdn*
+    CT_FtnDocProps w:pos:CT_FtnPos? w:numFmt:CT_NumFmt? w:numStart:CT_DecimalNumber? w:numRestart:CT_NumRestart? w:footnote:CT_FtnEdnSepRef{0,3}
+    CT_FtnEdn @w:type:ST_FtnEdn? @w:id:ST_DecimalNumber (EG_BlockLevelElts)+
+    CT_FtnEdnRef @w:customMarkFollows:ST_OnOff? @w:id:ST_DecimalNumber
+    CT_FtnEdnSepRef @w:id:ST_DecimalNumber
+    CT_FtnPos @w:val:ST_FtnPos
+    CT_FtnProps w:pos:CT_FtnPos? w:numFmt:CT_NumFmt? w:numStart:CT_DecimalNumber? w:numRestart:CT_NumRestart?
+    CT_HdrFtr (EG_BlockLevelElts)+
+    CT_HdrFtrRef @r:id:ST_RelationshipId @w:type:ST_HdrFtr
+    CT_Height @w:val:ST_TwipsMeasure? @w:hRule:ST_HeightRule?
+    CT_Highlight @w:val:ST_HighlightColor
+    CT_HpsMeasure @w:val:ST_HpsMeasure
+    CT_Hyperlink @w:tgtFrame:ST_String? @w:tooltip:ST_String? @w:docLocation:ST_String? @w:history:ST_OnOff? @w:anchor:ST_String? @r:id:ST_RelationshipId? (EG_PContent)*
+    CT_Ind @w:start:ST_SignedTwipsMeasure? @w:startChars:ST_DecimalNumber? @w:end:ST_SignedTwipsMeasure? @w:endChars:ST_DecimalNumber? @w:left:ST_SignedTwipsMeasure? @w:leftChars:ST_DecimalNumber? @w:right:ST_SignedTwipsMeasure? @w:rightChars:ST_DecimalNumber? @w:hanging:ST_TwipsMeasure? @w:hangingChars:ST_DecimalNumber? @w:firstLine:ST_TwipsMeasure? @w:firstLineChars:ST_DecimalNumber?
+    CT_Jc @w:val:ST_Jc
+    CT_JcTable @w:val:ST_JcTable
+    CT_Language @w:val:ST_Lang? @w:eastAsia:ST_Lang? @w:bidi:ST_Lang?
+    CT_LatentStyles @w:defLockedState:ST_OnOff? @w:defUIPriority:ST_DecimalNumber? @w:defSemiHidden:ST_OnOff? @w:defUnhideWhenUsed:ST_OnOff? @w:defQFormat:ST_OnOff? @w:count:ST_DecimalNumber? w:lsdException:CT_LsdException*
+    CT_LevelSuffix @w:val:ST_LevelSuffix
+    CT_LevelText @w:val:ST_String? @w:null:ST_OnOff?
+    CT_LongHexNumber @w:val:ST_LongHexNumber
+    CT_LsdException @w:name:ST_String @w:locked:ST_OnOff? @w:uiPriority:ST_DecimalNumber? @w:semiHidden:ST_OnOff? @w:unhideWhenUsed:ST_OnOff? @w:qFormat:ST_OnOff?
+    CT_Lvl @w:ilvl:ST_DecimalNumber @w:tplc:ST_LongHexNumber? @w:tentative:ST_OnOff? w:start:CT_DecimalNumber? w:numFmt:CT_NumFmt? w:lvlRestart:CT_DecimalNumber? w:pStyle:CT_String? w:isLgl:CT_OnOff? w:suff:CT_LevelSuffix? w:lvlText:CT_LevelText? w:lvlPicBulletId:CT_DecimalNumber? w:legacy:CT_LvlLegacy? w:lvlJc:CT_Jc? w:pPr:CT_PPrGeneral? w:rPr:CT_RPr?
+    CT_MarkupRange @w:id:ST_DecimalNumber @w:displacedByCustomXml:ST_DisplacedByCustomXml?
+    CT_MultiLevelType @w:val:ST_MultiLevelType
+    CT_Num @w:numId:ST_DecimalNumber w:abstractNumId:CT_DecimalNumber w:lvlOverride:CT_NumLvl{0,9}
+    CT_NumFmt @w:val:ST_NumberFormat @w:format:ST_String?
+    CT_NumLvl @w:ilvl:ST_DecimalNumber w:startOverride:CT_DecimalNumber? w:lvl:CT_Lvl?
+    CT_NumPr w:ilvl:CT_DecimalNumber? w:numId:CT_DecimalNumber? w:numberingChange:CT_TrackChangeNumbering? w:ins:CT_TrackChange?
+    CT_NumRestart @w:val:ST_RestartNumber
+    CT_Numbering w:numPicBullet:CT_NumPicBullet* w:abstractNum:CT_AbstractNum* w:num:CT_Num* w:numIdMacAtCleanup:CT_DecimalNumber?
+    CT_OnOff @w:val:ST_OnOff?
+    CT_P @w:rsidRPr:ST_LongHexNumber? @w:rsidR:ST_LongHexNumber? @w:rsidDel:ST_LongHexNumber? @w:rsidP:ST_LongHexNumber? @w:rsidRDefault:ST_LongHexNumber? w:pPr:CT_PPr? (EG_PContent)*
+    CT_PBdr w:top:CT_Border? w:left:CT_Border? w:bottom:CT_Border? w:right:CT_Border? w:between:CT_Border? w:bar:CT_Border?
+    CT_PPr w:pStyle:CT_String? w:keepNext:CT_OnOff? w:keepLines:CT_OnOff? w:pageBreakBefore:CT_OnOff? w:framePr:CT_FramePr? w:widowControl:CT_OnOff? w:numPr:CT_NumPr? w:suppressLineNumbers:CT_OnOff? w:pBdr:CT_PBdr? w:shd:CT_Shd? w:tabs:CT_Tabs? w:suppressAutoHyphens:CT_OnOff? w:kinsoku:CT_OnOff? w:wordWrap:CT_OnOff? w:overflowPunct:CT_OnOff? w:topLinePunct:CT_OnOff? w:autoSpaceDE:CT_OnOff? w:autoSpaceDN:CT_OnOff? w:bidi:CT_OnOff? w:adjustRightInd:CT_OnOff? w:snapToGrid:CT_OnOff? w:spacing:CT_Spacing? w:ind:CT_Ind? w:contextualSpacing:CT_OnOff? w:mirrorIndents:CT_OnOff? w:suppressOverlap:CT_OnOff? w:jc:CT_Jc? w:textDirection:CT_TextDirection? w:textAlignment:CT_TextAlignment? w:textboxTightWrap:CT_TextboxTightWrap? w:outlineLvl:CT_DecimalNumber? w:divId:CT_DecimalNumber? w:cnfStyle:CT_Cnf? w:rPr:CT_ParaRPr? w:sectPr:CT_SectPr? w:pPrChange:CT_PPrChange?
+    CT_PPrDefault w:pPr:CT_PPrGeneral?
+    CT_PPrGeneral w:pStyle:CT_String? w:keepNext:CT_OnOff? w:keepLines:CT_OnOff? w:pageBreakBefore:CT_OnOff? w:framePr:CT_FramePr? w:widowControl:CT_OnOff? w:numPr:CT_NumPr? w:suppressLineNumbers:CT_OnOff? w:pBdr:CT_PBdr? w:shd:CT_Shd? w:tabs:CT_Tabs? w:suppressAutoHyphens:CT_OnOff? w:kinsoku:CT_OnOff? w:wordWrap:CT_OnOff? w:overflowPunct:CT_OnOff? w:topLinePunct:CT_OnOff? w:autoSpaceDE:CT_OnOff? w:autoSpaceDN:CT_OnOff? w:bidi:CT_OnOff? w:adjustRightInd:CT_OnOff? w:snapToGrid:CT_OnOff? w:spacing:CT_Spacing? w:ind:CT_Ind? w:contextualSpacing:CT_OnOff? w:mirrorIndents:CT_OnOff? w:suppressOverlap:CT_OnOff? w:jc:CT_Jc? w:textDirection:CT_TextDirection? w:textAlignment:CT_TextAlignment? w:textboxTightWrap:CT_TextboxTightWrap? w:outlineLvl:CT_DecimalNumber? w:divId:CT_DecimalNumber? w:cnfStyle:CT_Cnf? w:pPrChange:CT_PPrChange?
+    CT_PageMar @w:top:ST_SignedTwipsMeasure @w:right:ST_TwipsMeasure @w:bottom:ST_SignedTwipsMeasure @w:left:ST_TwipsMeasure @w:header:ST_TwipsMeasure @w:footer:ST_TwipsMeasure @w:gutter:ST_TwipsMeasure
+    CT_PageNumber @w:fmt:ST_NumberFormat? @w:start:ST_DecimalNumber? @w:chapStyle:ST_DecimalNumber? @w:chapSep:ST_ChapterSep?
+    CT_PageSz @w:w:ST_TwipsMeasure? @w:h:ST_TwipsMeasure? @w:orient:ST_PageOrientation? @w:code:ST_DecimalNumber?
+    CT_Panose @w:val:ST_Panose
+    CT_ParaRPr w:ins:CT_TrackChange? w:del:CT_TrackChange? w:moveFrom:CT_TrackChange? w:moveTo:CT_TrackChange? EG_RPrBase w:rPrChange:CT_ParaRPrChange?
+    CT_Pitch @w:val:ST_Pitch
+    CT_ProofErr @w:type:ST_ProofErr
+    CT_R @w:rsidRPr:ST_LongHexNumber? @w:rsidDel:ST_LongHexNumber? @w:rsidR:ST_LongHexNumber? w:rPr:CT_RPr? (EG_RunInnerContent)*
+    CT_RPr EG_RPrBase w:rPrChange:CT_RPrChange?
+    CT_RPrDefault w:rPr:CT_RPr?
+    CT_Row @w:rsidRPr:ST_LongHexNumber? @w:rsidR:ST_LongHexNumber? @w:rsidDel:ST_LongHexNumber? @w:rsidTr:ST_LongHexNumber? w:tblPrEx:CT_TblPrEx? w:trPr:CT_TrPr? (EG_ContentCellContent)*
+    CT_SdtBlock w:sdtPr:CT_SdtPr? w:sdtEndPr:CT_SdtEndPr? w:sdtContent:CT_SdtContentBlock?
+    CT_SdtContentBlock (EG_ContentBlockContent)*
+    CT_SdtDocPart w:docPartGallery:CT_String? w:docPartCategory:CT_String? w:docPartUnique:CT_OnOff?
+    CT_SdtPr w:rPr:CT_RPr? w:alias:CT_String? w:tag:CT_String? w:id:CT_DecimalNumber? w:lock:CT_Lock? w:placeholder:CT_Placeholder? w:temporary:CT_OnOff? w:showingPlcHdr:CT_OnOff? w:dataBinding:CT_DataBinding? w:label:CT_DecimalNumber? w:tabIndex:CT_UnsignedDecimalNumber? (w:equation:CT_Empty|w:comboBox:CT_SdtComboBox|w:date:CT_SdtDate|w:docPartObj:CT_SdtDocPart|w:docPartList:CT_SdtDocPart|w:dropDownList:CT_SdtDropDownList|w:picture:CT_Empty|w:richText:CT_Empty|w:text:CT_SdtText|w:citation:CT_Empty|w:group:CT_Empty|w:bibliography:CT_Empty)?
+    CT_SectPr @w:rsidRPr:ST_LongHexNumber? @w:rsidDel:ST_LongHexNumber? @w:rsidR:ST_LongHexNumber? @w:rsidSect:ST_LongHexNumber? (w:headerReference:CT_HdrFtrRef|w:footerReference:CT_HdrFtrRef){0,6} w:footnotePr:CT_FtnProps? w:endnotePr:CT_EdnProps? w:type:CT_SectType? w:pgSz:CT_PageSz? w:pgMar:CT_PageMar? w:paperSrc:CT_PaperSource? w:pgBorders:CT_PageBorders? w:lnNumType:CT_LineNumber? w:pgNumType:CT_PageNumber? w:cols:CT_Columns? w:formProt:CT_OnOff? w:vAlign:CT_VerticalJc? w:noEndnote:CT_OnOff? w:titlePg:CT_OnOff? w:textDirection:CT_TextDirection? w:bidi:CT_OnOff? w:rtlGutter:CT_OnOff? w:docGrid:CT_DocGrid? w:printerSettings:CT_Rel? w:sectPrChange:CT_SectPrChange?
+    CT_SectType @w:val:ST_SectionMark?
+    CT_Settings w:writeProtection:CT_WriteProtection? w:view:CT_View? w:zoom:CT_Zoom? w:removePersonalInformation:CT_OnOff? w:removeDateAndTime:CT_OnOff? w:doNotDisplayPageBoundaries:CT_OnOff? w:displayBackgroundShape:CT_OnOff? w:printPostScriptOverText:CT_OnOff? w:printFractionalCharacterWidth:CT_OnOff? w:printFormsData:CT_OnOff? w:embedTrueTypeFonts:CT_OnOff? w:embedSystemFonts:CT_OnOff? w:saveSubsetFonts:CT_OnOff? w:saveFormsData:CT_OnOff? w:mirrorMargins:CT_OnOff? w:alignBordersAndEdges:CT_OnOff? w:bordersDoNotSurroundHeader:CT_OnOff? w:bordersDoNotSurroundFooter:CT_OnOff? w:gutterAtTop:CT_OnOff? w:hideSpellingErrors:CT_OnOff? w:hideGrammaticalErrors:CT_OnOff? w:activeWritingStyle:CT_WritingStyle* w:proofState:CT_Proof? w:formsDesign:CT_OnOff? w:attachedTemplate:CT_Rel? w:linkStyles:CT_OnOff? w:stylePaneFormatFilter:CT_StylePaneFilter? w:stylePaneSortMethod:CT_StyleSort? w:documentType:CT_DocType? w:mailMerge:CT_MailMerge? w:revisionView:CT_TrackChangesView? w:trackRevisions:CT_OnOff? w:doNotTrackMoves:CT_OnOff? w:doNotTrackFormatting:CT_OnOff? w:documentProtection:CT_DocProtect? w:autoFormatOverride:CT_OnOff? w:styleLockTheme:CT_OnOff? w:styleLockQFSet:CT_OnOff? w:defaultTabStop:CT_TwipsMeasure? w:autoHyphenation:CT_OnOff? w:consecutiveHyphenLimit:CT_DecimalNumber? w:hyphenationZone:CT_TwipsMeasure? w:doNotHyphenateCaps:CT_OnOff? w:showEnvelope:CT_OnOff? w:summaryLength:CT_DecimalNumberOrPrecent? w:clickAndTypeStyle:CT_String? w:defaultTableStyle:CT_String? w:evenAndOddHeaders:CT_OnOff? w:bookFoldRevPrinting:CT_OnOff? w:bookFoldPrinting:CT_OnOff? w:bookFoldPrintingSheets:CT_DecimalNumber? w:drawingGridHorizontalSpacing:CT_TwipsMeasure? w:drawingGridVerticalSpacing:CT_TwipsMeasure? w:displayHorizontalDrawingGridEvery:CT_DecimalNumber? w:displayVerticalDrawingGridEvery:CT_DecimalNumber? w:doNotUseMarginsForDrawingGridOrigin:CT_OnOff? w:drawingGridHorizontalOrigin:CT_TwipsMeasure? w:drawingGridVerticalOrigin:CT_TwipsMeasure? w:doNotShadeFormData:CT_OnOff? w:noPunctuationKerning:CT_OnOff? w:characterSpacingControl:CT_CharacterSpacing? w:printTwoOnOne:CT_OnOff? w:strictFirstAndLastChars:CT_OnOff? w:noLineBreaksAfter:CT_Kinsoku? w:noLineBreaksBefore:CT_Kinsoku? w:savePreviewPicture:CT_OnOff? w:doNotValidateAgainstSchema:CT_OnOff? w:saveInvalidXml:CT_OnOff? w:ignoreMixedContent:CT_OnOff? w:alwaysShowPlaceholderText:CT_OnOff? w:doNotDemarcateInvalidXml:CT_OnOff? w:saveXmlDataOnly:CT_OnOff? w:useXSLTWhenSaving:CT_OnOff? w:saveThroughXslt:CT_SaveThroughXslt? w:showXMLTags:CT_OnOff? w:alwaysMergeEmptyNamespace:CT_OnOff? w:updateFields:CT_OnOff? w:hdrShapeDefaults:CT_ShapeDefaults? w:footnotePr:CT_FtnDocProps? w:endnotePr:CT_EdnDocProps? w:compat:CT_Compat? w:docVars:CT_DocVars? w:rsids:CT_DocRsids? m:mathPr:?? w:attachedSchema:CT_String* w:themeFontLang:CT_Language? w:clrSchemeMapping:CT_ColorSchemeMapping? w:doNotIncludeSubdocsInStats:CT_OnOff? w:doNotAutoCompressPictures:CT_OnOff? w:forceUpgrade:CT_Empty? w:captions:CT_Captions? w:readModeInkLockDown:CT_ReadingModeInkLockDown? w:smartTagType:CT_SmartTagType* sl:schemaLibrary:CT_SchemaLibrary? w:shapeDefaults:CT_ShapeDefaults? w:doNotEmbedSmartTags:CT_OnOff? w:decimalSymbol:CT_String? w:listSeparator:CT_String?
+    CT_Shd @w:val:ST_Shd @w:color:ST_HexColor? @w:themeColor:ST_ThemeColor? @w:themeTint:ST_UcharHexNumber? @w:themeShade:ST_UcharHexNumber? @w:fill:ST_HexColor? @w:themeFill:ST_ThemeColor? @w:themeFillTint:ST_UcharHexNumber? @w:themeFillShade:ST_UcharHexNumber?
+    CT_SignedHpsMeasure @w:val:ST_SignedHpsMeasure
+    CT_SignedTwipsMeasure @w:val:ST_SignedTwipsMeasure
+    CT_SimpleField @w:instr:ST_String @w:fldLock:ST_OnOff? @w:dirty:ST_OnOff? w:fldData:CT_Text? (EG_PContent)*
+    CT_Spacing @w:before:ST_TwipsMeasure? @w:beforeLines:ST_DecimalNumber? @w:beforeAutospacing:ST_OnOff? @w:after:ST_TwipsMeasure? @w:afterLines:ST_DecimalNumber? @w:afterAutospacing:ST_OnOff? @w:line:ST_SignedTwipsMeasure? @w:lineRule:ST_LineSpacingRule?
+    CT_String @w:val:ST_String
+    CT_Style @w:type:ST_StyleType? @w:styleId:ST_String? @w:default:ST_OnOff? @w:customStyle:ST_OnOff? w:name:CT_String? w:aliases:CT_String? w:basedOn:CT_String? w:next:CT_String? w:link:CT_String? w:autoRedefine:CT_OnOff? w:hidden:CT_OnOff? w:uiPriority:CT_DecimalNumber? w:semiHidden:CT_OnOff? w:unhideWhenUsed:CT_OnOff? w:qFormat:CT_OnOff? w:locked:CT_OnOff? w:personal:CT_OnOff? w:personalCompose:CT_OnOff? w:personalReply:CT_OnOff? w:rsid:CT_LongHexNumber? w:pPr:CT_PPrGeneral? w:rPr:CT_RPr? w:tblPr:CT_TblPrBase? w:trPr:CT_TrPr? w:tcPr:CT_TcPr? w:tblStylePr:CT_TblStylePr*
+    CT_Styles w:docDefaults:CT_DocDefaults? w:latentStyles:CT_LatentStyles? w:style:CT_Style*
+    CT_Sym @w:font:ST_String? @w:char:ST_ShortHexNumber?
+    CT_TabStop @w:val:ST_TabJc @w:leader:ST_TabTlc? @w:pos:ST_SignedTwipsMeasure
+    CT_Tabs w:tab:CT_TabStop+
+    CT_Tbl (EG_RangeMarkupElements)* w:tblPr:CT_TblPr w:tblGrid:CT_TblGrid (EG_ContentRowContent)*
+    CT_TblBorders w:top:CT_Border? w:start:CT_Border? w:left:CT_Border? w:bottom:CT_Border? w:end:CT_Border? w:right:CT_Border? w:insideH:CT_Border? w:insideV:CT_Border?
+    CT_TblCellMar w:top:CT_TblWidth? w:start:CT_TblWidth? w:left:CT_TblWidth? w:bottom:CT_TblWidth? w:end:CT_TblWidth? w:right:CT_TblWidth?
+    CT_TblGrid w:gridCol:CT_TblGridCol* w:tblGridChange:CT_TblGridChange?
+    CT_TblGridCol @w:w:ST_TwipsMeasure?
+    CT_TblLayoutType @w:type:ST_TblLayoutType?
+    CT_TblLook @w:firstRow:ST_OnOff? @w:lastRow:ST_OnOff? @w:firstColumn:ST_OnOff? @w:lastColumn:ST_OnOff? @w:noHBand:ST_OnOff? @w:noVBand:ST_OnOff? @w:val:ST_ShortHexNumber?
+    CT_TblPr w:tblStyle:CT_String? w:tblpPr:CT_TblPPr? w:tblOverlap:CT_TblOverlap? w:bidiVisual:CT_OnOff? w:tblStyleRowBandSize:CT_DecimalNumber? w:tblStyleColBandSize:CT_DecimalNumber? w:tblW:CT_TblWidth? w:jc:CT_JcTable? w:tblCellSpacing:CT_TblWidth? w:tblInd:CT_TblWidth? w:tblBorders:CT_TblBorders? w:shd:CT_Shd? w:tblLayout:CT_TblLayoutType? w:tblCellMar:CT_TblCellMar? w:tblLook:CT_TblLook? w:tblCaption:CT_String? w:tblDescription:CT_String? w:tblPrChange:CT_TblPrChange?
+    CT_TblPrBase w:tblStyle:CT_String? w:tblpPr:CT_TblPPr? w:tblOverlap:CT_TblOverlap? w:bidiVisual:CT_OnOff? w:tblStyleRowBandSize:CT_DecimalNumber? w:tblStyleColBandSize:CT_DecimalNumber? w:tblW:CT_TblWidth? w:jc:CT_JcTable? w:tblCellSpacing:CT_TblWidth? w:tblInd:CT_TblWidth? w:tblBorders:CT_TblBorders? w:shd:CT_Shd? w:tblLayout:CT_TblLayoutType? w:tblCellMar:CT_TblCellMar? w:tblLook:CT_TblLook? w:tblCaption:CT_String? w:tblDescription:CT_String?
+    CT_TblPrEx w:tblW:CT_TblWidth? w:jc:CT_JcTable? w:tblCellSpacing:CT_TblWidth? w:tblInd:CT_TblWidth? w:tblBorders:CT_TblBorders? w:shd:CT_Shd? w:tblLayout:CT_TblLayoutType? w:tblCellMar:CT_TblCellMar? w:tblLook:CT_TblLook? w:tblPrExChange:CT_TblPrExChange?
+    CT_TblStylePr @w:type:ST_TblStyleOverrideType w:pPr:CT_PPrGeneral? w:rPr:CT_RPr? w:tblPr:CT_TblPrBase? w:trPr:CT_TrPr? w:tcPr:CT_TcPr?
+    CT_TblWidth @w:w:ST_MeasurementOrPercent? @w:type:ST_TblWidth?
+    CT_Tc @w:id:ST_String? w:tcPr:CT_TcPr? (EG_BlockLevelElts)+
+    CT_TcBorders w:top:CT_Border? w:start:CT_Border? w:left:CT_Border? w:bottom:CT_Border? w:end:CT_Border? w:right:CT_Border? w:insideH:CT_Border? w:insideV:CT_Border? w:tl2br:CT_Border? w:tr2bl:CT_Border?
+    CT_TcMar w:top:CT_TblWidth? w:start:CT_TblWidth? w:left:CT_TblWidth? w:bottom:CT_TblWidth? w:end:CT_TblWidth? w:right:CT_TblWidth?
+    CT_TcPr w:cnfStyle:CT_Cnf? w:tcW:CT_TblWidth? w:gridSpan:CT_DecimalNumber? w:hMerge:CT_HMerge? w:vMerge:CT_VMerge? w:tcBorders:CT_TcBorders? w:shd:CT_Shd? w:noWrap:CT_OnOff? w:tcMar:CT_TcMar? w:textDirection:CT_TextDirection? w:tcFitText:CT_OnOff? w:vAlign:CT_VerticalJc? w:hideMark:CT_OnOff? w:headers:CT_Headers? (w:cellIns:CT_TrackChange|w:cellDel:CT_TrackChange|w:cellMerge:CT_CellMergeTrackChange)? w:tcPrChange:CT_TcPrChange?
+    CT_Text @xml:space:ST_Space? #ST_String
+    CT_TextAlignment @w:val:ST_TextAlignment
+    CT_TextDirection @w:val:ST_TextDirection
+    CT_TextScale @w:val:ST_TextScale?
+    CT_TrPr w:cnfStyle:CT_Cnf? w:divId:CT_DecimalNumber? w:gridBefore:CT_DecimalNumber? w:gridAfter:CT_DecimalNumber? w:wBefore:CT_TblWidth? w:wAfter:CT_TblWidth? w:cantSplit:CT_OnOff? w:trHeight:CT_Height? w:tblHeader:CT_OnOff? w:tblCellSpacing:CT_TblWidth? w:jc:CT_JcTable? w:hidden:CT_OnOff? w:ins:CT_TrackChange? w:del:CT_TrackChange? w:trPrChange:CT_TrPrChange?
+    CT_TwipsMeasure @w:val:ST_TwipsMeasure
+    CT_Underline @w:val:ST_Underline? @w:color:ST_HexColor? @w:themeColor:ST_ThemeColor? @w:themeTint:ST_UcharHexNumber? @w:themeShade:ST_UcharHexNumber?
+    CT_UnsignedDecimalNumber @w:val:ST_UnsignedDecimalNumber
+    CT_VMerge @w:val:ST_Merge?
+    CT_VerticalAlignRun @w:val:ST_VerticalAlignRun
+    CT_VerticalJc @w:val:ST_VerticalJc
+    CT_Zoom @w:val:ST_Zoom? @w:percent:ST_DecimalNumberOrPercent
+    EG_BlockLevelChunkElts EG_ContentBlockContent
+    EG_BlockLevelElts EG_BlockLevelChunkElts|w:altChunk:CT_AltChunk
+    EG_ContentBlockContent w:customXml:CT_CustomXmlBlock|w:sdt:CT_SdtBlock|w:p:CT_P|w:tbl:CT_Tbl|EG_RunLevelElts
+    EG_ContentCellContent w:tc:CT_Tc|w:customXml:CT_CustomXmlCell|w:sdt:CT_SdtCell|EG_RunLevelElts
+    EG_ContentRowContent w:tr:CT_Row|w:customXml:CT_CustomXmlRow|w:sdt:CT_SdtRow|EG_RunLevelElts
+    EG_ContentRunContent w:customXml:CT_CustomXmlRun|w:smartTag:CT_SmartTagRun|w:sdt:CT_SdtRun|w:dir:CT_DirContentRun|w:bdo:CT_BdoContentRun|w:r:CT_R|EG_RunLevelElts
+    EG_MathContent m:oMathPara:CT_OMathPara|m:oMath:CT_OMath
+    EG_PContent EG_ContentRunContent|w:fldSimple:CT_SimpleField|w:hyperlink:CT_Hyperlink|w:subDoc:CT_Rel
+    EG_RPrBase w:rStyle:CT_String? w:rFonts:CT_Fonts? w:b:CT_OnOff? w:bCs:CT_OnOff? w:i:CT_OnOff? w:iCs:CT_OnOff? w:caps:CT_OnOff? w:smallCaps:CT_OnOff? w:strike:CT_OnOff? w:dstrike:CT_OnOff? w:outline:CT_OnOff? w:shadow:CT_OnOff? w:emboss:CT_OnOff? w:imprint:CT_OnOff? w:noProof:CT_OnOff? w:snapToGrid:CT_OnOff? w:vanish:CT_OnOff? w:webHidden:CT_OnOff? w:color:CT_Color? w:spacing:CT_SignedTwipsMeasure? w:w:CT_TextScale? w:kern:CT_HpsMeasure? w:position:CT_SignedHpsMeasure? w:sz:CT_HpsMeasure? w:szCs:CT_HpsMeasure? w:highlight:CT_Highlight? w:u:CT_Underline? w:effect:CT_TextEffect? w:bdr:CT_Border? w:shd:CT_Shd? w:fitText:CT_FitText? w:vertAlign:CT_VerticalAlignRun? w:rtl:CT_OnOff? w:cs:CT_OnOff? w:em:CT_Em? w:lang:CT_Language? w:eastAsianLayout:CT_EastAsianLayout? w:specVanish:CT_OnOff? w:oMath:CT_OnOff?
+    EG_RangeMarkupElements w:bookmarkStart:CT_Bookmark|w:bookmarkEnd:CT_MarkupRange|w:moveFromRangeStart:CT_MoveBookmark|w:moveFromRangeEnd:CT_MarkupRange|w:moveToRangeStart:CT_MoveBookmark|w:moveToRangeEnd:CT_MarkupRange|w:commentRangeStart:CT_MarkupRange|w:commentRangeEnd:CT_MarkupRange|w:customXmlInsRangeStart:CT_TrackChange|w:customXmlInsRangeEnd:CT_Markup|w:customXmlDelRangeStart:CT_TrackChange|w:customXmlDelRangeEnd:CT_Markup|w:customXmlMoveFromRangeStart:CT_TrackChange|w:customXmlMoveFromRangeEnd:CT_Markup|w:customXmlMoveToRangeStart:CT_TrackChange|w:customXmlMoveToRangeEnd:CT_Markup
+    EG_RunInnerContent w:br:CT_Br|w:t:CT_Text|w:contentPart:CT_Rel|w:delText:CT_Text|w:instrText:CT_Text|w:delInstrText:CT_Text|w:noBreakHyphen:CT_Empty|w:softHyphen:CT_Empty|w:dayShort:CT_Empty|w:monthShort:CT_Empty|w:yearShort:CT_Empty|w:dayLong:CT_Empty|w:monthLong:CT_Empty|w:yearLong:CT_Empty|w:annotationRef:CT_Empty|w:footnoteRef:CT_Empty|w:endnoteRef:CT_Empty|w:separator:CT_Empty|w:continuationSeparator:CT_Empty|w:sym:CT_Sym|w:pgNum:CT_Empty|w:cr:CT_Empty|w:tab:CT_Empty|w:object:CT_Object|w:pict:CT_Picture|w:fldChar:CT_FldChar|w:ruby:CT_Ruby|w:footnoteReference:CT_FtnEdnRef|w:endnoteReference:CT_FtnEdnRef|w:commentReference:CT_Markup|w:drawing:CT_Drawing|w:ptab:CT_PTab|w:lastRenderedPageBreak:CT_Empty
+    EG_RunLevelElts w:proofErr:CT_ProofErr|w:permStart:CT_PermStart|w:permEnd:CT_Perm|EG_RangeMarkupElements|w:ins:CT_RunTrackChange|w:del:CT_RunTrackChange|w:moveFrom:CT_RunTrackChange|w:moveTo:CT_RunTrackChange|EG_MathContent
+    """
+
+const WORD_VALUES: str = """
+    ST_Border nil|none|single|thick|double|dotted|dashed|dotDash|dotDotDash|triple|thinThickSmallGap|thickThinSmallGap|thinThickThinSmallGap|thinThickMediumGap|thickThinMediumGap|thinThickThinMediumGap|thinThickLargeGap|thickThinLargeGap|thinThickThinLargeGap|wave|doubleWave|dashSmallGap|dashDotStroked|threeDEmboss|threeDEngrave|outset|inset|apples|archedScallops|babyPacifier|babyRattle|balloons3Colors|balloonsHotAir|basicBlackDashes|basicBlackDots|basicBlackSquares|basicThinLines|basicWhiteDashes|basicWhiteDots|basicWhiteSquares|basicWideInline|basicWideMidline|basicWideOutline|bats|birds|birdsFlight|cabins|cakeSlice|candyCorn|celticKnotwork|certificateBanner|chainLink|champagneBottle|checkedBarBlack|checkedBarColor|checkered|christmasTree|circlesLines|circlesRectangles|classicalWave|clocks|compass|confetti|confettiGrays|confettiOutline|confettiStreamers|confettiWhite|cornerTriangles|couponCutoutDashes|couponCutoutDots|crazyMaze|creaturesButterfly|creaturesFish|creaturesInsects|creaturesLadyBug|crossStitch|cup|decoArch|decoArchColor|decoBlocks|diamondsGray|doubleD|doubleDiamonds|earth1|earth2|earth3|eclipsingSquares1|eclipsingSquares2|eggsBlack|fans|film|firecrackers|flowersBlockPrint|flowersDaisies|flowersModern1|flowersModern2|flowersPansy|flowersRedRose|flowersRoses|flowersTeacup|flowersTiny|gems|gingerbreadMan|gradient|handmade1|handmade2|heartBalloon|heartGray|hearts|heebieJeebies|holly|houseFunky|hypnotic|iceCreamCones|lightBulb|lightning1|lightning2|mapPins|mapleLeaf|mapleMuffins|marquee|marqueeToothed|moons|mosaic|musicNotes|northwest|ovals|packages|palmsBlack|palmsColor|paperClips|papyrus|partyFavor|partyGlass|pencils|people|peopleWaving|peopleHats|poinsettias|postageStamp|pumpkin1|pushPinNote2|pushPinNote1|pyramids|pyramidsAbove|quadrants|rings|safari|sawtooth|sawtoothGray|scaredCat|seattle|shadowedSquares|sharksTeeth|shorebirdTracks|skyrocket|snowflakeFancy|snowflakes|sombrero|southwest|stars|starsTop|stars3d|starsBlack|starsShadowed|sun|swirligig|tornPaper|tornPaperBlack|trees|triangleParty|triangles|triangle1|triangle2|triangleCircle1|triangleCircle2|shapes1|shapes2|twistedLines1|twistedLines2|vine|waveline|weavingAngles|weavingBraid|weavingRibbon|weavingStrips|whiteFlowers|woodwork|xIllusions|zanyTriangles|zigZag|zigZagStitch|custom
+    ST_BrClear none|left|right|all
+    ST_BrType page|column|textWrapping
+    ST_ChapterSep hyphen|period|colon|emDash|enDash
+    ST_CharacterSpacing doNotCompress|compressPunctuation|compressPunctuationAndJapaneseKana
+    ST_Cnf #bits12
+    ST_ConformanceClass strict|transitional
+    ST_DecimalNumber ..
+    ST_DecimalNumberOrPercent ST_UnqualifiedPercentage|ST_Percentage
+    ST_DisplacedByCustomXml next|prev
+    ST_DocGrid default|lines|linesAndChars|snapToChars
+    ST_EighthPointMeasure ST_UnsignedDecimalNumber
+    ST_FldCharType begin|separate|end
+    ST_FontFamily decorative|modern|roman|script|swiss|auto
+    ST_FtnEdn normal|separator|continuationSeparator|continuationNotice
+    ST_FtnPos pageBottom|beneathText|sectEnd|docEnd
+    ST_HdrFtr even|default|first
+    ST_HeightRule auto|exact|atLeast
+    ST_HexColor ST_HexColorAuto|ST_HexColorRGB
+    ST_HexColorAuto auto
+    ST_HexColorRGB #hex3
+    ST_HighlightColor black|blue|cyan|green|magenta|red|yellow|white|darkBlue|darkCyan|darkGreen|darkMagenta|darkRed|darkYellow|darkGray|lightGray|none
+    ST_Hint default|eastAsia
+    ST_HpsMeasure ST_UnsignedDecimalNumber|ST_PositiveUniversalMeasure
+    ST_Jc start|center|end|both|mediumKashida|distribute|numTab|highKashida|lowKashida|thaiDistribute|left|right
+    ST_JcTable center|end|left|right|start
+    ST_Lang #text
+    ST_LevelSuffix tab|space|nothing
+    ST_LineSpacingRule auto|exact|atLeast
+    ST_LongHexNumber #hex4
+    ST_MeasurementOrPercent ST_DecimalNumberOrPercent|ST_UniversalMeasure
+    ST_Merge continue|restart
+    ST_MultiLevelType singleLevel|multilevel|hybridMultilevel
+    ST_NumberFormat decimal|upperRoman|lowerRoman|upperLetter|lowerLetter|ordinal|cardinalText|ordinalText|hex|chicago|ideographDigital|japaneseCounting|aiueo|iroha|decimalFullWidth|decimalHalfWidth|japaneseLegal|japaneseDigitalTenThousand|decimalEnclosedCircle|decimalFullWidth2|aiueoFullWidth|irohaFullWidth|decimalZero|bullet|ganada|chosung|decimalEnclosedFullstop|decimalEnclosedParen|decimalEnclosedCircleChinese|ideographEnclosedCircle|ideographTraditional|ideographZodiac|ideographZodiacTraditional|taiwaneseCounting|ideographLegalTraditional|taiwaneseCountingThousand|taiwaneseDigital|chineseCounting|chineseLegalSimplified|chineseCountingThousand|koreanDigital|koreanCounting|koreanLegal|koreanDigital2|vietnameseCounting|russianLower|russianUpper|none|numberInDash|hebrew1|hebrew2|arabicAlpha|arabicAbjad|hindiVowels|hindiConsonants|hindiNumbers|hindiCounting|thaiLetters|thaiNumbers|thaiCounting|bahtText|dollarText|custom
+    ST_OnOff true|false|1|0|ST_OnOff1
+    ST_OnOff1 on|off
+    ST_PageOrientation portrait|landscape
+    ST_Panose #hex10
+    ST_Percentage #percent
+    ST_Pitch fixed|variable|default
+    ST_PointMeasure ST_UnsignedDecimalNumber
+    ST_PositiveUniversalMeasure #+measure
+    ST_ProofErr spellStart|spellEnd|gramStart|gramEnd
+    ST_RelationshipId #text
+    ST_RestartNumber continuous|eachSect|eachPage
+    ST_SectionMark nextPage|nextColumn|continuous|evenPage|oddPage
+    ST_Shd nil|clear|solid|horzStripe|vertStripe|reverseDiagStripe|diagStripe|horzCross|diagCross|thinHorzStripe|thinVertStripe|thinReverseDiagStripe|thinDiagStripe|thinHorzCross|thinDiagCross|pct5|pct10|pct12|pct15|pct20|pct25|pct30|pct35|pct37|pct40|pct45|pct50|pct55|pct60|pct62|pct65|pct70|pct75|pct80|pct85|pct87|pct90|pct95
+    ST_ShortHexNumber #hex2
+    ST_SignedHpsMeasure ..|ST_UniversalMeasure
+    ST_SignedTwipsMeasure ..|ST_UniversalMeasure
+    ST_Space default|preserve
+    ST_String #text
+    ST_StyleType paragraph|character|table|numbering
+    ST_TabJc clear|start|center|end|decimal|bar|num|left|right
+    ST_TabTlc none|dot|hyphen|underscore|heavy|middleDot
+    ST_TblLayoutType fixed|autofit
+    ST_TblStyleOverrideType wholeTable|firstRow|lastRow|firstCol|lastCol|band1Vert|band2Vert|band1Horz|band2Horz|neCell|nwCell|seCell|swCell
+    ST_TblWidth nil|pct|dxa|auto
+    ST_TextAlignment top|center|baseline|bottom|auto
+    ST_TextDirection tb|rl|lr|tbV|rlV|lrV|btLr|lrTb|lrTbV|tbLrV|tbRl|tbRlV
+    ST_TextScale ST_TextScalePercent|ST_TextScaleDecimal
+    ST_TextScaleDecimal 0..600
+    ST_TextScalePercent 0..600%
+    ST_Theme majorEastAsia|majorBidi|majorAscii|majorHAnsi|minorEastAsia|minorBidi|minorAscii|minorHAnsi
+    ST_ThemeColor dark1|light1|dark2|light2|accent1|accent2|accent3|accent4|accent5|accent6|hyperlink|followedHyperlink|none|background1|text1|background2|text2
+    ST_TwipsMeasure ST_UnsignedDecimalNumber|ST_PositiveUniversalMeasure
+    ST_UcharHexNumber #hex1
+    ST_Underline single|words|double|thick|dotted|dottedHeavy|dash|dashedHeavy|dashLong|dashLongHeavy|dotDash|dashDotHeavy|dotDotDash|dashDotDotHeavy|wave|wavyHeavy|wavyDouble|none
+    ST_UniversalMeasure #measure
+    ST_UnqualifiedPercentage ..
+    ST_UnsignedDecimalNumber 0..
+    ST_VerticalAlignRun baseline|superscript|subscript
+    ST_VerticalJc top|center|both|bottom
+    ST_WmlColorSchemeIndex dark1|light1|dark2|light2|accent1|accent2|accent3|accent4|accent5|accent6|hyperlink|followedHyperlink
+    ST_Zoom none|fullPage|bestFit|textFit
+    """
