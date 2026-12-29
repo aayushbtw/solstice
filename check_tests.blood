@@ -503,6 +503,17 @@ test "names in an embedded file come last, and the fix says where they are" {
     assert unchecked(report) == [("word/embeddings/sheet1.xlsx", READ)]
 }
 
+test "an embeddings folder is found at the root, in any case and percent-encoded" {
+    let book = workbook("<dc:creator>Ada</dc:creator>", "")?.to_bytes()
+    for (path, is_read) in [("embeddings/sheet1.xlsx", true), ("word/Embeddings/sheet1.xlsx", true), ("word/%65mbeddings/sheet1.xlsx", true), ("word/objects/sheet1.xlsx", false)] {
+        let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "" })?)?
+        archive.put(path, book, .Deflated)?
+        let report = check("made.docx", archive.to_bytes())
+        std.r#test.assert_eq_str(path, std.text.join(["${p.kind} ${p.part}" for p in report.problems], ","), if is_read { "author_name $path" } else { "" })
+        std.r#test.assert_eq_str(path, std.text.join(["${n.0} ${n.1}" for n in unchecked(report)], ","), if is_read { "$path $READ" } else { "" })
+    }
+}
+
 test "an embedded file whose properties are blank names nobody" {
     let report = check_embedded([workbook("<dc:creator> \n</dc:creator><cp:lastModifiedBy/>", "<Company> </Company>")?.to_bytes()])?
     assert report.exit == 0 && report.problems.is_empty()

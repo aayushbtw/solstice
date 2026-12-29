@@ -620,7 +620,7 @@ fn embedded_names(package: solstice.Package, mut not_checked: Vec<solstice.NotCh
     let left = MAX_EMBEDDED_BYTES
     for i in 0..package.len() {
         let part = package.name(i)
-        if !part.contains("/embeddings/") { continue }
+        if !solstice.same_name("/$part").contains("/embeddings/") { continue }
         let names: Vec<Found> = []
         let read_all = left > 0 && try { read_embedded(package.read_xml(i)?, mut left, mut names)? } catch { solstice.Fault { .. } => false }
         let reason = if read_all {
