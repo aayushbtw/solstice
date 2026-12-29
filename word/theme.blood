@@ -1,0 +1,246 @@
+namespace solstice
+
+const DRAWING_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+@derive(Copy, Eq)
+priv enum Ink { Accent, Muted, Link }
+
+@derive(Copy)
+priv struct TextLook { half_points: u64, bold: bool = false, italic: bool = false, centred: bool = false, ink: Option<Ink> = .None, points_before: u64 = 0, points_after: u64 }
+
+priv struct Look {
+    name: str
+    font: str
+    panose: str
+    family: str
+    scripts: Vec<(str, str)>
+    accent: solstice.word.Color
+    other_accents: Vec<solstice.word.Color>
+    muted: solstice.word.Color
+    followed: solstice.word.Color
+    half_points: u64
+    line_240ths: u64
+    title: TextLook
+    subtitle: TextLook
+    headings: Vec<TextLook>
+    caption: TextLook
+}
+
+priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false }
+
+priv fn rgb(hex: u64) -> solstice.word.Color { solstice.word.Color { r: (hex >> 16).to_u8(), g: (hex >> 8 & 0xFF).to_u8(), b: (hex & 0xFF).to_u8() } }
+
+priv fn hex_of(c: solstice.word.Color) -> str {
+    let out = ""
+    for part in [c.r, c.g, c.b] { out.push_hex_u64_upper(part.to_u64(), 2) }
+    out
+}
+
+priv fn look_of(theme: solstice.word.Theme) -> Look {
+    match theme {
+        .Clean => Look {
+            name: "Clean", font: "Calibri", panose: "020F0502020204030204", family: "swiss",
+            scripts: [("Jpan", "Yu Gothic"), ("Hans", "Microsoft YaHei"), ("Hant", "Microsoft JhengHei")],
+            accent: rgb(0x1D5C9E), other_accents: [rgb(0xA84C16), rgb(0x4F7A28), rgb(0x6B4C9A), rgb(0x0F766E), rgb(0xA8324A)],
+            muted: rgb(0x595959), followed: rgb(0x6B4C9A),
+            half_points: 22, line_240ths: 276,
+            title: TextLook { half_points: 52, bold: true, points_after: 8 },
+            subtitle: TextLook { half_points: 28, ink: .Some(.Muted), points_after: 18 },
+            headings: [
+                TextLook { half_points: 36, bold: true, ink: .Some(.Accent), points_before: 20, points_after: 6 },
+                TextLook { half_points: 28, bold: true, ink: .Some(.Accent), points_before: 16, points_after: 4 },
+                TextLook { half_points: 24, bold: true, ink: .Some(.Accent), points_before: 12, points_after: 4 },
+                TextLook { half_points: 22, bold: true, italic: true, ink: .Some(.Accent), points_before: 10, points_after: 2 },
+            ],
+            caption: TextLook { half_points: 18, ink: .Some(.Muted), points_after: 8 },
+        },
+        .Classic => Look {
+            name: "Classic", font: "Georgia", panose: "02040502050405020303", family: "roman",
+            scripts: [("Jpan", "Yu Mincho"), ("Hans", "SimSun"), ("Hant", "PMingLiU")],
+            accent: rgb(0x7B2D26), other_accents: [rgb(0x2F5D50), rgb(0x8A5A1F), rgb(0x3F4E7A), rgb(0x6B4E71), rgb(0x5E6B2F)],
+            muted: rgb(0x595959), followed: rgb(0x5B4A7A),
+            half_points: 21, line_240ths: 300,
+            title: TextLook { half_points: 52, centred: true, points_after: 8 },
+            subtitle: TextLook { half_points: 26, italic: true, centred: true, ink: .Some(.Muted), points_after: 18 },
+            headings: [
+                TextLook { half_points: 34, ink: .Some(.Accent), points_before: 22, points_after: 6 },
+                TextLook { half_points: 28, ink: .Some(.Accent), points_before: 16, points_after: 4 },
+                TextLook { half_points: 24, bold: true, ink: .Some(.Accent), points_before: 12, points_after: 4 },
+                TextLook { half_points: 21, italic: true, ink: .Some(.Accent), points_before: 10, points_after: 2 },
+            ],
+            caption: TextLook { half_points: 18, italic: true, ink: .Some(.Muted), points_after: 8 },
+        },
+    }
+}
+
+priv fn style_rows(look: Look) -> Vec<StyleRow> {
+    let rows = [
+        StyleRow { id: "Title", name: "Title", priority: 10, look: look.title, major_font: true, single_line: true, keep_next: true },
+        StyleRow { id: "Subtitle", name: "Subtitle", priority: 11, look: look.subtitle, single_line: true, keep_next: true },
+    ]
+    for i in 0..look.headings.len() {
+        rows.push(StyleRow { id: "Heading${i + 1}", name: "heading ${i + 1}", priority: 9, level: .Some(i), look: look.headings[i], major_font: true, single_line: true, keep_next: true })
+    }
+    rows.push(StyleRow { id: "Caption", name: "caption", priority: 35, look: look.caption })
+    rows
+}
+
+priv fn write_fonts(mut x: XmlWriter, set: str) fails { Refused } {
+    leaf(mut x, "w:rFonts", [("w:asciiTheme", "${set}HAnsi"), ("w:hAnsiTheme", "${set}HAnsi"), ("w:eastAsiaTheme", "${set}EastAsia"), ("w:cstheme", "${set}Bidi")])?
+}
+
+priv fn write_size(mut x: XmlWriter, half_points: u64) fails { Refused } {
+    for name in ["w:sz", "w:szCs"] { leaf(mut x, name, [("w:val", "$half_points")])? }
+}
+
+/// The value is what programs show that do not know themes.
+priv fn write_color(mut x: XmlWriter, look: Look, ink: Ink) fails { Refused } {
+    let (slot, color): (str, solstice.word.Color) = match ink {
+        .Accent => ("accent1", look.accent),
+        .Muted => ("text2", look.muted),
+        .Link => ("hyperlink", look.accent),
+    }
+    leaf(mut x, "w:color", [("w:val", hex_of(color)), ("w:themeColor", slot)])?
+}
+
+priv fn open_style(mut x: XmlWriter, kind: str, id: str, name: str) fails { Refused } {
+    open_element(mut x, "w:style", [("w:type", kind.clone()), ("w:styleId", id.clone())])?
+    leaf(mut x, "w:name", [("w:val", name.clone())])?
+}
+
+priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused } {
+    let own = row.look
+    open_style(mut x, "paragraph", row.id, row.name)?
+    leaf(mut x, "w:basedOn", [("w:val", "Normal")])?
+    leaf(mut x, "w:next", [("w:val", "Normal")])?
+    leaf(mut x, "w:uiPriority", [("w:val", "${row.priority}")])?
+    leaf(mut x, "w:qFormat", [])?
+    open_element(mut x, "w:pPr", [])?
+    if row.keep_next { leaf(mut x, "w:keepNext", [])? }
+    if row.level.is_some() { leaf(mut x, "w:keepLines", [])? }
+    let spacing: Vec<(str, str)> = [("w:before", "${own.points_before * 20}"), ("w:after", "${own.points_after * 20}")]
+    if row.single_line {
+        spacing.push(("w:line", "240"))
+        spacing.push(("w:lineRule", "auto"))
+    }
+    leaf(mut x, "w:spacing", spacing)?
+    if own.centred { leaf(mut x, "w:jc", [("w:val", "center")])? }
+    if row.level is .Some(level) { leaf(mut x, "w:outlineLvl", [("w:val", "$level")])? }
+    close_element(mut x)
+    open_element(mut x, "w:rPr", [])?
+    if row.major_font { write_fonts(mut x, "major")? }
+    for (on, name) in [(own.bold, "w:b"), (own.bold, "w:bCs"), (own.italic, "w:i"), (own.italic, "w:iCs")] { if on { leaf(mut x, name, [])? } }
+    if own.ink is .Some(ink) { write_color(mut x, look, ink)? }
+    write_size(mut x, own.half_points)?
+    close_element(mut x)
+    close_element(mut x)
+}
+
+priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
+    let x = word_part("w:styles")?
+    open_element(mut x, "w:docDefaults", [])?
+    open_element(mut x, "w:rPrDefault", [])?
+    open_element(mut x, "w:rPr", [])?
+    write_fonts(mut x, "minor")?
+    write_size(mut x, look.half_points)?
+    leaf(mut x, "w:lang", [("w:val", language.clone()), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
+    close_element(mut x)
+    close_element(mut x)
+    open_element(mut x, "w:pPrDefault", [])?
+    open_element(mut x, "w:pPr", [])?
+    leaf(mut x, "w:spacing", [("w:after", "160"), ("w:line", "${look.line_240ths}"), ("w:lineRule", "auto")])?
+    close_element(mut x)
+    close_element(mut x)
+    close_element(mut x)
+    default_styles(mut x)?
+    for row in style_rows(look) { write_style(mut x, look, row)? }
+    open_style(mut x, "character", "Hyperlink", "Hyperlink")?
+    leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
+    leaf(mut x, "w:uiPriority", [("w:val", "99")])?
+    leaf(mut x, "w:unhideWhenUsed", [])?
+    open_element(mut x, "w:rPr", [])?
+    write_color(mut x, look, .Link)?
+    leaf(mut x, "w:u", [("w:val", "single")])?
+    finish_xml(move x)
+}
+
+priv fn themed_settings(language: str) -> Vec<u8> fails { Refused } {
+    let x = open_settings()?
+    // `w:val` also picks the font for Latin text, so a language with its own script font would replace the theme's Latin font.
+    leaf(mut x, "w:themeFontLang", [("w:val", "en-US"), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
+    let mapping: Vec<(str, str)> = [("w:bg1", "light1"), ("w:t1", "dark1"), ("w:bg2", "light2"), ("w:t2", "dark2")]
+    for name in ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hyperlink", "followedHyperlink"] { mapping.push(("w:$name", name.clone())) }
+    leaf(mut x, "w:clrSchemeMapping", mapping)?
+    finish_xml(move x)
+}
+
+/// `phClr` stands for the colour of the shape that uses the fill.
+priv fn write_fill(mut x: XmlWriter) fails { Refused } {
+    open_element(mut x, "a:solidFill", [])?
+    leaf(mut x, "a:schemeClr", [("val", "phClr")])?
+    close_element(mut x)
+}
+
+priv fn theme_part(look: Look) -> Vec<u8> fails { Refused } {
+    let x = start_xml()
+    open_element(mut x, "a:theme", [("xmlns:a", DRAWING_NS), ("name", look.name.clone())])?
+    open_element(mut x, "a:themeElements", [])?
+    open_element(mut x, "a:clrScheme", [("name", look.name.clone())])?
+    let colors: Vec<(str, solstice.word.Color)> = [("a:dk1", rgb(0x000000)), ("a:lt1", rgb(0xFFFFFF)), ("a:dk2", look.muted), ("a:lt2", solstice.word.DARKEST_FILL), ("a:accent1", look.accent)]
+    for i in 0..look.other_accents.len() { colors.push(("a:accent${i + 2}", look.other_accents[i])) }
+    colors.push(("a:hlink", look.accent))
+    colors.push(("a:folHlink", look.followed))
+    for (name, color) in colors {
+        open_element(mut x, name, [])?
+        leaf(mut x, "a:srgbClr", [("val", hex_of(color))])?
+        close_element(mut x)
+    }
+    close_element(mut x)
+    open_element(mut x, "a:fontScheme", [("name", look.name.clone())])?
+    for set in ["a:majorFont", "a:minorFont"] {
+        open_element(mut x, set, [])?
+        leaf(mut x, "a:latin", [("typeface", look.font.clone()), ("panose", look.panose.clone())])?
+        for name in ["a:ea", "a:cs"] { leaf(mut x, name, [("typeface", "")])? }
+        for (script, font) in look.scripts { leaf(mut x, "a:font", [("script", script.clone()), ("typeface", font.clone())])? }
+        for (script, font) in [("Hang", "Malgun Gothic"), ("Thai", "Tahoma")] { leaf(mut x, "a:font", [("script", script.clone()), ("typeface", font.clone())])? }
+        for script in ["Deva", "Beng", "Taml", "Telu", "Gujr", "Guru", "Knda", "Mlym"] { leaf(mut x, "a:font", [("script", script.clone()), ("typeface", "Nirmala UI")])? }
+        close_element(mut x)
+    }
+    close_element(mut x)
+    open_element(mut x, "a:fmtScheme", [("name", look.name.clone())])?
+    for list in ["a:fillStyleLst", "a:lnStyleLst", "a:effectStyleLst", "a:bgFillStyleLst"] {
+        open_element(mut x, list, [])?
+        // The schema needs three entries in each list, for subtle, moderate and intense shapes.
+        for width in ["6350", "12700", "19050"] {
+            match list {
+                "a:lnStyleLst" => {
+                    open_element(mut x, "a:ln", [("w", width.clone())])?
+                    write_fill(mut x)?
+                    close_element(mut x)
+                },
+                "a:effectStyleLst" => {
+                    open_element(mut x, "a:effectStyle", [])?
+                    leaf(mut x, "a:effectLst", [])?
+                    close_element(mut x)
+                },
+                _ => write_fill(mut x)?,
+            }
+        }
+        close_element(mut x)
+    }
+    finish_xml(move x)
+}
+
+priv fn themed(title: str, language: str, theme: solstice.word.Theme, accent: Option<solstice.word.Color>) -> Package fails { Fault, Refused } {
+    let look = look_of(theme)
+    if accent is .Some(color) { look.accent = color }
+    let p = blank(title, language)?
+    apply_changes(mut p, [
+        Change { part: "word/styles.xml", data: .Some(themed_styles(look, language)?) },
+        Change { part: "word/settings.xml", data: .Some(themed_settings(language)?) },
+        Change { part: "word/fontTable.xml", data: .Some(font_table(look.font, look.panose, look.family)?) },
+    ])?
+    add_part(mut p, "word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme_part(look)?)?
+    add_relationships(mut p, "word/document.xml", [Relationship { id: "rId4", kind: "$OFFICE_LINK/theme", target: "word/theme/theme1.xml" }])?
+    p
+}

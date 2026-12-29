@@ -1,0 +1,52 @@
+namespace solstice
+
+// Copied from the published schema dml-main.xsd (ECMA-376 5th edition, Transitional). schema_tests.blood explains the notation.
+// Its CT_Color is CT_DrawingColor here, because wml.xsd has a CT_Color of its own.
+
+fn theme_rows() -> Rows {
+    Rows {
+        spaces: [("a", DRAWING_NS)],
+        parts: [("$OFFICE_LINK/theme", "application/vnd.openxmlformats-officedocument.theme+xml", "a:theme:CT_OfficeStyleSheet", "w:document")],
+        types: THEME_TYPES, values: THEME_VALUES,
+    }
+}
+
+const THEME_TYPES: str = """
+    CT_BackgroundFillStyleList (EG_FillProperties){3,999}
+    CT_BaseStyles a:clrScheme:CT_ColorScheme a:fontScheme:CT_FontScheme a:fmtScheme:CT_StyleMatrix a:extLst:CT_OfficeArtExtensionList?
+    CT_ColorScheme @name:ST_String a:dk1:CT_DrawingColor a:lt1:CT_DrawingColor a:dk2:CT_DrawingColor a:lt2:CT_DrawingColor a:accent1:CT_DrawingColor a:accent2:CT_DrawingColor a:accent3:CT_DrawingColor a:accent4:CT_DrawingColor a:accent5:CT_DrawingColor a:accent6:CT_DrawingColor a:hlink:CT_DrawingColor a:folHlink:CT_DrawingColor a:extLst:CT_OfficeArtExtensionList?
+    CT_DrawingColor (EG_ColorChoice)
+    CT_EffectList a:blur:CT_BlurEffect? a:fillOverlay:CT_FillOverlayEffect? a:glow:CT_GlowEffect? a:innerShdw:CT_InnerShadowEffect? a:outerShdw:CT_OuterShadowEffect? a:prstShdw:CT_PresetShadowEffect? a:reflection:CT_ReflectionEffect? a:softEdge:CT_SoftEdgesEffect?
+    CT_EffectStyleItem (EG_EffectProperties) a:scene3d:CT_Scene3D? a:sp3d:CT_Shape3D?
+    CT_EffectStyleList a:effectStyle:CT_EffectStyleItem{3,999}
+    CT_FillStyleList (EG_FillProperties){3,999}
+    CT_FontCollection a:latin:CT_TextFont a:ea:CT_TextFont a:cs:CT_TextFont a:font:CT_SupplementalFont* a:extLst:CT_OfficeArtExtensionList?
+    CT_FontScheme @name:ST_String a:majorFont:CT_FontCollection a:minorFont:CT_FontCollection a:extLst:CT_OfficeArtExtensionList?
+    CT_LineProperties @w:ST_LineWidth? @cap:ST_LineCap? @cmpd:ST_CompoundLine? @algn:ST_PenAlignment? (EG_LineFillProperties)? (EG_LineDashProperties)? (EG_LineJoinProperties)? a:headEnd:CT_LineEndProperties? a:tailEnd:CT_LineEndProperties? a:extLst:CT_OfficeArtExtensionList?
+    CT_LineStyleList a:ln:CT_LineProperties{3,999}
+    CT_OfficeStyleSheet @name:ST_String? a:themeElements:CT_BaseStyles a:objectDefaults:CT_ObjectStyleDefaults? a:extraClrSchemeLst:CT_ColorSchemeList? a:custClrLst:CT_CustomColorList? a:extLst:CT_OfficeArtExtensionList?
+    CT_SRgbColor @val:ST_HexColorRGB (EG_ColorTransform)*
+    CT_SchemeColor @val:ST_SchemeColorVal (EG_ColorTransform)*
+    CT_SolidColorFillProperties (EG_ColorChoice)?
+    CT_StyleMatrix @name:ST_String? a:fillStyleLst:CT_FillStyleList a:lnStyleLst:CT_LineStyleList a:effectStyleLst:CT_EffectStyleList a:bgFillStyleLst:CT_BackgroundFillStyleList
+    CT_SupplementalFont @script:ST_String @typeface:ST_TextTypeface
+    CT_TextFont @typeface:ST_TextTypeface @panose:ST_Panose? @pitchFamily:ST_PitchFamily? @charset:ST_Byte?
+    EG_ColorChoice a:scrgbClr:CT_ScRgbColor|a:srgbClr:CT_SRgbColor|a:hslClr:CT_HslColor|a:sysClr:CT_SystemColor|a:schemeClr:CT_SchemeColor|a:prstClr:CT_PresetColor
+    EG_ColorTransform a:tint:CT_PositiveFixedPercentage|a:shade:CT_PositiveFixedPercentage|a:comp:CT_ComplementTransform|a:inv:CT_InverseTransform|a:gray:CT_GrayscaleTransform|a:alpha:CT_PositiveFixedPercentage|a:alphaOff:CT_FixedPercentage|a:alphaMod:CT_PositivePercentage|a:hue:CT_PositiveFixedAngle|a:hueOff:CT_Angle|a:hueMod:CT_PositivePercentage|a:sat:CT_Percentage|a:satOff:CT_Percentage|a:satMod:CT_Percentage|a:lum:CT_Percentage|a:lumOff:CT_Percentage|a:lumMod:CT_Percentage|a:red:CT_Percentage|a:redOff:CT_Percentage|a:redMod:CT_Percentage|a:green:CT_Percentage|a:greenOff:CT_Percentage|a:greenMod:CT_Percentage|a:blue:CT_Percentage|a:blueOff:CT_Percentage|a:blueMod:CT_Percentage|a:gamma:CT_GammaTransform|a:invGamma:CT_InverseGammaTransform
+    EG_EffectProperties a:effectLst:CT_EffectList|a:effectDag:CT_EffectContainer
+    EG_FillProperties a:noFill:CT_NoFillProperties|a:solidFill:CT_SolidColorFillProperties|a:gradFill:CT_GradientFillProperties|a:blipFill:CT_BlipFillProperties|a:pattFill:CT_PatternFillProperties|a:grpFill:CT_GroupFillProperties
+    EG_LineDashProperties a:prstDash:CT_PresetLineDashProperties|a:custDash:CT_DashStopList
+    EG_LineFillProperties a:noFill:CT_NoFillProperties|a:solidFill:CT_SolidColorFillProperties|a:gradFill:CT_GradientFillProperties|a:pattFill:CT_PatternFillProperties
+    EG_LineJoinProperties a:round:CT_LineJoinRound|a:bevel:CT_LineJoinBevel|a:miter:CT_LineJoinMiterProperties
+    """
+
+const THEME_VALUES: str = """
+    ST_Byte -128..127
+    ST_CompoundLine sng|dbl|thickThin|thinThick|tri
+    ST_LineCap rnd|sq|flat
+    ST_LineWidth 0..20116800
+    ST_PenAlignment ctr|in
+    ST_PitchFamily 00|01|02|16|17|18|32|33|34|48|49|50|64|65|66|80|81|82
+    ST_SchemeColorVal bg1|tx1|bg2|tx2|accent1|accent2|accent3|accent4|accent5|accent6|hlink|folHlink|phClr|dk1|lt1|dk2|lt2
+    ST_TextTypeface #text
+    """

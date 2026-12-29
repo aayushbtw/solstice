@@ -35,18 +35,7 @@ priv fn open_default_style(mut x: XmlWriter, kind: str, id: str, name: str, prio
 }
 
 /// The four default styles that Word writes to every file.
-priv fn blank_styles(language: str) -> Vec<u8> fails { Refused } {
-    let x = word_part("w:styles")?
-    open_element(mut x, "w:docDefaults", [])?
-    open_element(mut x, "w:rPrDefault", [])?
-    open_element(mut x, "w:rPr", [])?
-    leaf(mut x, "w:sz", [("w:val", "22")])?
-    leaf(mut x, "w:szCs", [("w:val", "22")])?
-    leaf(mut x, "w:lang", [("w:val", language.clone())])?
-    close_element(mut x)
-    close_element(mut x)
-    leaf(mut x, "w:pPrDefault", [])?
-    close_element(mut x)
+priv fn default_styles(mut x: XmlWriter) fails { Refused } {
     open_default_style(mut x, "paragraph", "Normal", "Normal", .None)?
     close_element(mut x)
     open_default_style(mut x, "character", "DefaultParagraphFont", "Default Paragraph Font", .Some(1))?
@@ -62,11 +51,27 @@ priv fn blank_styles(language: str) -> Vec<u8> fails { Refused } {
     close_element(mut x)
     close_element(mut x)
     open_default_style(mut x, "numbering", "NoList", "No List", .Some(99))?
+    close_element(mut x)
+}
+
+priv fn blank_styles(language: str) -> Vec<u8> fails { Refused } {
+    let x = word_part("w:styles")?
+    open_element(mut x, "w:docDefaults", [])?
+    open_element(mut x, "w:rPrDefault", [])?
+    open_element(mut x, "w:rPr", [])?
+    leaf(mut x, "w:sz", [("w:val", "22")])?
+    leaf(mut x, "w:szCs", [("w:val", "22")])?
+    leaf(mut x, "w:lang", [("w:val", language.clone())])?
+    close_element(mut x)
+    close_element(mut x)
+    leaf(mut x, "w:pPrDefault", [])?
+    close_element(mut x)
+    default_styles(mut x)?
     finish_xml(move x)
 }
 
 /// Without mode 15 Word opens the file in Compatibility Mode.
-priv fn blank_settings() -> Vec<u8> fails { Refused } {
+priv fn open_settings() -> XmlWriter fails { Refused } {
     let x = word_part("w:settings")?
     open_element(mut x, "w:compat", [])?
     for (name, value) in [
@@ -75,16 +80,16 @@ priv fn blank_settings() -> Vec<u8> fails { Refused } {
     ] {
         leaf(mut x, "w:compatSetting", [("w:name", name.clone()), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", value.clone())])?
     }
-    finish_xml(move x)
+    close_element(mut x)
+    x
 }
 
-/// Times New Roman is what Word uses when no font is set.
-priv fn blank_fonts() -> Vec<u8> fails { Refused } {
+priv fn font_table(name: str, panose: str, family: str) -> Vec<u8> fails { Refused } {
     let x = word_part("w:fonts")?
-    open_element(mut x, "w:font", [("w:name", "Times New Roman")])?
-    leaf(mut x, "w:panose1", [("w:val", "02020603050405020304")])?
+    open_element(mut x, "w:font", [("w:name", name.clone())])?
+    leaf(mut x, "w:panose1", [("w:val", panose.clone())])?
     leaf(mut x, "w:charset", [("w:val", "00")])?
-    leaf(mut x, "w:family", [("w:val", "roman")])?
+    leaf(mut x, "w:family", [("w:val", family.clone())])?
     leaf(mut x, "w:pitch", [("w:val", "variable")])?
     finish_xml(move x)
 }
@@ -105,8 +110,9 @@ priv fn blank(title: str, language: str) -> Package fails { Fault, Refused } {
     let p = empty_package()?
     add_part(mut p, "word/document.xml", "$WORD_TYPE.document.main+xml", blank_document()?)?
     add_part(mut p, "word/styles.xml", "$WORD_TYPE.styles+xml", blank_styles(language)?)?
-    add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", blank_settings()?)?
-    add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", blank_fonts()?)?
+    add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", finish_xml(open_settings()?))?
+    // Times New Roman is what Word uses when no font is set.
+    add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", font_table("Times New Roman", "02020603050405020304", "roman")?)?
     add_part(mut p, "docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml", core_properties(title, language)?)?
     add_relationships(mut p, "", [
         Relationship { id: "rId1", kind: "$OFFICE_LINK/officeDocument", target: "word/document.xml" },

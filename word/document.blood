@@ -1,7 +1,7 @@
 namespace solstice.word
 
-const MIN_CONTRAST: f64 = 4.5
-const DARKEST_FILL: Color = Color { r: 0xf2, g: 0xf2, b: 0xf2 }
+pub const MIN_CONTRAST: f64 = 4.5
+pub const DARKEST_FILL: Color = Color { r: 0xf2, g: 0xf2, b: 0xf2 }
 const PARAGRAPH: str = "{\"type\": \"paragraph\", \"text\": \"The north wall is dry.\"}"
 const PICK_THEME: str = "The theme sets the fonts and sizes. Write \"theme\": \"clean\" or \"theme\": \"classic\"."
 const PUT_ON_PAGE: str = "Put it inside \"page\", such as \"page\": {\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}."
@@ -308,7 +308,7 @@ priv fn luminance(c: Color) -> f64 {
 }
 
 /// The contrast ratio of WCAG between two colours, from 1 to 21.
-priv fn contrast(a: Color, b: Color) -> f64 {
+pub fn contrast(a: Color, b: Color) -> f64 {
     let x = luminance(a)
     let y = luminance(b)
     if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
