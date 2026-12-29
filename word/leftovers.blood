@@ -310,8 +310,8 @@ fn property_of(r: solstice.Reader) -> Option<Kind> {
     let (kind, element, place) = match tag.local {
         "creator" if tag.space is .DublinCore => ("author_name", "dc:creator", "File > Info"),
         "lastModifiedBy" if tag.space is .CoreProperties => ("author_name", "cp:lastModifiedBy", "File > Info"),
-        "Manager" if tag.space is .Other && r.inside(1, .Other, "Properties") => ("author_name", "Manager", ADVANCED),
-        "Company" if tag.space is .Other && r.inside(1, .Other, "Properties") => ("company_name", "Company", ADVANCED),
+        "Manager" if tag.space is .ExtendedProperties && r.inside(1, .ExtendedProperties, "Properties") => ("author_name", "Manager", ADVANCED),
+        "Company" if tag.space is .ExtendedProperties && r.inside(1, .ExtendedProperties, "Properties") => ("company_name", "Company", ADVANCED),
         _ => return .None,
     }
     .Some(.Property { kind, element, place })
@@ -339,9 +339,10 @@ fn read_people(part: str, move data: Vec<u8>, mut known: std.BTreeSet<str>) -> V
     while true {
         match reader.next()? {
             .End => break,
-            .Open => if reader.tag().named(.Other, "person") {
-                let name = reader.tag().attr(.Other, "author")
-                if name.trim() != "" && known.insert(name.to_owned()) { found.push(Found { kind: .Person, detail: name.to_owned() }) }
+            .Open => if reader.tag().named(.Word15, "person") {
+                let name = reader.tag().attr(.Word15, "author")
+                // Word writes "Author" in place of a name when it removes personal information.
+                if name.trim() != "" && name != "Author" && known.insert(name.to_owned()) { found.push(Found { kind: .Person, detail: name.to_owned() }) }
             },
             .Close | .Text { .. } => {},
         }
@@ -424,7 +425,7 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
         if c.referenced { continue }
         problems.push(problem(c.part, Found { kind: .Comment { id: c.id.clone(), part: c.part.clone(), referenced: false }, detail: c.text.clone() }))
     }
-    for (space, local) in [(solstice.Space.CoreProperties, "coreProperties"), (.Other, "Properties"), (.Other, "people")] {
+    for (space, local) in [(solstice.Space.CoreProperties, "coreProperties"), (.ExtendedProperties, "Properties"), (.Word15, "people")] {
         for root in own {
             if root.space != space || root.local != local { continue }
             let part = package.name(root.index)

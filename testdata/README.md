@@ -58,7 +58,7 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `fonts` | `font_not_embedded` | Font name in each part, at the first `w:rFonts` that names it | Font name |
 
 - A tracked change to a paragraph mark, a table row, a table cell or a content control holds no text, so its `detail` is empty.
-- The name on a tracked change or comment belongs to that change or comment. It is not also an `author_name` problem, even when the people part lists it.
+- The name on a tracked change or comment belongs to that change or comment. It is not also an `author_name` problem, even when the people part lists it. `Author` in the people part is not a name, because Word writes it when it removes one.
 - A file that cannot be read has one problem and no others.
 - Contrast answers do not depend on an exact limit. Each problem is below 2:1, and all other text is above 7:1.
 - The page is white. Automatic color is black on a light background and white on a dark one.
