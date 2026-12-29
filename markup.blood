@@ -7,7 +7,7 @@ const MAX_DEPTH: u64 = 1_000
 pub enum Space {
     None, Word, Excel, Excel14, Excel15, ExcelFormula, ThreadedComments, PowerPoint, PowerPointComments, Drawing, Drawing14, Picture, Chart
     WordDrawing, WordShape, SheetDrawing, SlicerDrawing, Office14, Vml, Math, Compatibility, ContentTypes, CoreProperties, DublinCore
-    Relationships, DocumentRelationships, ExtendedProperties, Word15, Other
+    Relationships, DocumentRelationships, ExtendedProperties, CustomProperties, Word15, Other
 }
 
 fn space_of(uri: str) -> Space {
@@ -42,6 +42,7 @@ fn space_of(uri: str) -> Space {
         "http://schemas.openxmlformats.org/markup-compatibility/2006" => .Compatibility,
         "http://schemas.openxmlformats.org/package/2006/metadata/core-properties" => .CoreProperties,
         "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" | "http://purl.oclc.org/ooxml/officeDocument/extendedProperties" => .ExtendedProperties,
+        "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" | "http://purl.oclc.org/ooxml/officeDocument/customProperties" => .CustomProperties,
         "http://schemas.microsoft.com/office/word/2012/wordml" | "http://schemas.microsoft.com/office/word/2010/11/wordml" => .Word15,
         "http://purl.org/dc/elements/1.1/" => .DublinCore,
         "http://schemas.openxmlformats.org/package/2006/relationships" => .Relationships,

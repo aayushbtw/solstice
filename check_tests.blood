@@ -131,10 +131,113 @@ test "a part is read by its content type, whatever its name" {
     assert [p.detail.clone() for p in report.problems] == ["tea", "Ada"]
 }
 
-test "blank properties and custom properties name nobody" {
-    let custom = "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"2\" name=\"Company\"><vt:lpwstr>Example Harbour Ltd</vt:lpwstr></property></Properties>"
-    let report = check_with([testdata.app("<Manager> \n</Manager><Company/>"), testdata.Part { path: "docProps/custom.xml", text: custom }])?
-    assert report.problems.is_empty()
+/// Every not_checked line, as its part and its reason.
+fn unchecked(r: Report) -> Vec<(str, str)> { [(n.part.clone(), n.reason.clone()) for n in r.not_checked] }
+
+fn variable(name: str, value: str) -> str { "<w:docVar w:name=\"$name\" w:val=\"$value\"/>" }
+
+test "blank properties name nobody, and a custom property is named as not checked" {
+    let report = check_with([testdata.app("<Manager> \n</Manager><Company/>"), testdata.custom(testdata.custom_property("Company", "Example Harbour Ltd"))])?
+    assert report.exit == 0 && report.problems.is_empty()
+    assert unchecked(report) == [("docProps/custom.xml", "Solstice does not check these custom properties: \"Company\".")]
+}
+
+test "a custom property that names the author is a problem, linked or not, and Strict too" {
+    let part = testdata.custom("${testdata.custom_property("_AuthorEmail", "pat@example.com")}${testdata.custom_property("Checked by", "Kim Example")}${testdata.custom_property("_AuthorEmailDisplayName", "Pat Example")}")
+    let strict = part.text.replace("http://schemas.openxmlformats.org/officeDocument/2006/custom-properties", "http://purl.oclc.org/ooxml/officeDocument/customProperties")
+    assert strict != part.text
+    let link = testdata.package_rels(testdata.rel("rId3", "custom-properties", "docProps/custom.xml"))
+    let unlinked = testdata.package_rels("")
+    for (rels, text) in [(link, part.text.clone()), (unlinked.clone(), part.text.clone()), (unlinked, strict)] {
+        let report = check_with([rels.clone(), testdata.Part { path: part.path.clone(), text: text.clone() }])?
+        assert report.exit == 1
+        assert [(p.kind.clone(), p.severity.clone(), p.part.clone(), p.detail.clone()) for p in report.problems] == [
+            ("author_name", "warning", "docProps/custom.xml", "pat@example.com"), ("author_name", "warning", "docProps/custom.xml", "Pat Example"),
+        ]
+        assert report.problems[0].message == "The custom document properties name \"pat@example.com\" in _AuthorEmail."
+        assert report.problems[0].fix == "If the name must not be shared, delete the property _AuthorEmail in Word under File > Info > Properties > Advanced Properties > Custom, or remove its property element from docProps/custom.xml."
+        assert unchecked(report) == [("docProps/custom.xml", "Solstice does not check these custom properties: \"Checked by\".")]
+    }
+}
+
+test "document variables are named as not checked in every settings part, and Strict too" {
+    let part = testdata.settings("<w:docVars>${variable("AutoClose", "Kim Example")}${variable("Blank", " ")}</w:docVars>")
+    let strict = part.text.replace(WORD, "http://purl.oclc.org/ooxml/wordprocessingml/main")
+    assert strict != part.text
+    let reason = "Solstice does not check the document variables in this part: \"AutoClose\"."
+    let link = testdata.document_rels(testdata.rel("rId2", "settings", "settings.xml"))
+    for (path, text) in [(part.path.clone(), part.text.clone()), (part.path.clone(), strict), ("word/glossary/settings.xml", part.text.clone())] {
+        for rels in [link.clone(), testdata.document_rels("")] {
+            let report = check_with([testdata.Part { path: path.clone(), text: text.clone() }, rels.clone()])?
+            assert report.exit == 0 && unchecked(report) == [(path.clone(), reason.clone())]
+        }
+    }
+}
+
+test "a list of names stops after five, and never holds a value" {
+    for (count, list) in [
+        (1u64, "\"N1\""), (5, "\"N1\", \"N2\", \"N3\", \"N4\", \"N5\""), (6, "\"N1\", \"N2\", \"N3\", \"N4\", \"N5\" and 1 more"),
+        (8, "\"N1\", \"N2\", \"N3\", \"N4\", \"N5\" and 3 more"),
+    ] {
+        let properties = std.text.join([testdata.custom_property("N$i", "Kim Example") for i in 1..=count], "")
+        let variables = std.text.join([variable("N$i", "Kim Example") for i in 1..=count], "")
+        let report = check_with([testdata.custom(properties), testdata.settings("<w:docVars>$variables</w:docVars>")])?
+        assert unchecked(report) == [
+            ("docProps/custom.xml", "Solstice does not check these custom properties: $list."),
+            ("word/settings.xml", "Solstice does not check the document variables in this part: $list."),
+        ]
+        assert report.problems.is_empty() && !report.json().contains("Kim Example")
+    }
+}
+
+test "a bare template name and custom parts without values say nothing" {
+    let settings = testdata.settings("<w:attachedTemplate r:id=\"rId1\"/><w:docVars>${variable("AutoClose", "")}</w:docVars>")
+    for properties in ["", "${testdata.custom_property("_AuthorEmail", " ")}${testdata.custom_property("Checked by", "")}"] {
+        let report = check_with([testdata.custom(properties), settings.clone(), testdata.template_rels("Normal.dotm")])?
+        assert report.exit == 0 && report.not_checked.is_empty()
+    }
+}
+
+test "a template path is reported as written, whatever its target mode" {
+    for target in [
+        "C:\\Users\\sam.sample\\Picnic%20plan.dotx", "\\\\harbour\\share\\Picnic.dotx", "file:///C:\\Users\\sam.sample\\Picnic.dotx",
+        "https://example.com/Picnic.dotx", "Harbour:Users:sam:Picnic.dotx",
+    ] {
+        let external = testdata.template_rels(target)
+        for mode in ["", " TargetMode=\"Internal\""] {
+            for text in [external.text.clone(), external.text.replace(" TargetMode=\"External\"", mode)] {
+                let report = check_with([testdata.settings("<w:attachedTemplate r:id=\"rId1\"/>"), testdata.Part { path: external.path.clone(), text: text.clone() }])?
+                assert report.exit == 1 && report.not_checked.is_empty()
+                assert [(p.kind.clone(), p.severity.clone(), p.part.clone(), p.detail.clone()) for p in report.problems] == [("template_path", "warning", "word/settings.xml", target.clone())]
+                assert report.problems[0].message == "The document names its template as \"$target\", a path that can hold a user or server name."
+                assert report.problems[0].fix == "If the path must not be shared, attach the Normal template in Word under Developer > Document Template, or remove w:attachedTemplate from word/settings.xml and its relationship from word/_rels/settings.xml.rels."
+            }
+        }
+    }
+}
+
+test "the template of the building blocks is reported on their own settings" {
+    let rels = testdata.template_rels("https://example.com/Picnic.dotx")
+    let report = check_with([
+        testdata.Part { path: "word/glossary/settings.xml", text: testdata.settings("").text },
+        testdata.Part { path: "word/glossary/_rels/settings.xml.rels", text: rels.text.clone() },
+    ])?
+    assert [p.part.clone() for p in report.problems] == ["word/glossary/settings.xml"]
+    assert report.problems[0].fix.ends_with("from word/glossary/_rels/settings.xml.rels.")
+}
+
+test "a thumbnail is named once as not checked, linked or not" {
+    for (part, target, named) in [
+        ("docProps/Thumbnail.jpeg", "", true), ("docProps/Thumbnail.jpeg", "docProps/thumbnail.jpeg", true), ("media/first.png", "/media/first.png", true),
+        ("media/first.png", "", false), ("media/first.png", "docProps/thumbnail.jpeg", false),
+    ] {
+        let link = "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail\" Target=\"$target\"/>"
+        let report = check_with([testdata.package_rels(if target == "" { "" } else { link }), testdata.Part { path: part.clone(), text: "dummy" }])?
+        assert report.exit == 0
+        let lines = unchecked(report)
+        std.r#test.assert_eq("$part $target", lines.len(), if named { 1 } else { 0 })
+        if named { assert lines == [(part.clone(), "Solstice does not look at this thumbnail picture, which can show an older version of the first page.")] }
+    }
 }
 
 test "custom XML that only looks like properties or a list of people names nobody" {
@@ -273,7 +376,7 @@ fn check_embedded(files: Vec<Vec<u8>>) -> Report fails { zip.Error } {
     check("made.docx", archive.to_bytes())
 }
 
-const READ: str = "Solstice reads only the document properties of this embedded file, not its content."
+const READ: str = "Solstice reads only the names in the document properties of this embedded file, not its other properties or its content."
 const NOT_READ: str = "Solstice did not check what is inside this embedded file."
 
 fn workbook(core: str, app: str) -> zip.Archive fails { zip.Error } { testdata.zipped(testdata.workbook(core, app).inner)? }
@@ -311,6 +414,30 @@ test "the properties of a Strict workbook are found by their own relationship" {
     assert strict != transitional
     book.put("_rels/.rels", std.bytes.of_str(strict), .Deflated)?
     assert [p.detail.clone() for p in check_embedded([book.to_bytes()])?.problems] == ["Example Harbour Ltd"]
+}
+
+test "the custom author name of a workbook comes after the names and the template of the document" {
+    let part = testdata.custom("${testdata.custom_property("Checked by", "Kim Example")}${testdata.custom_property("_AuthorEmailDisplayName", "Sam Sample")}")
+    for kind in ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties", "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties"] {
+        let book = workbook("", "")?
+        let links = std.text.from_utf8_lossy(book.bytes("_rels/.rels", zip.Options.default())?)
+        let link = "<Relationship Id=\"rId4\" Type=\"$kind\" Target=\"docProps/custom.xml\"/></Relationships>"
+        book.put("_rels/.rels", std.bytes.of_str(links.replace("</Relationships>", link)), .Deflated)?
+        book.put(part.path, std.bytes.of_str(part.text), .Deflated)?
+        let own: Vec<testdata.Part> = [
+            testdata.settings(""), testdata.template_rels("https://example.com/Picnic.dotx"), testdata.people(testdata.person("Ada")),
+            testdata.custom(testdata.custom_property("_AuthorEmailDisplayName", "Pat Example")),
+        ]
+        let archive = zip.Archive.from_bytes(testdata.docx(testdata.Case { check: "", name: "", why: "", parts: own })?)?
+        archive.put("word/embeddings/0.xlsx", book.to_bytes(), .Deflated)?
+        let report = check("made.docx", archive.to_bytes())
+        assert [p.detail.clone() for p in report.problems] == ["Ada", "Pat Example", "https://example.com/Picnic.dotx", "Sam Sample"]
+        let named = report.problems[3]
+        assert named.kind == "author_name" && named.part == "word/embeddings/0.xlsx" && named.severity == "warning"
+        assert named.message == "The custom document properties of this embedded file name \"Sam Sample\" in _AuthorEmailDisplayName."
+        assert named.fix == "If the name must not be shared, remove the property element of _AuthorEmailDisplayName from docProps/custom.xml inside word/embeddings/0.xlsx."
+        assert unchecked(report) == [("word/embeddings/0.xlsx", READ)]
+    }
 }
 
 test "an embedded file that cannot be read is named as such, and the next one is still read" {

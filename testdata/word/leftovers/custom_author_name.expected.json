@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The name is in a custom property that Outlook adds when a document is sent for review, not in the properties that name the author.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "docProps/custom.xml",
+      "detail": "Sam Sample"
+    }
+  ]
+}

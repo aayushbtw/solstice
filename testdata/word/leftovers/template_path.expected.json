@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "why": "The document text is clean, but the settings link to a template by a path that holds a user name.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "template_path",
+      "part": "word/settings.xml",
+      "detail": "file:///C:\\Users\\sam.sample\\Templates\\Picnic.dotx"
+    }
+  ]
+}
