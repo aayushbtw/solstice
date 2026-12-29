@@ -14,7 +14,7 @@ pub struct Survey {
     priv index: std.BTreeMap<(str, str, str), u64> = std.BTreeMap.new()
 }
 
-/// What a reader does with a part. The reader itself names what it leaves out of a part that it reads.
+/// The reader itself names what it leaves out of a part that it reads.
 pub enum PartRole { Read, NoContent, Named { reason: str } }
 
 pub fn Survey.new() -> Survey { Survey {} }
@@ -56,7 +56,6 @@ pub fn Survey.name_parts(mut s: Survey, file: Opened, role: (str, Option<Root>) 
     }
 }
 
-/// The role of a part that means the same in all three formats, and of every part that a format does not know.
 pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
     if root is .Some(r) { return if r.space is .Drawing && r.local == "theme" { .NoContent } else { .Named(UNREAD_PART) } }
     if name.contains("/printersettings/") { return .NoContent }
@@ -65,8 +64,7 @@ pub fn shared_role(name: str, root: Option<Root>) -> PartRole {
     .Named(if name.contains("/media/") { "Solstice does not read pictures, sound or video yet." } else { UNREAD_PART })
 }
 
-/// The root element as written, and the characters of all text in the part, also in copies for older programs.
-/// White space counts only when it is all that its element holds, because elsewhere it only lays out the XML.
+/// Copies for older programs count too. White space counts only when it is all that its element holds, because elsewhere it only lays out the XML.
 priv fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
     let reader = Reader.new(package.name(index), package.read_xml(index)?)?
     let element = ""
@@ -99,7 +97,7 @@ fn Survey.report(move s: Survey, file: str, format: Format, has_blocks: bool) ->
     ReadReport { file: file.clone(), format: .Some(format), extent: "$start${s.extent}", shown, holds: s.holds.clone(), not_checked: s.not_checked.clone() }
 }
 
-/// The texts of `Passage.json`, or all the Markdown as one text. Empty when `next` gives no block.
+/// JSON gives one text for each passage, Markdown one for all of them.
 priv fn print_blocks(is_json: bool, next: () -> Option<Passage> fails E) -> Vec<str> fails E {
     let texts: Vec<str> = []
     let markdown = Markdown.new()

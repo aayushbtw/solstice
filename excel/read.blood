@@ -8,7 +8,6 @@ priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
     solstice.shared_role(name, root)
 }
 
-/// The first pass.
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
     let survey = solstice.Survey.new()
     let hidden: u64 = 0
@@ -24,10 +23,8 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     survey
 }
 
-/// The state of the second pass.
 pub struct Blocks {}
 
 pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
 
-/// The next block with what belongs to it, or None at the end.
 pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }

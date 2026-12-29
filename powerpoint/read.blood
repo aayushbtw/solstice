@@ -17,7 +17,6 @@ priv fn is_hidden(package: solstice.Package, index: u64) -> bool fails { solstic
 
 priv fn slide_place(number: u64) -> solstice.Place { solstice.Place { section: .Slide(number), spot: .Whole } }
 
-/// The first pass.
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
     let survey = solstice.Survey.new()
     let slides = listed_slides(file)?
@@ -36,10 +35,8 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     survey
 }
 
-/// The state of the second pass.
 pub struct Blocks {}
 
 pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
 
-/// The next block with what belongs to it, or None at the end.
 pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }

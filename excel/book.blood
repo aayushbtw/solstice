@@ -1,6 +1,6 @@
 namespace solstice.excel
 
-/// `part` is "" when the sheet is not a worksheet, and `why` then says so. `is_missing` is whether the file has no part for it.
+/// `part` is "" when the sheet is not a worksheet, and `why` then says so.
 struct Sheet { name: str, id: Option<u64>, part: str = "", why: str = "", is_hidden: bool = false, is_missing: bool = false }
 
 struct Book { sheets: Vec<Sheet> = [], date1904: bool = false }

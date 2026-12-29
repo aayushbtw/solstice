@@ -29,6 +29,46 @@ JSON fields:
 - `problems`: items with `check`, `kind`, `detail`, `severity`, `message`, `fix`, and optional `part` and `paragraph`. `severity` is `warning` for author names, company names, and template paths, and `error` for everything else. See [../testdata/README.md](../testdata/README.md) for kinds and paragraph counting.
 - `not_checked`: checks or parts Solstice did not look at (`check`, optional `part`, `reason`). These do not change the exit status.
 
+## `read`
+
+```sh
+./solstice read FILE [--json]
+```
+
+`read` prints no text, tables, or cells yet. It reports how much the file holds and names every part that Solstice did not read.
+
+It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
+
+Solstice writes its own lines as HTML comments:
+
+```markdown
+<!-- solstice read plan.docx: Word document, none of p1 to p6 -->
+<!-- the file holds: 2 tables -->
+<!-- not checked: word/document.xml: w:document, 1 time, 140 characters: Solstice does not read the text of Word files yet. -->
+```
+
+The first line says what is shown, such as `none of p1 to p6`. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
+
+Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+
+Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text.
+
+`characters` counts all text in a part, and also any second copy stored for older programs. It leaves out white space that only lays out the XML.
+
+Exit codes:
+
+- `0` means the file was read, even when `not_checked` has entries.
+- `2` means the file could not be read or the arguments were wrong.
+
+JSON fields:
+
+- `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
+- `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
+- `shown`, `next`, `blocks`: what was shown, where to continue, and the blocks. All three are empty (`[]`, `""`, and `[]`) while nothing is read yet.
+- `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
+- `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
+- `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
+
 ## `edit`
 
 ```sh
