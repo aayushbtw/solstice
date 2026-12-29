@@ -155,6 +155,14 @@ fn comments(text: str) -> Part {
     }
 }
 
+fn block(gallery: str, body: str) -> str {
+    "<w:docPart><w:docPartPr><w:name w:val=\"Boat notice\"/><w:category><w:name w:val=\"General\"/><w:gallery w:val=\"$gallery\"/></w:category></w:docPartPr><w:docPartBody>$body</w:docPartBody></w:docPart>"
+}
+
+fn glossary(blocks: str) -> Part {
+    Part { path: "word/glossary/document.xml", text: "$XML<w:glossaryDocument xmlns:w=\"$W\"><w:docParts>$blocks</w:docParts></w:glossaryDocument>" }
+}
+
 fn fonts(inner: str) -> Part {
     Part {
         path: "word/fontTable.xml",
@@ -167,8 +175,9 @@ fn content_type(path: str) -> str {
         "docProps/core.xml" => "application/vnd.openxmlformats-package.core-properties+xml",
         "docProps/app.xml" => "application/vnd.openxmlformats-officedocument.extended-properties+xml",
         "word/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        "word/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
-        "word/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+        "word/styles.xml" | "word/glossary/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        "word/comments.xml" | "word/glossary/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+        "word/glossary/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
         "word/people.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml",
         "word/header1.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
         "word/footnotes.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
@@ -210,6 +219,7 @@ fn repeat(text: str, times: u64) -> str {
 fn leftovers() -> Vec<Case> {
     let vanish = "<w:rPr><w:vanish/></w:rPr>"
     let range = "${by(10)} w:name=\"move1\""
+    let noted = "<w:commentRangeStart w:id=\"0\"/>${run("", "Lunch is soup.")}<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>"
     let edited = document("${para("", "${run("", "Bring ")}<w:ins ${by(1)}>${run("", "two ")}${run("<w:i/>", "warm")}</w:ins>${run("", " blankets")}${deleted(2, " and a kite")}${run("", ".")}")}")
     [
         Case {
@@ -253,7 +263,7 @@ fn leftovers() -> Vec<Case> {
             check: "leftovers", name: "comment",
             why: "The comment text is in its own part, and the body holds only a reference to it.",
             parts: [
-                document(para("", "<w:commentRangeStart w:id=\"0\"/>${run("", "Lunch is soup.")}<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>")),
+                document(para("", noted)),
                 document_rels(rel("rId2", "comments", "comments.xml")),
                 comments("Is there a second choice?"),
             ],
@@ -348,6 +358,26 @@ fn leftovers() -> Vec<Case> {
                 Part { path: "word/footnotes.xml", text: "$XML<w:footnotes xmlns:w=\"$W\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id=\"1\">${para("", "<w:r><w:footnoteRef/></w:r>${run("", " Wear boots.")}${deleted(1, " Or sandals.")}")}</w:footnote></w:footnotes>" },
             ],
             problems: [Problem { check: "leftovers", kind: "tracked_deletion", part: "word/footnotes.xml", paragraph: .Some(3), detail: " Or sandals." }],
+        },
+        Case {
+            check: "leftovers", name: "building_block",
+            why: "A building block is stored in a second document inside the file, whose comment and style have the same ids as others in the main document: only its own style hides text.",
+            parts: [
+                document("${para("", noted)}${styled("StaffNote", "Everyone helps.")}"),
+                styles(style("paragraph", "StaffNote", based_on("Normal"))),
+                document_rels("${rel("rId2", "comments", "comments.xml")}${rel("rId3", "glossaryDocument", "glossary/document.xml")}"),
+                comments("Is there a second choice?"),
+                glossary(block("docParts", "${para("", "${run("", "The boat leaves at ")}${inserted(1, "six")}")}${para("", noted)}${styled("StaffNote", "Count the oars.")}")),
+                rels("word/glossary/_rels/document.xml.rels", "${rel("rId1", "styles", "styles.xml")}${rel("rId2", "comments", "comments.xml")}"),
+                Part { path: "word/glossary/styles.xml", text: styles(style("paragraph", "StaffNote", "${based_on("Normal")}$vanish")).text },
+                Part { path: "word/glossary/comments.xml", text: comments("Ask the captain first.").text },
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "comment", paragraph: .Some(3), detail: "Is there a second choice?" },
+                Problem { check: "leftovers", kind: "tracked_insertion", part: "word/glossary/document.xml", paragraph: .Some(1), detail: "six" },
+                Problem { check: "leftovers", kind: "comment", part: "word/glossary/document.xml", paragraph: .Some(2), detail: "Ask the captain first." },
+                Problem { check: "leftovers", kind: "hidden_text", part: "word/glossary/document.xml", paragraph: .Some(3), detail: "Count the oars." },
+            ],
         },
         Case {
             check: "leftovers", name: "vanish_off",
