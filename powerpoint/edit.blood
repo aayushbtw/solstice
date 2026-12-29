@@ -224,10 +224,12 @@ fn add_unsearched(package: solstice.Package, slides: Vec<Slide>, mut report: sol
     }
 }
 
+fn missing_slide(number: u64) -> str { "Solstice did not find slide $number, which the presentation lists." }
+
 /// Names the entries that lead to no slide, and the slides that no entry leads to.
 fn add_unlisted(opened: solstice.Opened, listed: Vec<Option<u64>>, mut report: solstice.EditReport) {
     for i in 0..listed.len() {
-        if listed[i] is .None { report.not_checked.push(not_checked(opened.main, "Solstice did not find slide ${i + 1}, which the presentation lists.")) }
+        if listed[i] is .None { report.not_checked.push(not_checked(opened.main, missing_slide(i + 1))) }
     }
     for root in opened.roots {
         if is_slide(root) && !listed.contains(.Some(root.index)) {
@@ -256,7 +258,7 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, slide: Opt
         let why = if n > listed.len() {
             "There is no slide $n. The number of slides is ${listed.len()}."
         } else if listed[n - 1] is .None {
-            "Solstice did not find slide $n, which the presentation lists."
+            missing_slide(n)
         } else { "" }
         if why != "" {
             for i in 0..requests.len() { report.problems.push(solstice.edit_problem("unknown_slide", .Some(i + 1), why, "Give --slide the number of another slide.")) }

@@ -1,0 +1,290 @@
+namespace solstice
+
+const MAIN_TYPE: str = "application/vnd.openxmlformats-officedocument"
+
+const WORD_REASON: str = "Solstice does not read the text of Word files yet."
+
+const WORD_TEXT: str = """
+    <!-- solstice read plan.docx: Word document, none of p1 to p5 -->
+    <!-- the file holds: 3 tables -->
+    <!-- not checked: word/document.xml: w:document, 1 time, 20 characters: Solstice does not read the text of Word files yet. -->
+    <!-- not checked: word/header1.xml: w:hdr, 1 time, 4 characters: Solstice does not read the text of Word files yet. -->
+
+    """
+
+const WORD_JSON: str = """
+    {"schema": 1, "file": "plan.docx", "exit": 0, "format": "word",
+    "shown": [], "next": "", "holds": {"tables": 3},
+    "blocks": [],
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:document", "count": 1, "characters": 20, "reason": "Solstice does not read the text of Word files yet."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read the text of Word files yet."}]}
+
+    """
+
+const EXCEL_TEXT: str = """
+    <!-- solstice read plan.xlsx: Excel workbook, none of 4 sheets -->
+    <!-- the file holds: 2 hidden sheets -->
+    <!-- not checked: xl/workbook.xml: The file has no part for the sheet "Gone". -->
+    <!-- not checked: xl/workbook.xml: workbook, 1 time: Solstice does not read this part yet. -->
+    <!-- not checked: xl/worksheets/sheet1.xml: worksheet, 1 time, 4 characters: Solstice does not read the cells of Excel files yet. -->
+    <!-- not checked: xl/chartsheets/sheet1.xml: chartsheet, 1 time: Solstice does not read this part yet. -->
+
+    """
+
+const EXCEL_JSON: str = """
+    {"schema": 1, "file": "plan.xlsx", "exit": 0, "format": "excel",
+    "shown": [], "next": "", "holds": {"hidden_sheets": 2},
+    "blocks": [],
+    "problems": [], "not_checked": [{"part": "xl/workbook.xml", "reason": "The file has no part for the sheet \\"Gone\\"."}, {"part": "xl/workbook.xml", "element": "workbook", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "xl/worksheets/sheet1.xml", "element": "worksheet", "count": 1, "characters": 4, "reason": "Solstice does not read the cells of Excel files yet."}, {"part": "xl/chartsheets/sheet1.xml", "element": "chartsheet", "count": 1, "reason": "Solstice does not read this part yet."}]}
+
+    """
+
+const POWERPOINT_TEXT: str = """
+    <!-- solstice read plan.pptx: PowerPoint presentation, none of 3 slides -->
+    <!-- the file holds: 1 hidden slide -->
+    <!-- not checked: ppt/presentation.xml: Solstice did not find slide 2, which the presentation lists. -->
+    <!-- not checked: ppt/presentation.xml: p:presentation, 1 time: Solstice does not read this part yet. -->
+    <!-- not checked: ppt/slides/slide1.xml: p:sld, 1 time, 11 characters: Solstice does not read the text of PowerPoint files yet. -->
+    <!-- not checked: ppt/slides/slide2.xml: p:sld, 1 time: Solstice does not read the text of PowerPoint files yet. -->
+
+    """
+
+const POWERPOINT_JSON: str = """
+    {"schema": 1, "file": "plan.pptx", "exit": 0, "format": "powerpoint",
+    "shown": [], "next": "", "holds": {"hidden_slides": 1},
+    "blocks": [],
+    "problems": [], "not_checked": [{"part": "ppt/presentation.xml", "reason": "Solstice did not find slide 2, which the presentation lists."}, {"part": "ppt/presentation.xml", "element": "p:presentation", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "ppt/slides/slide1.xml", "element": "p:sld", "count": 1, "characters": 11, "reason": "Solstice does not read the text of PowerPoint files yet."}, {"part": "ppt/slides/slide2.xml", "element": "p:sld", "count": 1, "reason": "Solstice does not read the text of PowerPoint files yet."}]}
+
+    """
+
+priv fn w_paragraph(text: str) -> str { "<w:p><w:r><w:t>$text</w:t></w:r></w:p>" }
+
+priv fn w_table(text: str) -> str { "<w:tbl><w:tr><w:tc>${w_paragraph(text)}</w:tc></w:tr></w:tbl>" }
+
+priv fn stored_twice(inner: str) -> str { "<mc:AlternateContent><mc:Choice Requires=\"wps\">$inner</mc:Choice><mc:Fallback>$inner</mc:Fallback></mc:AlternateContent>" }
+
+priv fn word_with(body: str, more: Vec<testdata.Part>) -> Vec<testdata.Part> {
+    let parts = [types(override_for("word/document.xml", "wordprocessingml.document.main")), links("_rels/.rels", link("rId1", "officeDocument", "word/document.xml")), xml_part("word/document.xml", "w:document", "<w:body>$body</w:body>")].to_vec()
+    for p in more { parts.push(p.clone()) }
+    parts
+}
+
+priv fn small_word() -> Vec<testdata.Part> {
+    word_with("${w_paragraph("Low tide")}\n  ${w_table("Kite")}<w:p><w:r>${stored_twice(w_table("Rope"))}</w:r></w:p>", [
+        xml_part("word/header1.xml", "w:hdr", w_table("Pier")), xml_part("word/styles.xml", "w:styles", "<w:style/>"), xml_part("word/theme/theme1.xml", "a:theme", ""),
+    ])
+}
+
+/// A workbook with these `sheet` elements, whose first two relationship ids lead to a worksheet and a chart sheet.
+priv fn excel_with(sheets: str, more: Vec<testdata.Part>) -> Vec<testdata.Part> {
+    let parts = [
+        types(override_for("xl/workbook.xml", "spreadsheetml.sheet.main")), links("_rels/.rels", link("rId1", "officeDocument", "xl/workbook.xml")), sheet_part("xl/workbook.xml", "workbook", "<sheets>$sheets</sheets>"),
+        links("xl/_rels/workbook.xml.rels", "${link("s1", "worksheet", "worksheets/sheet1.xml")}${link("s2", "chartsheet", "chartsheets/sheet1.xml")}${link("s3", "worksheet", "worksheets/gone.xml")}"),
+        sheet_part("xl/worksheets/sheet1.xml", "worksheet", "<sheetData><row r=\"1\"><c r=\"A1\"><v>1234</v></c></row></sheetData>"), sheet_part("xl/chartsheets/sheet1.xml", "chartsheet", ""),
+    ].to_vec()
+    for p in more { parts.push(p.clone()) }
+    parts
+}
+
+priv fn small_excel() -> Vec<testdata.Part> {
+    excel_with("<sheet name=\"Costs\" r:id=\"s1\"/><sheet name=\"Old prices\" state=\"hidden\" r:id=\"s2\"/><sheet name=\"Gone\" state=\"veryHidden\" r:id=\"s3\"/><sheet name=\"Again\" state=\"visible\" r:id=\"s1\"/>", [
+        sheet_part("xl/calcChain.xml", "calcChain", "<c r=\"A1\"/>"), part("xl/printerSettings/printerSettings1.bin", "printer"),
+    ])
+}
+
+priv fn powerpoint_with(ids: Vec<str>, more: Vec<testdata.Part>) -> Vec<testdata.Part> {
+    let list = std.text.join(["<p:sldId r:id=\"$id\"/>" for id in ids], "")
+    let parts = [
+        types(override_for("ppt/presentation.xml", "presentationml.presentation.main")), links("_rels/.rels", link("rId1", "officeDocument", "ppt/presentation.xml")), xml_part("ppt/presentation.xml", "p:presentation", "<p:sldIdLst>$list</p:sldIdLst>"),
+        links("ppt/_rels/presentation.xml.rels", "${link("s1", "slide", "slides/slide1.xml")}${link("s2", "slide", "slides/slide2.xml")}${link("s3", "slide", "slides/gone.xml")}"),
+        part("ppt/slides/slide1.xml", slide("Paper boats")), part("ppt/slides/slide2.xml", "<p:sld xmlns:p=\"$SLIDE_NS\" show=\"0\"/>"),
+    ].to_vec()
+    for p in more { parts.push(p.clone()) }
+    parts
+}
+
+priv fn small_powerpoint() -> Vec<testdata.Part> {
+    powerpoint_with(["s2", "s3", "s1"], [xml_part("ppt/presProps.xml", "p:presentationPr", ""), xml_part("ppt/viewProps.xml", "p:viewPr", ""), xml_part("ppt/tableStyles.xml", "a:tblStyleLst", "")])
+}
+
+/// What `read` prints for a file with these bytes.
+priv fn read_data(name: str, data: Vec<u8>, is_json: bool, exit: u8) -> str needs { std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write(name, data)?
+        let args = ["read", name.clone()].to_vec()
+        if is_json { args.push("--json") }
+        std.r#test.assert_eq(name, run(args), exit)
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+priv fn read_parts(parts: Vec<testdata.Part>) -> ReadReport fails { zip.Error, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("in", zipped(parts)?)?
+        read_office("in", true).0
+    }
+}
+
+/// One line for each entry, such as `x.xml|w:p|1|12|yet.` with the last word of the reason.
+priv fn unread_lines(list: Vec<Unread>) -> Vec<str> {
+    ["${u.part}|${u.element}|${u.count}|${u.characters}|${u.reason.split(" ")[u.reason.split(" ").len() - 1]}" for u in list]
+}
+
+priv fn entry_for(r: ReadReport, part: str) -> str {
+    std.text.join(unread_lines([u.clone() for u in r.not_checked if u.part == part]), " ")
+}
+
+test "each format prints its extent, what it holds and what was not read" {
+    for (name, parts, text, json) in [("plan.docx", small_word(), WORD_TEXT, WORD_JSON), ("plan.xlsx", small_excel(), EXCEL_TEXT, EXCEL_JSON), ("plan.pptx", small_powerpoint(), POWERPOINT_TEXT, POWERPOINT_JSON)] {
+        let data = zipped(parts)?
+        std.r#test.assert_eq_str(name, read_data(name, data, false, 0)?, text)
+        let got = read_data(name, data, true, 0)?
+        std.r#test.assert_eq_str("$name as JSON", got, json)
+        let _ = std.json.Value.parse(got)?
+    }
+}
+
+test "the content tells the format, whatever the name, the content type or the dialect" {
+    for (parts, usual, others, title) in [
+        (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, none of p1 to p5"),
+        (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, none of 4 sheets"),
+        (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, none of 3 slides"),
+    ] {
+        let want = read_data("wrong.txt", zipped(parts)?, false, 0)?
+        std.r#test.assert_msg(want.starts_with("<!-- solstice read wrong.txt: $title -->\n"), want)
+        for kind in others { std.r#test.assert_eq_str(kind, read_data("wrong.txt", zipped(swap(parts, "[Content_Types].xml", usual, kind))?, false, 0)?, want) }
+        std.r#test.assert_eq_str("Strict", read_data("wrong.txt", zipped(strict_parts(parts))?, false, 0)?, want)
+    }
+}
+
+test "characters are counted in all text, and white space only where it is content" {
+    for (inner, count) in [
+        ("", 0u64), ("<w:t>a &amp; b</w:t>", 5), ("<w:t>a&#x1F600;<![CDATA[<b>]]>é</w:t>", 6), ("<w:t>日本</w:t>", 2),
+        ("<w:p>\n  <w:r/>\n</w:p>", 0), ("<w:t> </w:t>", 1), ("<w:t> <!-- note --> </w:t>", 2), ("<w:t>&#32;<![CDATA[ ]]></w:t>", 2), ("<w:t>\u{A0}</w:t>", 1),
+        ("<w:t> a </w:t>", 3), (" <![CDATA[a]]> <w:r/> b<w:r/> ", 5), ("<w:t/>\n<w:t></w:t>", 0), (stored_twice("<w:t>abc</w:t>"), 6), ("<w:instrText> PAGE </w:instrText>", 6),
+    ] {
+        let r = read_parts(word_with("", [xml_part("word/notes.xml", "w:footnotes", inner)]))?
+        std.r#test.assert_eq_str(inner, entry_for(r, "word/notes.xml"), "word/notes.xml|w:footnotes|1|$count|yet.")
+    }
+}
+
+test "every part is named, unless it can hold no content" {
+    let more: Vec<testdata.Part> = [
+        part("word/odd.xml", "<odd xmlns=\"urn:odd\">seen</odd>"), xml_part("word/settings.xml", "w:settings", ""), xml_part("word/numbering.xml", "w:numbering", ""),
+        xml_part("word/fontTable.xml", "w:fonts", "\n<w:font/>\n"), xml_part("word/webSettings.xml", "w:webSettings", "<w:t>shy</w:t>"), xml_part("word/theme/theme1.xml", "a:theme", "<a:t>sun</a:t>"),
+        part("word/Embeddings/plan.xlsx", "x"), part("word/vbaProject.bin", "x"), part("word/media/image1.png", "x"), part("word/printerSettings/printerSettings1.bin", "x"), part("docProps/thumbnail.jpeg", "x"),
+        part("word/media/", ""), part("word/kept/", "x"),
+    ]
+    std.r#test.assert_eq_str("parts", std.text.join(unread_lines(read_parts(word_with(w_paragraph("a"), more))?.not_checked), "\n"), std.text.join([
+        "word/document.xml|w:document|1|1|yet.", "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.", "word/numbering.xml|w:numbering|1|0|yet.",
+        "word/webSettings.xml|w:webSettings|1|3|yet.", "word/theme/theme1.xml|a:theme|1|3|yet.",
+        "word/Embeddings/plan.xlsx||0|0|files.", "word/vbaProject.bin||0|0|macros.", "word/media/image1.png||0|0|yet.", "docProps/thumbnail.jpeg||0|0|yet.", "word/kept/||0|0|yet.",
+    ], "\n"))
+}
+
+test "the content that a format cannot read yet has its own reason" {
+    let excel = read_parts(excel_with("", [sheet_part("xl/sharedStrings.xml", "sst", "<si><t>Bolt</t></si>"), sheet_part("xl/styles.xml", "styleSheet", "")]))?
+    let powerpoint = read_parts(powerpoint_with([], [xml_part("ppt/notesSlides/notesSlide1.xml", "p:notes", ""), xml_part("ppt/slideMasters/slideMaster1.xml", "p:sldMaster", "")]))?
+    let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", ""), xml_part("word/footer1.xml", "w:ftr", "")]))?
+    for (r, cases) in [
+        (excel, [("xl/sharedStrings.xml", "Solstice does not read the cells of Excel files yet."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
+        (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read the text of PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", UNREAD_PART)]),
+        (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", WORD_REASON), ("word/endnotes.xml", WORD_REASON), ("word/footer1.xml", WORD_REASON)]),
+    ] {
+        for (name, reason) in cases { std.r#test.assert_eq_str(name, std.text.join([u.reason.clone() for u in r.not_checked if u.part == name], "|"), reason) }
+    }
+}
+
+test "a file with nothing to place says so" {
+    for (parts, extent) in [(word_with("", []), "no paragraphs"), (excel_with("", []), "no sheets"), (powerpoint_with([], []), "no slides")] {
+        let r = read_parts(parts)?
+        assert r.exit == 0 && r.shown.is_empty()
+        std.r#test.assert_eq_str("extent", r.extent, extent)
+    }
+    for (parts, extent) in [(word_with(w_paragraph("a"), []), "none of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "none of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
+        std.r#test.assert_eq_str("extent", read_parts(parts)?.extent, extent)
+    }
+}
+
+test "tables count in the body, headers, footers, notes and comments" {
+    for (root, count) in [("w:hdr", 2u64), ("w:ftr", 2), ("w:footnotes", 2), ("w:endnotes", 2), ("w:comments", 2), ("w:glossaryDocument", 1)] {
+        std.r#test.assert_eq(root, read_parts(word_with(w_table("a"), [xml_part("word/more.xml", root, w_table("b"))]))?.holds[0].count, count)
+    }
+}
+
+test "a slide is hidden only when it says that it does not show" {
+    for (show, count) in [("show=\"0\"", 1u64), ("show=\"false\"", 1), ("show=\"1\"", 0), ("show=\"true\"", 0), ("", 0)] {
+        std.r#test.assert_eq(show, read_parts(swap(powerpoint_with(["s2"], []), "ppt/slides/slide2.xml", "show=\"0\"", show))?.holds[0].count, count)
+    }
+}
+
+test "the last paragraph has the number that check gives it, also after a text box that is stored twice" {
+    let body = "${testdata.para("", testdata.text_box(testdata.plain("Bring a kite.")))}${testdata.cell("", testdata.plain("Tea"))}${testdata.para("", testdata.inserted(1, "Last"))}"
+    let data = testdata.docx(testdata.Case { check: "", name: "", why: "", parts: [testdata.document(body)] })?
+    let checked = check("in", data)
+    assert checked.problems.len() == 1
+    let survey = solstice.word.survey(open(data)?)?
+    assert survey.places == [Places { first: sure_place("p1"), last: sure_place("p${checked.problems[0].paragraph ?? 0}") }]
+    std.r#test.assert_eq_str("extent", survey.extent, "p1 to p7")
+}
+
+test "the places are the sheets in order or the range of slides" {
+    let excel = solstice.excel.survey(open(zipped(small_excel())?)?)?
+    assert [p.name() for p in excel.places] == ["Costs", "'Old prices'", "Gone", "Again"]
+    assert [p.name() for p in solstice.powerpoint.survey(open(zipped(small_powerpoint())?)?)?.places] == ["slide1:slide3"]
+}
+
+test "the same element left out for the same reason adds up in one entry" {
+    let s = Survey.new()
+    for (part, element, characters, reason) in [("a", "m:oMath", 3u64, "R."), ("b", "m:oMath", 1, "R."), ("a", "m:oMath", 4, "R."), ("a", "w:p", 1, "R."), ("a", "m:oMath", 1, "S."), ("a", "", 0, "R."), ("a", "", 0, "R.")] { s.name(part, element, characters, reason) }
+    assert unread_lines(s.not_checked) == ["a|m:oMath|2|7|R.", "b|m:oMath|1|1|R.", "a|w:p|1|1|R.", "a|m:oMath|1|1|S.", "a||0|0|R."]
+}
+
+test "blocks print until there is no next one, and then the report shows all places" {
+    for (is_json, want) in [(true, ["{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"one\"}", "{\"at\": \"p2\", \"type\": \"paragraph\", \"text\": \"two\"}"].to_vec()), (false, ["one <!-- p1 -->\ntwo <!-- p2 -->\n"])] {
+        let left = [alone(paragraph_at("p2", "two")), alone(paragraph_at("p1", "one"))].to_vec()
+        assert print_blocks(is_json) { => (try left.pop()).ok() } == want
+    }
+    let survey = Survey.new()
+    survey.extent = "p1 to p2"
+    survey.places.push(Places { first: sure_place("p1"), last: sure_place("p2") })
+    let r = survey.report("in", .Word, true)
+    assert r.extent == "all of p1 to p2" && r.shown == [Places { first: sure_place("p1"), last: sure_place("p2") }]
+}
+
+test "a file that cannot be read exits 2 with one problem" {
+    let drawing = swap(xlsx("", ""), "xl/workbook.xml", SHEET_NS, "http://schemas.microsoft.com/office/visio/2012/main")
+    let broken = swap(small_word(), "word/header1.xml", "</w:hdr>", "")
+    for (data, kind) in [(b"dummy".to_vec(), "bad_zip"), (zipped(drawing)?, "unknown_format"), (zipped(broken)?, "bad_xml")] {
+        let text = read_data("in", data, false, 2)?
+        std.r#test.assert_msg(text.starts_with("<!-- solstice read in -->\n<!-- error") && text.lines().len() == 2, text)
+        let json = read_data("in", data, true, 2)?
+        std.r#test.assert_msg(json.starts_with("{\"schema\": 1, \"file\": \"in\", \"exit\": 2,\n") && json.contains("\"blocks\": [],\n\"problems\": [{\"check\": \"opens\", \"kind\": \"$kind\"") && json.ends_with("}], \"not_checked\": []}\n"), json)
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["read", "gone.docx"]) == 2 && run(["read", "--json", "gone.docx"]) == 2
+        std.r#test.assert_eq_str("missing", std.sys.Stdio.Capture.stdout_text()?, """
+            <!-- solstice read gone.docx -->
+            <!-- error: The file does not exist. Fix: Give the path of an Office file that you may read. -->
+            {"schema": 1, "file": "gone.docx", "exit": 2,
+            "shown": [], "next": "", "holds": {},
+            "blocks": [],
+            "problems": [{"check": "opens", "kind": "unreadable", "detail": "", "severity": "error", "message": "The file does not exist.", "fix": "Give the path of an Office file that you may read."}], "not_checked": []}
+
+            """)
+    }
+}
+
+test "read takes one file and no other option" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let bad: Vec<(Vec<str>, str)> = [
+            (["read"], "read needs one file, not 0."), (["read", "--json"], "read needs one file, not 0."), (["read", "a.docx", "b.docx"], "read needs one file, not 2."), (["read", "a.docx", "--fix"], "There is no option --fix."),
+        ]
+        for (args, why) in bad {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(args) == 2
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\nusage: solstice read FILE [--json]\n")
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

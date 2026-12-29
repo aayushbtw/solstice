@@ -1,7 +1,7 @@
 namespace solstice.excel
 
-/// `part` is "" when the sheet is not a worksheet, and `why` then says so.
-struct Sheet { name: str, id: Option<u64>, part: str = "", why: str = "" }
+/// `part` is "" when the sheet is not a worksheet, and `why` then says so. `is_missing` is whether the file has no part for it.
+struct Sheet { name: str, id: Option<u64>, part: str = "", why: str = "", is_hidden: bool = false, is_missing: bool = false }
 
 struct Book { sheets: Vec<Sheet> = [], date1904: bool = false }
 
@@ -10,12 +10,13 @@ fn is_true(value: str) -> bool { value == "1" || value == "true" }
 fn number_of(tag: solstice.Tag, name: str) -> Option<u64> { (try std.num.parse_u64(tag.attr(.None, name))).ok() }
 
 fn find_sheet(opened: solstice.Opened, links: Vec<solstice.Relationship>, tag: solstice.Tag) -> Sheet {
-    let sheet = Sheet { name: tag.attr(.None, "name").to_owned(), id: number_of(tag, "sheetId") }
+    let sheet = Sheet { name: tag.attr(.None, "name").to_owned(), id: number_of(tag, "sheetId"), is_hidden: tag.attr(.None, "state") == "hidden" || tag.attr(.None, "state") == "veryHidden" }
     let id = tag.attr(.DocumentRelationships, "id")
     let link = links.find_index({ l => l.id == id })
     let part: Option<u64> = if link is .Some(i) { opened.package.find(links[i].target) } else { .None }
     let .Some(index) = part else {
         sheet.why = "The file has no part for the sheet \"${sheet.name}\"."
+        sheet.is_missing = true
         return sheet
     }
     if opened.roots.any({ r => r.index == index && r.space == .Excel && r.local == "worksheet" }) && links.any({ l => l.id == id && l.kind.ends_with("/relationships/worksheet") }) {

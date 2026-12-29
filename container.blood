@@ -85,6 +85,9 @@ pub fn Package.len(p: Package) -> u64 { p.archive.entries().len() }
 
 pub fn Package.name(p: Package, index: u64) -> str { p.archive.entries()[index].path.clone() }
 
+/// Some programs add an empty zip entry for each folder. It is no part.
+fn Package.is_folder(p: Package, index: u64) -> bool { p.name(index).ends_with("/") && p.archive.entries()[index].uncompressed_size == 0 }
+
 /// Part names ignore ASCII case and may be percent-encoded, as the Open Packaging Conventions allow.
 fn same_name(name: str) -> str {
     let plain = ""

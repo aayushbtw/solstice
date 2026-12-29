@@ -1,0 +1,58 @@
+namespace solstice.word
+
+priv fn is_text_part(root: solstice.Root) -> bool {
+    root.space is .Word && match root.local {
+        "document" | "hdr" | "ftr" | "footnotes" | "endnotes" | "comments" => true,
+        _ => false,
+    }
+}
+
+priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
+    if root is .Some(r) {
+        if is_text_part(r) { return .Named("Solstice does not read the text of Word files yet.") }
+        if r.space is .Word && (r.local == "styles" || r.local == "fonts" || r.local == "webSettings") { return .NoContent }
+    }
+    solstice.shared_role(name, root)
+}
+
+/// The paragraphs of a part, also those in copies for older programs, and its tables without such copies.
+priv fn count_blocks(package: solstice.Package, index: u64) -> (u64, u64) fails { solstice.Fault } {
+    let paragraphs: u64 = 0
+    let tables: u64 = 0
+    let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                if reader.tag().named(.Word, "p") { paragraphs += 1 }
+                if reader.tag().named(.Word, "tbl") && !reader.repeats() { tables += 1 }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    (paragraphs, tables)
+}
+
+priv fn paragraph_place(number: u64) -> solstice.Place { solstice.Place { section: .Main, spot: .Paragraph(number) } }
+
+/// The first pass.
+pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
+    let survey = solstice.Survey.new()
+    let (last, tables) = count_blocks(file.package, file.roots[0].index)?
+    for root in file.roots {
+        if is_text_part(root) && root.local != "document" { tables += count_blocks(file.package, root.index)?.1 }
+    }
+    if last > 0 { survey.places.push(solstice.Places { first: paragraph_place(1), last: paragraph_place(last) }) }
+    survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
+    survey.holds.push(solstice.Held { one: "table", many: "tables", count: tables })
+    survey.name_parts(file, part_role)?
+    survey
+}
+
+/// The state of the second pass.
+pub struct Blocks {}
+
+pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
+
+/// The next block with what belongs to it, or None at the end.
+pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }
