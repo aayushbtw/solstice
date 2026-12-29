@@ -244,7 +244,7 @@ priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
     let is_sentence_end = is_one_of(first, ",;.:)!?") && std.text.is_whitespace(char_at(text, from + 1))
     let is_quote_end = is_one_of(first, "\"'") && (std.text.is_whitespace(char_at(text, from + 1)) || is_one_of(char_at(text, from + 1), ",;:)]}|") || char_at(text, from + 1) == '.' && std.text.is_whitespace(char_at(text, from + 2)))
     let before = char_before(text, open)
-    if before == '/' && is_one_of(first, ",;:.)]}>|”’»") || is_quote_end && (!is_free(before) || before == first) { return false }
+    if before == '/' && is_one_of(first, ",;:.)]}>|”’»") || is_quote_end && !is_free(before) || is_one_of(first, "\"'") && before == first || is_one_of(first, "”»") { return false }
     !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(before) || std.text.is_alphabetic(first) && first >= 0xe00)
 }
 
@@ -721,11 +721,12 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
                 let side = if style.at.index < text.index { "before" } else { "after" }
                 let span = Chunk { at: style.at, span: (Span { text: style.text.clone() }).styled(style.name) ?? Span { text: "" }, plain: false }
                 let shown = fitting(span.json(), MAX_FIXED_PART) ?? "a span of its own with \"${style.name}\": true"
+                let spaced = "Put a space between them if they are separate words."
                 let otherwise = "If it is not text to print, write \"${style.name}\": true."
                 if m.found[i] {
-                    "If $words is the part of \"text\" to style, split the text there and write that part as $shown. If it belongs before or after the text, write it there as $shown. Then take ${d.subject(style.at)} out of this span. $otherwise"
+                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true. If it belongs before or after the text, write it there as $shown. $spaced Then take ${d.subject(style.at)} out of this span. $otherwise"
                 } else {
-                    "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $otherwise"
+                    "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $spaced $otherwise"
                 }
             } for i in 0..m.styles.len()
         ], " ")
