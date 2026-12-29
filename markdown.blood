@@ -116,17 +116,27 @@ priv fn is_indented(text: str, is_last: bool) -> bool {
     text[..end].contains("\t") || end >= 4 || end == 3 && is_last && end == text.len()
 }
 
+priv fn is_white(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}
+
 /// Whether `text` would give a list item a box to tick.
 priv fn is_box(text: str, is_last: bool) -> bool {
     let start = blanks_end(text)
-    let is_there = ["[ ]", "[x]", "[X]"].any({ box => holds_at(text, start, box) })
-    is_there && !is_indented(text, is_last) && if start + 3 == text.len() { is_last } else { is_blank(text.byte(start + 3)) }
+    if !holds_at(text, start, "[") || is_indented(text, is_last) { return false }
+    let end = std.text.find_byte_from(text, start, { b => b == ']' }) ?? return false
+    let inside = text[start + 1..end].clone()
+    if inside != "x" && inside != "X" && (inside == "" || !is_white(inside)) { return false }
+    if end + 1 == text.len() { is_last } else { is_blank(text.byte(end + 1)) }
 }
 
-/// Whether `text` alone on a line would draw a rule, such as `---`.
+/// Whether `text` alone on a line would draw a rule, such as `---`. After the `-` of a list item, `--` does too.
 priv fn is_rule(text: str) -> bool {
     let marks = text.replace(" ", "").replace("\t", "")
-    marks.len() >= 3 && ["-", "*", "_"].any({ mark => marks == std.text.repeat(mark, marks.len()) })
+    marks.len() >= (if marks.starts_with("-") { 2 } else { 3 }) && ["-", "*", "_"].any({ mark => marks == std.text.repeat(mark, marks.len()) })
 }
 
 priv fn line_mark(text: str, is_last: bool) -> Option<u64> {

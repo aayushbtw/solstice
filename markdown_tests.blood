@@ -263,7 +263,7 @@ test "a date cannot say more than a date" {
 }
 
 test "a list item gets no box to tick" {
-    for (text, want) in [("[x] a", "\\[x] a"), ("[X]\ta", "\\[X]\ta"), (" [ ] a", " \\[ ] a"), ("[x]", "\\[x]"), ("[x]a", "[x]a"), ("a [x] b", "a [x] b")] {
+    for (text, want) in [("[x] a", "\\[x] a"), ("[X]\ta", "\\[X]\ta"), (" [ ] a", " \\[ ] a"), ("[x]", "\\[x]"), ("[\t] a", "\\[\t] a"), ("[\u{2003} ] a", "\\[\u{2003} ] a"), ("[]", "[]"), ("[xx] a", "[xx] a"), ("[ ", "[ "), ("[x]a", "[x]a"), ("a [x] b", "a [x] b")] {
         check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
     }
     check_line(line_with([.Text("[ ] Yes")]), "[ ] Yes <!-- p1 -->")
@@ -275,7 +275,7 @@ test "no link forms across two paragraphs" {
 }
 
 test "text does not draw a rule" {
-    for (text, want) in [("---", "\\---"), (" ***", " \\***"), ("_ _\t_", "\\_ _\t_"), ("--", "--"), ("-*-", "-*-"), ("--- a", "--- a")] {
+    for (text, want) in [("---", "\\---"), (" ***", " \\***"), ("_ _\t_", "\\_ _\t_"), ("--", "\\--"), ("**", "**"), ("-*-", "-*-"), ("--- a", "--- a")] {
         check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
         check_line(markdown_of([alone(Block { body: .Paragraph(Paragraph { kind: .ListItem(1), ..words(text) }) })]), "- $want\n")
     }
