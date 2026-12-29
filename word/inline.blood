@@ -668,8 +668,10 @@ priv fn Spot.fix_item(s: Spot, rule: TextRule) -> Option<str> {
         let words = if is_start { unmarked(written, true) } else { written.clone() }
         let has_more_numbers = is_start && number_mark(written) > 0 && words.split("\n").any({ line => number_mark(line) > 0 })
         if !has_words(words) || has_more_numbers || line_mark(words, 0, s.line) is .Some(_) { return .None }
-        let pieces = corrected(s.piece, words, rule, s.line)
-        return .Some("Write this in its place: ${s.fitting(if is_start { unmarked_pieces(pieces) } else { pieces }, rule, MAX_FIXED)?}.")
+        let marked = corrected(s.piece, words, rule, s.line)
+        let pieces = if is_start { unmarked_pieces(marked) } else { marked }
+        if pieces.is_empty() { return .Some("Write the item without this part, because the list draws its own mark.") }
+        return .Some("Write this in its place: ${s.fitting(pieces, rule, MAX_FIXED)?}.")
     }
     let lines = item_lines(text)?
     if lines.is_empty() || lines.len() > 1 && !s.is_item { return .None }
