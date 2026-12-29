@@ -131,6 +131,66 @@ test "a part is read by its content type, whatever its name" {
     assert [p.detail.clone() for p in report.problems] == ["tea", "Ada"]
 }
 
+test "blank properties and custom properties name nobody" {
+    let custom = "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"2\" name=\"Company\"><vt:lpwstr>Example Harbour Ltd</vt:lpwstr></property></Properties>"
+    let report = check_with([testdata.app("<Manager> \n</Manager><Company/>"), testdata.Part { path: "docProps/custom.xml", text: custom }])?
+    assert report.problems.is_empty()
+}
+
+test "custom XML that only looks like properties or a list of people names nobody" {
+    for text in [
+        "<Properties xmlns=\"urn:example:invoice\"><Company>Acme</Company><Manager>Kim</Manager></Properties>",
+        "<x:people xmlns:x=\"urn:example:cast\"><x:person x:author=\"Kim\"/></x:people>",
+    ] {
+        let report = check_with([testdata.Part { path: "customXml/item1.xml", text: text.clone() }])?
+        if !report.problems.is_empty() { std.r#test.fail_msg(text) }
+    }
+}
+
+test "Strict properties and the beta list of people are read like any other" {
+    let app = testdata.app("<Manager>Sam Sample</Manager><Company>Example Harbour Ltd</Company>")
+    let strict = app.text.replace("http://schemas.openxmlformats.org/officeDocument/2006/extended-properties", "http://purl.oclc.org/ooxml/officeDocument/extendedProperties")
+    let people = testdata.people(testdata.person("Pat Example"))
+    let beta = people.text.replace("http://schemas.microsoft.com/office/word/2012/wordml", "http://schemas.microsoft.com/office/word/2010/11/wordml")
+    assert strict != app.text && beta != people.text
+    let report = check_with([testdata.Part { path: app.path.clone(), text: strict }, testdata.Part { path: people.path.clone(), text: beta }])?
+    assert [p.detail.clone() for p in report.problems] == ["Sam Sample", "Example Harbour Ltd", "Pat Example"]
+}
+
+test "the name Word writes in place of a removed one is not reported" {
+    let report = check_with([testdata.people("${testdata.person("Author")}${testdata.person("Author Example")}")])?
+    assert [p.detail.clone() for p in report.problems] == ["Author Example"]
+}
+
+test "a listed person is named once, when no change or comment has the name" {
+    let list = testdata.people("${testdata.person("Pat Example")}${testdata.person("Pat Example")}${testdata.person(" ")}")
+    for used in [body(testdata.para("", testdata.inserted(1, "tea"))), testdata.comments("tea")] {
+        let report = check_with([list.clone(), used.clone()])?
+        assert report.problems.len() == 1 && report.problems[0].kind != "author_name"
+    }
+    let gone = check_with([list.clone()])?
+    assert [p.detail.clone() for p in gone.problems] == ["Pat Example"]
+    assert gone.problems[0].part == "word/people.xml" && gone.problems[0].severity == "warning"
+}
+
+test "a name in a fallback copy or inside another change is still in use" {
+    let ins = "<w:ins w:id=\"2\" w:author=\"Sam Sample\"/>"
+    let fallback = "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"w14\"/><mc:Fallback>$ins</mc:Fallback></mc:AlternateContent>"
+    let nested = testdata.run("<w:rPrChange ${testdata.by(1)}><w:rPr>$ins</w:rPr></w:rPrChange>", "tea")
+    for inner in [fallback, nested] {
+        let report = check_with([body(testdata.para("", inner)), testdata.people(testdata.person("Sam Sample"))])?
+        if report.problems.any({ p => p.kind == "author_name" }) { std.r#test.fail_msg(inner) }
+    }
+}
+
+test "names come after the changes: author, then manager and company, then listed people" {
+    let report = check_with([
+        testdata.people(testdata.person("Ada")), testdata.app("<Company>Example Harbour Ltd</Company><Manager>Sam Sample</Manager>"),
+        testdata.core("<dc:creator>Pat Example</dc:creator>"), body(testdata.para("", testdata.inserted(1, "tea"))),
+    ])?
+    assert [p.detail.clone() for p in report.problems] == ["tea", "Pat Example", "Example Harbour Ltd", "Sam Sample", "Ada"]
+}
+
 test "a hidden equation is reported, and hiding by a table is named as not checked" {
     let equation = "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><w:rPr><w:vanish/></w:rPr><m:t>x+1</m:t></m:r></m:oMath>"
     let row = "<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"

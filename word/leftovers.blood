@@ -1,5 +1,7 @@
 namespace solstice.word
 
+const ADVANCED: str = "File > Info > Properties > Advanced Properties > Summary"
+
 enum Kind {
     Insertion { mark: str }
     Deletion { mark: str }
@@ -7,7 +9,8 @@ enum Kind {
     Formatting { element: str }
     Comment { id: str, part: str, referenced: bool }
     Hidden { direct: bool }
-    Author { element: str }
+    Property { kind: str, element: str, place: str }
+    Person
 }
 
 struct Found { kind: Kind, paragraph: Option<u64> = .None, detail: str = "" }
@@ -60,6 +63,7 @@ struct Story {
     comment: Vec<str> = []
     imports: bool = false
     hides_row: bool = false
+    authors: std.BTreeSet<str> = std.BTreeSet.new()
 }
 
 fn Story.number(s: Story) -> Option<u64> {
@@ -118,6 +122,8 @@ fn Story.open(mut s: Story, r: solstice.Reader, mut comments: Comments) {
     let tag = r.tag()
     if tag.named(.Math, "r") && !r.repeats() && s.before_change == 0 { s.runs.push(Run {}) }
     if !(tag.space is .Word) { return }
+    let author = tag.attr(.Word, "author")
+    if author != "" { s.authors.insert(author.to_owned()) }
     if tag.local == "p" { s.count += 1 }
     if r.repeats() || s.before_change > 0 { return }
     let value = tag.attr(.Word, "val")
@@ -280,31 +286,65 @@ fn problem(part: str, f: Found) -> solstice.Problem {
                 "A style or the document defaults hide this text. In Word, delete the text or clear Hidden in the Font dialog. In the XML, remove the run, or add <w:vanish w:val=\"0\"/> to its w:rPr to make the text visible."
             },
         ),
-        .Author { element } => {
+        .Property { kind, element, place } => {
             severity = "warning"
             (
-                "author_name", "The document properties name ${quoted(f.detail)} in $element.",
-                "If the name must not be shared, clear it in Word under File > Info, or empty the $element element in $part.",
+                kind.clone(), "The document properties name ${quoted(f.detail)} in $element.",
+                "If the name must not be shared, clear it in Word under $place, or empty the $element element in $part.",
+            )
+        },
+        .Person => {
+            severity = "warning"
+            (
+                "author_name", "The list of people who once changed or commented on the document names ${quoted(f.detail)}.",
+                "If the name must not be shared, remove the w15:person element with w15:author ${quoted(f.detail)} from $part.",
             )
         },
     }
     solstice.Problem { check: "leftovers", kind, part: part.clone(), paragraph: f.paragraph, detail: f.detail.clone(), severity, message, fix }
 }
 
-fn authors(part: str, move data: Vec<u8>) -> Vec<Found> fails { solstice.Fault } {
+/// What the current element is as a document property.
+fn property_of(r: solstice.Reader) -> Option<Kind> {
+    let tag = r.tag()
+    let (kind, element, place) = match tag.local {
+        "creator" if tag.space is .DublinCore => ("author_name", "dc:creator", "File > Info"),
+        "lastModifiedBy" if tag.space is .CoreProperties => ("author_name", "cp:lastModifiedBy", "File > Info"),
+        "Manager" if tag.space is .ExtendedProperties && r.inside(1, .ExtendedProperties, "Properties") => ("author_name", "Manager", ADVANCED),
+        "Company" if tag.space is .ExtendedProperties && r.inside(1, .ExtendedProperties, "Properties") => ("company_name", "Company", ADVANCED),
+        _ => return .None,
+    }
+    .Some(.Property { kind, element, place })
+}
+
+fn read_properties(part: str, move data: Vec<u8>) -> Vec<Found> fails { solstice.Fault } {
     let found: Vec<Found> = []
     let reader = solstice.Reader.new(part, move data)?
-    let name = ""
+    let text = ""
     while true {
         match reader.next()? {
             .End => break,
-            .Open => name = "",
-            .Text { text } => name.push(text),
-            .Close => {
-                let tag = reader.tag()
-                let element = if tag.named(.DublinCore, "creator") { "dc:creator" } else if tag.named(.CoreProperties, "lastModifiedBy") { "cp:lastModifiedBy" } else { continue }
-                if name.trim() != "" { found.push(Found { kind: .Author { element }, detail: name.clone() }) }
+            .Open => text = "",
+            .Text { text: more } => text.push(more),
+            .Close => if text.trim() != "" && property_of(reader) is .Some(kind) { found.push(Found { kind, detail: text.clone() }) },
+        }
+    }
+    found
+}
+
+/// The people in a people part who are not in `known` yet, which then holds them too.
+fn read_people(part: str, move data: Vec<u8>, mut known: std.BTreeSet<str>) -> Vec<Found> fails { solstice.Fault } {
+    let found: Vec<Found> = []
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => if reader.tag().named(.Word15, "person") {
+                let name = reader.tag().attr(.Word15, "author")
+                // Word writes "Author" in place of a name when it removes personal information.
+                if name.trim() != "" && name != "Author" && known.insert(name.to_owned()) { found.push(Found { kind: .Person, detail: name.to_owned() }) }
             },
+            .Close | .Text { .. } => {},
         }
     }
     found
@@ -336,7 +376,7 @@ fn is_story(root: solstice.Root) -> bool {
     }
 }
 
-/// Tracked changes, comments, hidden text and author names in every part that can hold them, linked or not.
+/// Tracked changes, comments, hidden text and the names of people and companies in every part that can hold them, linked or not.
 pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> fails { solstice.Fault } {
     let package = doc.package
     for i in 0..package.len() {
@@ -366,6 +406,7 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
 
     let problems: Vec<solstice.Problem> = []
     let comments = Comments {}
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
     for root in stories {
         let part = package.name(root.index)
         let story = read_story(part, package.read_xml(root.index)?, styles, mut comments)?
@@ -377,16 +418,21 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
         if story.hides_row {
             not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason: "This part has hidden table rows, and Solstice does not report their text." })
         }
+        for author in story.authors.to_vec_cloned() { let _ = known.insert(author.clone()) }
         for found in story.finish() { problems.push(problem(part, found)) }
     }
     for c in comments.all {
         if c.referenced { continue }
         problems.push(problem(c.part, Found { kind: .Comment { id: c.id.clone(), part: c.part.clone(), referenced: false }, detail: c.text.clone() }))
     }
-    for root in own {
-        if !(root.space is .CoreProperties) { continue }
-        let part = package.name(root.index)
-        for found in authors(part, package.read_xml(root.index)?)? { problems.push(problem(part, found)) }
+    for (space, local) in [(solstice.Space.CoreProperties, "coreProperties"), (.ExtendedProperties, "Properties"), (.Word15, "people")] {
+        for root in own {
+            if root.space != space || root.local != local { continue }
+            let part = package.name(root.index)
+            let data = package.read_xml(root.index)?
+            let names = if local == "people" { read_people(part, move data, mut known)? } else { read_properties(part, move data)? }
+            for found in names { problems.push(problem(part, found)) }
+        }
     }
     problems
 }
