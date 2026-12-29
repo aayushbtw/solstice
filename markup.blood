@@ -53,15 +53,12 @@ pub fn Tag.attr(t: Tag, space: Space, local: str) -> view str {
 /// `open` and `close` are its tags. An empty tag such as `<a/>` has an empty `close` at `open.end`.
 pub struct Element { pub tag: Tag, pub open: Span, pub close: Span, leaf: bool }
 
-/// Everything between the tags.
-priv fn Element.inner(e: Element) -> Span { Span { start: e.open.end, end: e.close.start } }
-
 priv fn Element.whole(e: Element) -> Span { Span { start: e.open.start, end: e.close.end } }
 
 @derive(Copy)
 struct Frame { bindings: u64, branches: u64 = 0, repeats: bool, open: Span, leaf: bool = true }
 
-struct Binding { prefix: str, space: Space }
+struct Binding { prefix: str, uri: str, space: Space }
 
 @derive(Copy)
 enum After { Read, Close, Leave }
@@ -163,12 +160,17 @@ fn Reader.scan_fault(r: Reader, error: xml.Error) -> Fault {
     }
 }
 
-fn Reader.space(r: Reader, prefix: [u8]) -> Space fails { Fault } {
+fn Reader.binding(r: Reader, prefix: [u8]) -> Option<view Binding> {
     let i = r.bindings.len()
     while i > 0 {
         i -= 1
-        if std.bytes.eq(r.bindings[i].prefix, prefix) { return r.bindings[i].space }
+        if std.bytes.eq(r.bindings[i].prefix, prefix) { return r.bindings.get_view(i) }
     }
+    .None
+}
+
+fn Reader.space(r: Reader, prefix: [u8]) -> Space fails { Fault } {
+    if r.binding(prefix) is .Some(b) { return b.space }
     if prefix.is_empty() { return .None }
     if std.bytes.eq(prefix, b"xml") { return .Other }
     fail r.bad("the prefix ${std.text.from_utf8_lossy(prefix)} is not declared")
@@ -196,26 +198,56 @@ fn Reader.text(r: Reader, token: xml.Token) -> str fails { Fault } {
     if token.kind is .Cdata { std.text.from_utf8_lossy(raw) } else { r.decode(raw)? }
 }
 
+/// An attribute value, where XML reads every raw line end and tab as a space.
+fn Reader.value(r: Reader, raw: [u8]) -> str fails { Fault } {
+    for b in raw {
+        if b < ' ' { return r.decode(std.text.from_utf8_lossy(raw).replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\t", " "))? }
+    }
+    r.decode(raw)?
+}
+
+/// The scanner checks a name as a whole, so it accepts `a:1`.
+fn Reader.check_name(r: Reader, name: [u8], local: [u8]) fails { Fault } {
+    if name.starts_with(b":") { fail r.bad("a name starts with a colon") }
+    if local.is_empty() || std.text.is_ascii_digit(local[0]) || local[0] == '-' || local[0] == '.' { fail r.bad("a name is missing or not valid") }
+}
+
+/// Two prefixes for one address can give an element the same attribute twice.
+fn Reader.check_twins(r: Reader, attributes: Vec<Attribute>) fails { Fault } {
+    let first = attributes.find_index({ a => a.prefix != "" }) ?? attributes.len()
+    if !attributes.any({ a => a.prefix != "" && a.prefix != attributes[first].prefix }) { return }
+    let names: Vec<str> = []
+    for a in attributes {
+        if a.prefix == "" { continue }
+        if r.binding(std.bytes.of_str(a.prefix)) is .Some(b) { names.push("${b.uri} ${a.local}") }
+    }
+    names.sort()
+    for i in 1..names.len() {
+        if names[i] == names[i - 1] { fail r.bad("an element has the same attribute twice") }
+    }
+}
+
 fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
     if r.tags.is_empty() && r.started { fail r.bad("there is a second root element") }
     if r.tags.len() == MAX_DEPTH {
         fail Fault { kind: .TooDeep, part: r.part.clone(), why: "The XML nests more than $MAX_DEPTH elements." }
     }
-    if token.qualified(r.scanner.buffer()).starts_with(b":") { fail r.bad("a name starts with a colon") }
+    r.check_name(token.qualified(r.scanner.buffer()), token.local(r.scanner.buffer()))?
     r.started = true
     let bindings = r.bindings.len()
     let attributes: Vec<Attribute> = []
     let raw = token.attrs(r.scanner.buffer())
     let end = token.name_end
     while raw.next(r.scanner.buffer()) is .Some(a) {
-        if a.qualified(r.scanner.buffer()).starts_with(b":") { fail r.bad("a name starts with a colon") }
+        r.check_name(a.qualified(r.scanner.buffer()), a.local(r.scanner.buffer()))?
         let span = Span { start: end, end: a.value_end + 1 }
         end = span.end
-        let value = r.decode(a.raw_value(r.scanner.buffer()))?
+        let value = r.value(a.raw_value(r.scanner.buffer()))?
         let local = std.text.from_utf8_lossy(a.local(r.scanner.buffer()))
         let prefix = std.text.from_utf8_lossy(a.prefix(r.scanner.buffer()))
         if prefix == "xmlns" || prefix == "" && local == "xmlns" {
-            r.bindings.push(Binding { prefix: if prefix == "" { "" } else { local }, space: space_of(value) })
+            if prefix != "" && value == "" { fail r.bad("the prefix $local has no address") }
+            r.bindings.push(Binding { prefix: if prefix == "" { "" } else { local }, uri: value.clone(), space: space_of(value) })
         } else {
             attributes.push(Attribute { space: .None, prefix, local, value, span, value_span: Span { start: a.value_start, end: a.value_end } })
         }
@@ -228,6 +260,7 @@ fn Reader.enter(mut r: Reader, token: xml.Token) fails { Fault } {
         if !prefix.is_empty() { attributes[i].space = r.space(prefix)? }
         i += 1
     }
+    r.check_twins(attributes)?
     let space = r.space(token.prefix(r.scanner.buffer()))?
     let local = std.text.from_utf8_lossy(token.local(r.scanner.buffer()))
     let repeats = false
@@ -304,7 +337,12 @@ pub fn Reader.next(mut r: Reader) -> Event fails { Fault } {
                 if r.tags.is_empty() { fail r.bad("there is text outside the root element") }
                 return .Text { text: r.text(token)? }
             },
-            .Pi => if token.named(r.scanner.buffer(), "xml") && start > 0 { fail r.bad("the XML declaration is not at the start") },
+            .Pi => {
+                let name = token.qualified(r.scanner.buffer())
+                if std.bytes.eq_ignore_ascii_case(name, 0, name.len(), "xml") && (start > 0 || !std.bytes.eq(name, b"xml")) {
+                    fail r.bad("the XML declaration is not at the start")
+                }
+            },
             .Declaration => fail r.bad("office files do not allow a DOCTYPE"),
             .Comment => {},
         }
@@ -353,18 +391,21 @@ pub struct Patch { edits: Vec<Edit> }
 
 priv fn Patch.new() -> Patch { Patch { edits: [] } }
 
-priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, at: Span, move xml: str) {
+priv fn Patch.fill(mut p: Patch, el: Element, kind: Kind, start: u64, move xml: str) {
     if el.close.start < el.close.end {
-        p.edits.push(Edit { at, kind, xml })
+        p.edits.push(Edit { at: Span { start, end: el.close.start }, kind, xml })
     } else {
         p.edits.push(Edit { at: Span { start: el.open.end - 2, end: el.open.end }, kind, xml, opens: qualified(el.tag.prefix, el.tag.local) })
     }
 }
 
-/// Takes one call per element and no `append` with it. Comments inside the element are dropped.
+/// Replaces everything between the tags with raw XML. Takes one call per element and no `append` with it.
+priv fn Patch.set_inner(mut p: Patch, el: Element, xml: str) { p.fill(el, .Replace, el.open.end, xml.clone()) }
+
+/// `set_inner` with plain text. Comments and processing instructions inside the element are dropped.
 priv fn Patch.set_text(mut p: Patch, el: Element, text: str) fails { Refused } {
     if !el.leaf { fail Refused { why: "<${qualified(el.tag.prefix, el.tag.local)}> holds other elements, so its text cannot be replaced." } }
-    p.fill(el, .Replace, el.inner(), text_xml(text)?)
+    p.set_inner(el, text_xml(text)?)
 }
 
 /// Takes one call per name. `name` is the name as written, such as `xml:space`.
@@ -391,7 +432,7 @@ priv fn Patch.remove_attr(mut p: Patch, el: Element, name: str) {
 
 /// Adds raw XML before the end tag.
 priv fn Patch.append(mut p: Patch, el: Element, xml: str) {
-    p.fill(el, .Insert, Span { start: el.close.start, end: el.close.start }, xml.clone())
+    p.fill(el, .Insert, el.close.start, xml.clone())
 }
 
 priv fn Patch.insert(mut p: Patch, at: u64, xml: str) {
@@ -454,6 +495,7 @@ priv fn Patch.apply(move p: Patch, r: Reader) -> Option<Vec<u8>> fails { Refused
         if opens && !(i + 1 < p.edits.len() && p.edits[i + 1].joins(p.edits[i])) { out.push_str("</${p.edits[i].opens}>") }
     }
     out.push_bytes(source[done..])
+    if out.len() > MAX_XML_BYTES { fail Refused { why: "The edited part would have ${out.len()} bytes. The limit is $MAX_XML_BYTES." } }
     try {
         let check = read(r.part, out.view_of())?
         while !(check.next()? is .End) {}
@@ -543,7 +585,7 @@ test "spans slice back to the source, also after many tokens" {
             assert std.text.join(seen, "|") == "open <a:p  x='1'\n  a:y = \"&amp;2\" >|text caf\u{E9} &lt;|text <![CDATA[<z>]]>|open <b/>|close |close </a:p >"
             let .Some(el) = r.element() else { std.r#test.fail_msg("no element at Close"); return }
             assert source[el.whole().start..el.whole().end] == one
-            assert source[el.inner().start..el.inner().end] == "caf\u{E9} &lt;<!--c--><![CDATA[<z>]]><b/>"
+            assert source[el.open.end..el.close.start] == "caf\u{E9} &lt;<!--c--><![CDATA[<z>]]><b/>"
             let parts = ["${a.prefix}|${source[a.span.start..a.span.end]}|${source[a.value_span.start..a.value_span.end]}" for a in el.tag.attributes]
             assert parts == ["|  x='1'|1", "a|\n  a:y = \"&amp;2\"|&amp;2"]
             seen.clear()
@@ -572,6 +614,7 @@ test "an empty tag opens up under its own name" {
     ] {
         let head = "<w:r xmlns:w=\"urn:w\" xmlns=\"$SHEET\"><o xmlns=\"urn:o\">"
         assert edit("$head$tag</o></w:r>", local) { mut p, el => p.set_text(el, "x")? }? == "$head$want</o></w:r>"
+        assert edit("$head$tag</o></w:r>", local) { mut p, el => p.set_inner(el, "x") }? == "$head$want</o></w:r>"
         assert edit("$head$tag</o></w:r>", local) { mut p, el => p.append(el, "x") }? == "$head$want</o></w:r>"
     }
 }
@@ -629,7 +672,7 @@ test "every byte outside the edits stays as it was" {
     let after = "<?keep me?><u></u ><v />&#13;&gt;</r>\n<!-- z -->\n"
     let got = edit("$before<s><t>old</t></s><u2/>$after", "s") { mut p, el =>
         p.insert(el.open.start, "<i/>")
-        p.replace(el.inner(), "<t>new</t>")
+        p.set_inner(el, "<t>new</t>")
         p.insert(el.close.end, "<j/>")
     }?
     assert got == "$before<i/><s><t>new</t></s><j/><u2/>$after"
@@ -753,4 +796,31 @@ test "each Office namespace is known by both of its addresses" {
         let _ = r.next()?
         if !r.tag().named(space, "a") || r.tag().attr(space, "id") != "1" { std.r#test.fail_msg(uri) }
     }
+}
+
+test "raw line ends and tabs in an attribute are spaces, and escaped ones stay" {
+    let r = reader("<t a=\"1\r\n2\r3\n4\t5&#10;6&#13;7&#9;8\"/>")?
+    std.r#test.assert_eq_str("value", closed(mut r, "t")?.tag.attributes[0].value, "1 2 3 4 5\n6\r7\t8")
+}
+
+test "an edit that breaks namespaces or names is refused" {
+    for (raw, why) in [
+        ("<k xmlns:p=\"u\" xmlns:q=\"u\" p:x=\"1\" q:x=\"2\"/>", "same attribute twice"), ("<k xmlns:p=\"\"/>", "no address"),
+        ("<a:1 xmlns:a=\"u\"/>", "name"), ("<k xmlns:a=\"u\" a:-b=\"1\"/>", "name"), ("<?XML x?>", "declaration"),
+    ] {
+        let got = refusal("<t/>", "t") { mut p, el => p.append(el, raw) }?
+        if !got.contains(why) { std.r#test.fail_msg("$raw: $got") }
+    }
+    let fine = "<k xmlns:p=\"u\" xmlns:q=\"v\" x=\"0\" p:x=\"1\" q:x=\"2\" p:y=\"3\"/>"
+    assert refusal("<t/>", "t") { mut p, el => p.append(el, fine) }? == ""
+}
+
+test "an edit that makes a part too large to read again is refused" {
+    let r = reader("<t/>")?
+    let el = closed(mut r, "t")?
+    let p = Patch.new()
+    let chunk = std.text.repeat("x", 1_048_576)
+    for _ in 0..64 { p.append(el, chunk) }
+    let why = try { let _ = p.apply(r)?; "" } catch { Refused { why } => why }
+    assert why.contains("The limit is 67108864")
 }
