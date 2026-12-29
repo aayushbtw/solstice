@@ -47,12 +47,28 @@ struct Scan {
     authors: Vec<str> = []
     text: str = ""
     unplaced: u64 = 0
+    label_bytes: u64
 }
 
-fn Scan.add(mut s: Scan, r: Reader, move kind: str, move id: str, move name: str, role: Role) {
+/// Many items can copy one long label, so the copies can be far larger than the file.
+fn Scan.count_label(mut s: Scan, r: Reader, bytes: u64) fails { Fault } {
+    if bytes > MAX_XML_BYTES - s.label_bytes {
+        fail Fault { kind: .TooLarge, part: r.part.clone(), why: "The names and ranges of the items in the file take more than $MAX_XML_BYTES bytes in total, which is the limit." }
+    }
+    s.label_bytes += bytes
+}
+
+fn Scan.label(mut s: Scan, r: Reader, item: u64, move id: str, move name: str) fails { Fault } {
+    s.count_label(r, id.len() + name.len())?
+    s.items[item].id = id
+    s.items[item].name = name
+}
+
+fn Scan.add(mut s: Scan, r: Reader, move kind: str, move id: str, move name: str, role: Role) fails { Fault } {
     let hides = role is .Frame | .Object | .Control || s.hides()
     s.holders.push(Holder { depth: r.depth(), item: s.items.len(), role, hides })
-    s.items.push(Item { kind, id, name, from: s.refs.len() })
+    s.items.push(Item { kind, from: s.refs.len() })
+    s.label(r, s.items.len() - 1, id, name)?
 }
 
 fn Scan.hides(s: Scan) -> bool { !s.holders.is_empty() && s.holders[s.holders.len() - 1].hides }
@@ -68,30 +84,29 @@ fn value_of(tag: Tag, space: Space, local: str) -> str { tag.attr(space, local).
 
 fn or_default(value: str, fallback: str) -> str { if value == "" { fallback.clone() } else { value.clone() } }
 
-fn Scan.word(mut s: Scan, r: Reader) {
+fn Scan.word(mut s: Scan, r: Reader) fails { Fault } {
     let tag = r.tag()
     let id = value_of(tag, .Word, "id")
     match tag.local {
         "comment" => {
-            s.add(r, "comment", id.clone(), "${value_of(tag, .Word, "author")} ${value_of(tag, .Word, "date")}".trim(), .Plain)
+            s.add(r, "comment", id.clone(), "${value_of(tag, .Word, "author")} ${value_of(tag, .Word, "date")}".trim(), .Plain)?
             s.items[s.items.len() - 1].anchor = "comment $id"
         },
         "commentReference" => s.anchors.push("comment $id"),
-        "ffData" => s.add(r, "form_control", "", "", .Form),
-        "name" => if s.holder(r, 1) is .Some(h) && h.role is .Form { s.items[h.item].name = value_of(tag, .Word, "val") },
-        "object" => if !s.hides() { s.add(r, "shape", "", "", .Object) },
+        "ffData" => s.add(r, "form_control", "", "", .Form)?,
+        "name" => if s.holder(r, 1) is .Some(h) && h.role is .Form { s.label(r, h.item, "", value_of(tag, .Word, "val"))? },
+        "object" => if !s.hides() { s.add(r, "shape", "", "", .Object)? },
         "control" => if s.holder(r, r.depth()) is .Some(h) && h.role is .Object {
             s.items[h.item].kind = "form_control"
-            s.items[h.item].id = value_of(tag, .Word, "shapeid")
-            s.items[h.item].name = value_of(tag, .Word, "name")
+            s.label(r, h.item, value_of(tag, .Word, "shapeid"), value_of(tag, .Word, "name"))?
         } else {
-            s.add(r, "form_control", value_of(tag, .Word, "shapeid"), value_of(tag, .Word, "name"), .Plain)
+            s.add(r, "form_control", value_of(tag, .Word, "shapeid"), value_of(tag, .Word, "name"), .Plain)?
         },
         _ => {},
     }
 }
 
-fn Scan.sheet(mut s: Scan, r: Reader) {
+fn Scan.sheet(mut s: Scan, r: Reader) fails { Fault } {
     let tag = r.tag()
     let name = value_of(tag, .None, "name")
     let kind = value_of(tag, .None, "type")
@@ -99,38 +114,37 @@ fn Scan.sheet(mut s: Scan, r: Reader) {
         "author" => s.text = "",
         "comment" => {
             let author = std.num.parse_u64(tag.attr(.None, "authorId")) ?? std.u64.MAX
-            s.add(r, "comment", value_of(tag, .None, "ref"), s.authors.get_cloned(author) ?? "", .Plain)
+            s.add(r, "comment", value_of(tag, .None, "ref"), s.authors.get_cloned(author) ?? "", .Plain)?
         },
         "conditionalFormatting" => s.unplaced = s.items.len(),
         "cfRule" => {
             let range = if r.parent(1) is .Some(up) { up.attr(.None, "sqref").to_owned() } else { "" }
-            s.add(r, "conditional_format", range, kind, .Plain)
+            s.add(r, "conditional_format", range, kind, .Plain)?
         },
         "dataValidation" => {
             s.unplaced = s.items.len()
-            s.add(r, "data_validation", value_of(tag, .None, "sqref"), or_default(kind, "none"), .Plain)
+            s.add(r, "data_validation", value_of(tag, .None, "sqref"), or_default(kind, "none"), .Plain)?
         },
         "sparkline" => {
             s.unplaced = s.items.len()
             let group = if r.parent(2) is .Some(up) { up.attr(.None, "type").to_owned() } else { "" }
-            s.add(r, "sparkline", "", or_default(group, "line"), .Plain)
+            s.add(r, "sparkline", "", or_default(group, "line"), .Plain)?
         },
         "slicer" | "timeline" => if r.inside(1, .Excel14, "slicers") || r.inside(1, .Excel15, "timelines") {
-            s.add(r, tag.local.clone(), "", name.clone(), .Plain)
+            s.add(r, tag.local.clone(), "", name.clone(), .Plain)?
             s.items[s.items.len() - 1].anchor = "${tag.local} $name"
         },
-        "pivotTableDefinition" => if r.depth() == 1 { s.add(r, "pivot_table", "", name, .Plain) },
-        "control" => s.add(r, "form_control", value_of(tag, .None, "shapeId"), name, .Control),
+        "pivotTableDefinition" => if r.depth() == 1 { s.add(r, "pivot_table", "", name, .Plain)? },
+        "control" => s.add(r, "form_control", value_of(tag, .None, "shapeId"), name, .Control)?,
         _ => {},
     }
 }
 
-fn Scan.drawing(mut s: Scan, r: Reader) {
+fn Scan.drawing(mut s: Scan, r: Reader) fails { Fault } {
     let tag = r.tag()
     match tag.local {
         "cNvPr" => if s.holder(r, 2) is .Some(h) {
-            s.items[h.item].id = value_of(tag, .None, "id")
-            s.items[h.item].name = value_of(tag, .None, "name")
+            s.label(r, h.item, value_of(tag, .None, "id"), value_of(tag, .None, "name"))?
             return
         },
         "cNvSpPr" => if s.holder(r, 2) is .Some(h) && r.parent(2) is .Some(up) && up.local == "sp" && tag.attr(.None, "txBox") is "1" | "true" {
@@ -141,20 +155,21 @@ fn Scan.drawing(mut s: Scan, r: Reader) {
     }
     if s.hides() { return }
     match tag.local {
-        "sp" => s.add(r, "shape", "", "", if tag.space is .SheetDrawing { .SheetShape } else { .Plain }),
-        "cxnSp" | "grpSp" | "contentPart" | "wsp" | "wgp" | "wpc" => s.add(r, "shape", "", "", .Plain),
-        "pic" => s.add(r, "picture", "", "", .Plain),
-        "graphicFrame" => s.add(r, "shape", "", "", .Frame),
+        "sp" => s.add(r, "shape", "", "", if tag.space is .SheetDrawing { .SheetShape } else { .Plain })?,
+        "cxnSp" | "grpSp" | "contentPart" | "wsp" | "wgp" | "wpc" => s.add(r, "shape", "", "", .Plain)?,
+        "pic" => s.add(r, "picture", "", "", .Plain)?,
+        "graphicFrame" => s.add(r, "shape", "", "", .Frame)?,
         _ => {},
     }
 }
 
-fn Scan.vml(mut s: Scan, r: Reader) {
+fn Scan.vml(mut s: Scan, r: Reader) fails { Fault } {
     let id = value_of(r.tag(), .None, "id")
     match r.tag().local {
         "shape" | "rect" | "oval" | "line" | "roundrect" | "group" | "polyline" | "arc" | "curve" | "image" => if !s.hides() {
-            s.add(r, "shape", id, "", .Vml)
+            s.add(r, "shape", id, "", .Vml)?
         } else if s.holder(r, r.depth()) is .Some(h) && h.role is .Object && s.items[h.item].id == "" {
+            s.count_label(r, id.len())?
             s.items[h.item].id = id.clone()
         },
         "textbox" => if s.holder(r, 1) is .Some(h) && h.role is .Vml { s.items[h.item].kind = "text_box" },
@@ -165,28 +180,25 @@ fn Scan.vml(mut s: Scan, r: Reader) {
     }
 }
 
-fn Scan.open(mut s: Scan, r: Reader) {
+fn Scan.open(mut s: Scan, r: Reader) fails { Fault } {
     let tag = r.tag()
     let id = value_of(tag, .None, "id")
     match tag.space {
-        .Word => s.word(r),
-        .Excel | .Excel14 | .Excel15 => s.sheet(r),
+        .Word => s.word(r)?,
+        .Excel | .Excel14 | .Excel15 => s.sheet(r)?,
         .ExcelFormula => if tag.local == "sqref" { s.text = "" },
-        .ThreadedComments => if tag.local == "threadedComment" { s.add(r, "threaded_comment", id, value_of(tag, .None, "ref"), .Plain) },
-        .PowerPointComments => if tag.local == "cm" || tag.local == "reply" { s.add(r, "threaded_comment", id, "", .Plain) },
+        .ThreadedComments => if tag.local == "threadedComment" { s.add(r, "threaded_comment", id, value_of(tag, .None, "ref"), .Plain)? },
+        .PowerPointComments => if tag.local == "cm" || tag.local == "reply" { s.add(r, "threaded_comment", id, "", .Plain)? },
         .PowerPoint => match tag.local {
-            "cm" => s.add(r, "comment", value_of(tag, .None, "idx"), value_of(tag, .None, "dt"), .Plain),
-            "control" => s.add(r, "form_control", value_of(tag, .None, "spid"), value_of(tag, .None, "name"), .Control),
-            _ => s.drawing(r),
+            "cm" => s.add(r, "comment", value_of(tag, .None, "idx"), value_of(tag, .None, "dt"), .Plain)?,
+            "control" => s.add(r, "form_control", value_of(tag, .None, "spid"), value_of(tag, .None, "name"), .Control)?,
+            _ => s.drawing(r)?,
         },
-        .Drawing | .Picture | .WordShape | .SheetDrawing | .Office14 => s.drawing(r),
+        .Drawing | .Picture | .WordShape | .SheetDrawing | .Office14 => s.drawing(r)?,
         .Drawing14 => if tag.local == "compatExt" && s.holder(r, r.depth()) is .Some(h) && h.role is .SheetShape { s.items[h.item].dropped = true },
         .WordDrawing => match tag.local {
-            "inline" | "anchor" => if !s.hides() { s.add(r, "shape", "", "", .Inline) },
-            "docPr" => if s.holder(r, 1) is .Some(h) && h.role is .Inline {
-                s.items[h.item].id = id.clone()
-                s.items[h.item].name = value_of(tag, .None, "name")
-            },
+            "inline" | "anchor" => if !s.hides() { s.add(r, "shape", "", "", .Inline)? },
+            "docPr" => if s.holder(r, 1) is .Some(h) && h.role is .Inline { s.label(r, h.item, id.clone(), value_of(tag, .None, "name"))? },
             _ => {},
         },
         .Chart => if tag.local == "chart" && tag.attr(.DocumentRelationships, "id") != "" && s.holder(r, r.depth()) is .Some(h) && h.role is .Frame | .Inline {
@@ -196,15 +208,19 @@ fn Scan.open(mut s: Scan, r: Reader) {
             s.anchors.push("${if tag.local == "timeslicer" { "timeline" } else { "slicer" }} ${tag.attr(.None, "name")}")
             if s.holder(r, r.depth()) is .Some(h) && h.role is .Frame { s.items[h.item].dropped = true }
         },
-        .Vml => if s.format is .Word { s.vml(r) },
+        .Vml => if s.format is .Word { s.vml(r)? },
         _ => {},
     }
 }
 
-fn Scan.close(mut s: Scan, r: Reader) {
+fn Scan.close(mut s: Scan, r: Reader) fails { Fault } {
     if r.tag().named(.Excel, "author") { s.authors.push(s.text.clone()) }
-    if r.tag().named(.ExcelFormula, "sqref") {
-        for i in s.unplaced..s.items.len() { s.items[i].id = s.text.trim() }
+    if r.tag().named(.ExcelFormula, "sqref") && (r.inside(1, .Excel14, "conditionalFormatting") || r.inside(1, .Excel14, "dataValidation") || r.inside(1, .Excel14, "sparkline")) {
+        let range = s.text.trim()
+        for i in s.unplaced..s.items.len() {
+            s.count_label(r, range.len())?
+            s.items[i].id = range.clone()
+        }
         s.unplaced = s.items.len()
     }
     let .Some(h) = s.holder(r, 0) else { return }
@@ -218,12 +234,12 @@ fn Scan.close(mut s: Scan, r: Reader) {
 }
 
 /// The ids in `outside` link to no part, so they break no item.
-fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, move data: Vec<u8>) fails { Fault } {
+fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, mut label_bytes: u64, move data: Vec<u8>) fails { Fault } {
     let ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..p.links.len() {
         if !ids.contains(p.links[i].id) { ids.insert(p.links[i].id.clone(), i) }
     }
-    let s = Scan { format }
+    let s = Scan { format, label_bytes }
     let reader = Reader.new(p.name, move data)?
     while true {
         let event = reader.next()?
@@ -233,7 +249,7 @@ fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, move dat
             .Open => {
                 // It names the pivot table that is selected, and does not use the part.
                 if reader.tag().named(.Excel, "pivotSelection") { continue }
-                if !repeats { s.open(reader) }
+                if !repeats { s.open(reader)? }
                 for a in reader.tag().attributes {
                     if !(a.space is .DocumentRelationships) || a.value == "" { continue }
                     let target: Option<u64> = .None
@@ -246,7 +262,7 @@ fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, move dat
                     if target is .Some(t) { s.refs.push(t) } else if !outside.contains(a.value) && s.holder(reader, reader.depth()) is .Some(h) { s.items[h.item].whole = false }
                 }
             },
-            .Close => if !repeats { s.close(reader) },
+            .Close => if !repeats { s.close(reader)? },
             .Text { text } => if !repeats && (reader.tag().named(.Excel, "author") || reader.tag().named(.ExcelFormula, "sqref")) { s.text.push(text) },
             .End => {},
         }
@@ -256,6 +272,7 @@ fn Piece.scan(mut p: Piece, format: Format, outside: std.BTreeSet<str>, move dat
     p.refs = s.refs
     p.anchors = s.anchors
     p.scanned = true
+    label_bytes = s.label_bytes
 }
 
 fn Inventory.read(file: Opened, format: Format) -> Inventory fails { Fault } {
@@ -274,33 +291,40 @@ fn Inventory.read(file: Opened, format: Format) -> Inventory fails { Fault } {
     let reached = Vec.filled(count + 1, false)
     reached[count] = true
     let queue: Vec<u64> = [count]
+    let label_bytes: u64 = 0
     let next: u64 = 0
     while next < queue.len() {
         let i = queue[next]
         next += 1
         let outside: std.BTreeSet<str> = std.BTreeSet.new()
-        if names.contains(same_name(rels_of(pieces[i].name))) {
-            for r in package.relationships(pieces[i].name)? {
+        if names.get_cloned(same_name(rels_of(pieces[i].name))) is .Some(rels) {
+            let found = package.links_at(rels, pieces[i].name)?
+            outside = found.outside
+            for r in found.inside {
                 let target = names.get_cloned(same_name(r.target))
-                pieces[i].links.push(Link { id: r.id.clone(), kind: r.kind[(std.text.rfind(r.kind, "/") ?? 0) + 1..].clone(), target })
+                let address = "/${r.kind}"
+                let kind = address[(std.text.rfind(address, "/") ?? 0) + 1..].clone()
                 if target is .Some(t) && !reached[t] {
                     reached[t] = true
+                    pieces[t].kind = kind.clone()
                     queue.push(t)
                 }
+                pieces[i].links.push(Link { id: r.id.clone(), kind, target })
             }
-            for id in package.outside_links(pieces[i].name)? { outside.insert(id.clone()) }
         }
-        if is_xml[i] { pieces[i].scan(format, outside, package.read_xml(i)?)? }
+        if is_xml[i] { pieces[i].scan(format, outside, mut label_bytes, package.read_xml(i)?)? }
     }
     Inventory { format, main: file.roots[0].index, pieces }
 }
 
-/// The relationship kinds that count only when the source part's XML names their id. The others are implied.
+fn link_key(source: Piece, link: Link) -> str { "${source.kind}\0${link.kind}" }
+
+/// The `link_key`s of the links that count only when the source part's XML names their id. The others are implied.
 fn Inventory.named_kinds(inv: Inventory) -> std.BTreeSet<str> {
     let kinds: std.BTreeSet<str> = std.BTreeSet.new()
     for piece in inv.pieces {
         for link in piece.links {
-            if link.seen { kinds.insert(link.kind.clone()) }
+            if link.seen { kinds.insert(link_key(piece, link)) }
         }
     }
     kinds
@@ -319,11 +343,10 @@ fn Inventory.mark_live(mut inv: Inventory, named: std.BTreeSet<str>) {
         for i in 0..inv.pieces[source].links.len() {
             let link = inv.pieces[source].links[i].clone()
             let .Some(target) = link.target else { continue }
-            if inv.pieces[source].scanned && !link.used && named.contains(link.kind) { continue }
+            if inv.pieces[source].scanned && !link.used && named.contains(link_key(inv.pieces[source], link)) { continue }
             inv.pieces[target].sources.push(source)
             if inv.pieces[target].live { continue }
             inv.pieces[target].live = true
-            inv.pieces[target].kind = link.kind
             queue.push(target)
         }
     }

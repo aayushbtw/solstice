@@ -284,6 +284,70 @@ test "a dropped calculation chain and a changed VML part are named as not checke
     assert [n.part.clone() for n in r.not_checked if n.part != ""] == ["xl/calcChain.xml", "xl/drawings/vmlDrawing1.vml"]
 }
 
+test "a link whose type holds no slash is read" {
+    for kind in ["", "é", "notes"] {
+        let old = word_parts()
+        old.push(part("word/odd.xml", "<odd/>"))
+        let odd = "<Relationship Id=\"odd\" Type=\"$kind\" Target=\"odd.xml\"/>"
+        let macros = link("macros", "vbaProject", "vbaProject.bin")
+        check_cuts(swap(old, W_RELS, macros, "$macros$odd"), [(W_RELS, odd, "part|word/odd.xml||$kind")])?
+    }
+}
+
+test "a threaded comment is known by its id when rows are inserted above it" {
+    let path = "xl/threadedComments/threadedComment1.xml"
+    let old = swap(excel_parts(), path, "ref=\"A1\" id=\"{2}\"", "ref=\"A2\" id=\"{2}\"")
+    let moved = swap(swap(old, path, "ref=\"A2\"", "ref=\"A3\""), path, "ref=\"A1\"", "ref=\"A2\"")
+    std.r#test.assert_eq_str("moved", losses(old, moved)?, "")
+    std.r#test.assert_eq_str("moved and cut", losses(old, swap(moved, path, "<threadedComment ref=\"A2\" id=\"{1}\"/>", ""))?, "threaded_comment|$path|{1}|A1")
+    std.r#test.assert_eq_str("replaced, no name", losses(powerpoint_parts(), swap(powerpoint_parts(), P_MODERN, P_REPLY, "<p188:reply id=\"{3}\"/>"))?, "threaded_comment|$P_MODERN|{2}|")
+}
+
+test "an item without a name that gets a new id is not lost, and one with a name is" {
+    let word = word_parts()
+    let renumbered = swap(swap(word, W_MAIN, "\"mast\"", "\"mast2\""), W_MAIN, "\"flag\"", "\"flag2\"")
+    std.r#test.assert_eq_str("VML", losses(word, renumbered)?, "")
+    std.r#test.assert_eq_str("VML cut", losses(word, swap(renumbered, W_MAIN, W_VML_BOX.replace("flag", "flag2"), ""))?, "text_box|$W_MAIN|flag|")
+    let book = swap(excel_parts(), "xl/comments1.xml", "<author>Bo</author>", "<author/>")
+    std.r#test.assert_eq_str("comment", losses(book, swap(book, "xl/comments1.xml", "\"B2\"", "\"B3\""))?, "")
+    std.r#test.assert_eq_str("named", losses(book, swap(book, X_DRAWING, "id=\"2\" name=\"Arrow\"", "id=\"22\" name=\"\""))?, "shape|$X_DRAWING|2|Arrow")
+}
+
+test "a file whose items would copy too many label bytes exits 2" {
+    let long = "A1:A9 ".repeat(175_000)
+    let rules = "<conditionalFormatting sqref=\"$long\">${X_RULE.repeat(40)}</conditionalFormatting>"
+    let later = "<x14:conditionalFormatting>${X_RULE14.repeat(100)}<xm:sqref>$long</xm:sqref></x14:conditionalFormatting>"
+    let comments = sheet_part("xl/comments1.xml", "comments", "<authors><author>$long</author></authors><commentList>${"<comment ref=\"A1\" authorId=\"0\"/>".repeat(40)}</commentList>")
+    let cases: Vec<(str, str, Vec<testdata.Part>)> = [("rules", rules.replace(X_RULE, X_RULE.repeat(3)), []), ("later rules", later, []), ("two parts", rules, [comments])]
+    for (label, sheet, more) in cases {
+        let parts = without_parts(excel_parts(), [X_SHEET, "xl/comments1.xml"])
+        parts.push(sheet_part(X_SHEET, "worksheet", sheet))
+        parts.append_move(more.clone())
+        std.r#test.assert_eq_str(label, losses(parts, parts)?, "exit 2: old cannot be read. The names and ranges of the items in the file take more than 67108864 bytes in total, which is the limit.")
+    }
+}
+
+test "a link kind that a slide names is still implied by the presentation" {
+    let rels = "ppt/_rels/presentation.xml.rels"
+    let macros = link("macros", "vbaProject", "vbaProject.bin")
+    let implied = link("tide", "customXml", "../customXml/item2.xml")
+    let old = deck_parts([("<p:custDataLst><p:custData r:id=\"data\"/></p:custDataLst>", link("data", "customXml", "../../customXml/item1.xml"))], [part("customXml/item1.xml", "<kite/>"), part("customXml/item2.xml", "<tide/>")])
+    check_cuts(swap(old, rels, macros, "$macros$implied"), [(rels, implied, "part|customXml/item2.xml||customXml")])?
+}
+
+test "the range of an ignored error is not that of the item before it" {
+    let last = "<dataValidation sqref=\"D2\"/>"
+    let sheet = swap(excel_parts(), X_SHEET, "</dataValidations>", "</dataValidations><x14:ignoredErrors><x14:ignoredError><xm:sqref>Z1</xm:sqref></x14:ignoredError></x14:ignoredErrors>")
+    check_cuts(sheet, [(X_SHEET, last, "data_validation|$X_SHEET|D2|none")])?
+}
+
+test "a lost slide is listed when a lost shape linked to it" {
+    let jump = p_item("sp", "2", "Jump", "<a:hlinkClick r:id=\"next\"/>")
+    let next = link("next", "slide", "slide2.xml")
+    let old = deck_parts([(jump.clone(), next), (p_item("sp", "2", "Kite", ""), "")], [])
+    std.r#test.assert_eq_str("slide", losses(old, deck_parts([("", "")], []))?, "shape|$P_SLIDE|2|Jump\npart|ppt/slides/slide2.xml||slide\nshape|ppt/slides/slide2.xml|2|Kite")
+}
+
 fn strict_parts(parts: Vec<testdata.Part>) -> Vec<testdata.Part> {
     let to = "http://purl.oclc.org/ooxml"
     [part(p.path, p.text.replace("$OPEN/officeDocument/2006", "$to/officeDocument").replace("$OPEN/drawingml/2006", "$to/drawingml").replace("$OPEN/wordprocessingml/2006", "$to/wordprocessingml").replace(SHEET_NS, "$to/spreadsheetml/main").replace(SLIDE_NS, "$to/presentationml/main")) for p in parts]
@@ -308,7 +372,7 @@ test "files that cannot be compared exit 2 and each reason is named" {
     assert both.exit == 2 && both.not_checked.len() == 2 && both.not_checked[1].part == "word/document.xml"
 }
 
-const DIFF_NOTE: str = "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to."
+const DIFF_NOTE: str = "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to. An item replaced by another with the same id or name counts as still there."
 
 test "the command prints text or JSON, and exits 2 for a missing file" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {

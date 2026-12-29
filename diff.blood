@@ -91,6 +91,9 @@ fn Inventory.item(inv: Inventory, s: Spot) -> view Item { inv.pieces[s.part].ite
 /// `scope` names the pair of parts that the item must stay in. Items of all parts without a partner share one.
 priv fn item_key(scope: str, item: Item, by_id: bool, by_name: bool) -> str {
     if by_id != by_name && (if by_id { item.id } else { item.name }) == "" { return "" }
+    // Its name is its cell, which moves when a row is inserted.
+    if !by_id && item.kind == "threaded_comment" { return "" }
+    if !by_id && !by_name && item.name != "" { return "" }
     "$scope\0${item.kind}\0${if by_id { item.id } else { "" }}\0${if by_name { item.name } else { "" }}"
 }
 
@@ -98,7 +101,7 @@ fn pair_items(old: Inventory, new: Inventory, parts: Pairs, olds: Vec<Spot>, new
     let pairs = Pairs.new(olds.len(), news.len())
     let old_scopes = [if parts.partner[s.part] is .Some(i) { "$i" } else { "" } for s in olds]
     let new_scopes = [if parts.taken[s.part] { "${s.part}" } else { "" } for s in news]
-    for (by_id, by_name) in [(true, true), (false, true), (true, false)] {
+    for (by_id, by_name) in [(true, true), (false, true), (true, false), (false, false)] {
         let old_keys = [item_key(old_scopes[i], old.item(olds[i]), by_id, by_name) for i in 0..olds.len()]
         let new_keys = [item_key(new_scopes[i], new.item(news[i]), by_id, by_name) for i in 0..news.len()]
         for (old_whole, new_whole) in [(true, true), (false, false), (false, true)] {
@@ -122,7 +125,7 @@ fn used_by_lost(old: Inventory, spots: Vec<Spot>, items: Pairs) -> Vec<bool> {
         let item = old.item(spots[i])
         for at in std.num.max(done, item.from)..std.num.max(done, item.to) {
             let target = old.pieces[part].refs[at]
-            used[target] = true
+            used[target] = old.pieces[target].kind != "slide"
             if old.pieces[target].kind == "diagramData" { diagrams[part] = true }
         }
         done = std.num.max(done, item.to)
@@ -140,7 +143,7 @@ fn compare_inventories(before: str, old: Inventory, after: str, new: Inventory) 
     let items = pair_items(old, new, parts, spots, new.spots())
     let used = used_by_lost(old, spots, items)
     let lost: Vec<Lost> = []
-    let not_checked: Vec<NotChecked> = [NotChecked { check: "diff", reason: "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to." }]
+    let not_checked: Vec<NotChecked> = [NotChecked { check: "diff", reason: "Solstice does not compare text, cell values, formulas, formatting, external links, content controls, the ranges and settings of items that are still there, or parts that nothing links to. An item replaced by another with the same id or name counts as still there." }]
     let next: u64 = 0
     for i in 0..old.pieces.len() {
         if !old.pieces[i].live { continue }
