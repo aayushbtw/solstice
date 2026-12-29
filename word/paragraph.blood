@@ -1,0 +1,18 @@
+namespace solstice
+
+priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } {
+    open_element(mut w.x, "w:p", [])?
+    if style is .None && !w.pending_page_break { return }
+    open_element(mut w.x, "w:pPr", [])?
+    if style is .Some(id) { leaf(mut w.x, "w:pStyle", [("w:val", id.clone())])? }
+    if w.pending_page_break { leaf(mut w.x, "w:pageBreakBefore", [])? }
+    w.pending_page_break = false
+    close_element(mut w.x)
+}
+
+priv fn write_paragraph(mut w: WordWriter, block: solstice.word.ParagraphBlock) fails { Refused } {
+    open_paragraph(mut w, .None)?
+    write_runs(mut w, block.text)?
+    close_element(mut w.x)
+    w.counts.paragraphs += 1
+}

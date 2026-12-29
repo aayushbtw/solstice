@@ -1,6 +1,7 @@
 namespace solstice.testdata
 
 pub const ROOT: str = "testdata/word"
+pub const BUILD_ROOT: str = "testdata/build"
 
 const DOCUMENT: str = "word/document.xml"
 const DOCUMENT_RELS: str = "word/_rels/document.xml.rels"
@@ -750,11 +751,26 @@ pub fn files() -> Vec<File> fails { zip.Error, std.json.Bad } {
     out
 }
 
-pub fn main() fails { zip.Error, std.json.Bad, std.sys.IoError, std.NotFound } {
+fn build_all() -> str needs { std.sys.Fs } fails { std.sys.IoError, solstice.BadArguments } {
+    let failed = ""
+    for entry in std.sys.Fs.list(BUILD_ROOT)? {
+        if !entry.name.ends_with(".json") { continue }
+        let path = "$BUILD_ROOT/${entry.name}"
+        let output = solstice.build_command([path.clone(), "-o", path.replace(".json", ".docx")])?
+        if output.exit != 0 { failed.push(output.text) }
+    }
+    failed
+}
+
+pub fn main() -> u8 fails { zip.Error, std.json.Bad, std.sys.IoError, std.NotFound, solstice.BadArguments } {
     provide { std.sys.Host } {
         for file in files()? {
             std.sys.Fs.make_dir_all(std.path.parent(file.path)?)?
             std.sys.Fs.write(file.path, file.data)?
         }
+        let failed = build_all()?
+        if failed == "" { return 0 }
+        std.sys.Stdio.eprintln(failed)
+        1
     }
 }

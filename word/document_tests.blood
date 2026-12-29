@@ -90,6 +90,8 @@ test "language must be a well-formed tag of a language that runs from left to ri
         Row { json: r#""sd-Arab-IN""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "sd-Arab-IN" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "sd-Latn-IN"."# },
         Row { json: r#""pa-Guru-PK""#, want: "" },
         Row { json: r#""pa""#, want: "" },
+        Row { json: r#""en-GB-x-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcd""#, want: "" },
+        Row { json: r#""en-GB-x-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcde""#, want: r#"bad_value language Word takes at most 84 characters here, and this language tag has 85. | Write "language": "en-GB" instead."# },
         Row { json: r#""sd-IN""#, want: "" },
         Row { json: r#""acy""#, want: "" },
         Row { json: r#""pga""#, want: "" },

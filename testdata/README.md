@@ -80,3 +80,7 @@ The cases are a table in [`generate.blood`](generate.blood). Do not edit the fil
 	```
 
 3. Run `blood test`. It fails if a file in `word` is missing, changed, or not in the table.
+
+## Built files
+
+`build` holds one description per file, `<name>.json`, and the `<name>.docx` that `solstice build` makes from it. Both must have the same name. To add or change one, edit the `.json` file and run the command above. `blood test` fails if a `.docx` is missing or differs from what `build` makes, or if it does not pass every file check.

@@ -1,0 +1,42 @@
+namespace solstice
+
+/// Writes text, with each line break as a `w:br`. Word drops spaces at the ends of a `w:t` that does not ask to keep them.
+priv fn write_lines(mut x: XmlWriter, text: str) fails { Refused } {
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if i > 0 { leaf(mut x, "w:br", [])? }
+        if lines[i] == "" { continue }
+        let keeps_spaces: Vec<(str, str)> = if lines[i].starts_with(" ") || lines[i].ends_with(" ") { [("xml:space", "preserve")] } else { [] }
+        open_element(mut x, "w:t", keeps_spaces)?
+        write_text(mut x, lines[i])?
+        close_element(mut x)
+    }
+}
+
+priv fn write_span(mut w: WordWriter, span: solstice.word.Span) fails { Refused } {
+    open_element(mut w.x, "w:r", [])?
+    if span != (solstice.word.Span { text: span.text.clone() }) {
+        open_element(mut w.x, "w:rPr", [])?
+        if span.code {
+            w.use_font(CODE_FONT)
+            leaf(mut w.x, "w:rStyle", [("w:val", "HTMLCode")])?
+        }
+        for (on, name) in [(span.bold, "w:b"), (span.bold, "w:bCs"), (span.italic, "w:i"), (span.italic, "w:iCs"), (span.strike, "w:strike")] { if on { leaf(mut w.x, name, [])? } }
+        match span.script {
+            .Baseline => {},
+            .Superscript => leaf(mut w.x, "w:vertAlign", [("w:val", "superscript")])?,
+            .Subscript => leaf(mut w.x, "w:vertAlign", [("w:val", "subscript")])?,
+        }
+        close_element(mut w.x)
+    }
+    write_lines(mut w.x, span.text)?
+    close_element(mut w.x)
+}
+
+priv fn write_runs(mut w: WordWriter, text: Vec<solstice.word.Inline>) fails { Refused } {
+    for item in text {
+        match item {
+            .Span(span) => write_span(mut w, span)?,
+        }
+    }
+}

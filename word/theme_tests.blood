@@ -53,6 +53,7 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Heading1|heading 1|Normal|Normal|9|0|next lines", "paragraph Heading2|heading 2|Normal|Normal|9|1|next lines",
         "paragraph Heading3|heading 3|Normal|Normal|9|2|next lines", "paragraph Heading4|heading 4|Normal|Normal|9|3|next lines",
         "paragraph Caption|caption|Normal|Normal|35||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
+        "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]
     for theme in THEMES {
         let b = built(theme, "en-GB", .None)?
@@ -85,10 +86,11 @@ test "titles and headings use the major fonts, other text the minor ones, and ea
     for (theme, font) in [(solstice.word.Theme.Clean, "Calibri"), (solstice.word.Theme.Classic, "Georgia")] {
         let b = built(theme, "en-GB", .None)?
         std.r#test.assert_eq_str("theme fonts", std.text.join([b.value(s, "typeface") for s in b.all("a:latin")], ", "), "$font, $font")
-        std.r#test.assert_eq_str("font table", std.text.join([b.value(s, "w:name") for s in b.all("w:font")], ", "), font)
+        std.r#test.assert_eq_str("font table", std.text.join([b.value(s, "w:name") for s in b.all("w:font")], ", "), "$font, Consolas")
         let users: Vec<str> = []
         for s in b.all("w:rFonts") {
             let id = b.value(b.parent(b.parent(s)), "w:styleId")
+            if id == "HTMLCode" { continue }
             let set = if id == "" { "minor" } else { "major" }
             users.push(id)
             assert b.node(s).attributes.len() == 4
@@ -97,6 +99,19 @@ test "titles and headings use the major fonts, other text the minor ones, and ea
             }
         }
         assert users == ["", "Title", "Heading1", "Heading2", "Heading3", "Heading4"]
+    }
+}
+
+test "code has its own font, a light fill and no size, so that it can stand in a heading" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        let .Some(style) = style_with_id(b, "HTMLCode", "character") else { fail std.NotFound {} }
+        let .Some(look) = b.child(style, "w:rPr") else { fail std.NotFound {} }
+        assert [b.parts[look.part].nodes[n].name.clone() for n in b.node(look).children] == ["w:rFonts", "w:noProof", "w:shd"]
+        for name in ["w:ascii", "w:hAnsi", "w:cs"] { std.r#test.assert_eq_str(name, value_under(b, look, ["w:rFonts"], name), "Consolas") }
+        std.r#test.assert_eq_str("fill", value_under(b, look, ["w:shd"], "w:fill"), theme_color(b, value_under(b, look, ["w:shd"], "w:themeFill")))
+        let font = b.all("w:font")[1]
+        assert b.val(font, "w:family") == "modern" && b.val(font, "w:pitch") == "fixed" && b.val(font, "w:panose1") == "020B0609020204030204"
     }
 }
 

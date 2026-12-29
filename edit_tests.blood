@@ -218,7 +218,7 @@ test "links to IN are refused, and a link to another file is replaced" {
             let why = try { edit_command(args)?.text } catch { BadArguments { why, .. } => why }
             std.r#test.assert_eq_str(name, why, "$path/$name is the input file. Give -o another name.")
         }
-        let mode = check_paths(Job { file: "$path/in", out: "$path/away", requests: [] })?
+        let mode = check_paths("$path/in", "$path/away", EDIT_USAGE)?
         assert finish_book("$path/away", [1], [], mode)?.written
         assert std.sys.Fs.stat("$path/away")?.kind is .File && std.sys.Fs.read("$path/other")? == b"old".to_vec()
     }
@@ -231,7 +231,7 @@ test "OUT gets the permissions of IN, and its owner can write it" {
         for (name, before, after) in [("private", 0o600u32, 0o600u16), ("locked", 0o444u32, 0o600u16)] {
             let file = "${dir.path()}/$name"
             std.sys.AtomicFile.commit(std.sys.AtomicFile.create(file, before)?)?
-            let mode = check_paths(Job { file: file.clone(), out: "$file.out", requests: [] })?
+            let mode = check_paths(file, "$file.out", EDIT_USAGE)?
             assert finish_book("$file.out", [1], [], mode)?.written
             let got = std.sys.Fs.stat("$file.out")?.mode & 0o777
             assert if name == "private" { got == after } else { got & after == after && got & 0o133 == 0 }

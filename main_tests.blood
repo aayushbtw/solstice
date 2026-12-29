@@ -67,7 +67,7 @@ test "a file that is not there exits 2 and says that no check ran" {
 test "bad arguments exit 2 with the reason and the usage on stderr" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         let check = "usage: solstice check FILE.docx [--json]\n"
-        let all = "${check}usage: solstice edit IN -o OUT (--replace OLD NEW | --set KEY VALUE)... [--slide N] [--json]\nusage: solstice diff BEFORE AFTER [--json]\n"
+        let all = "${check}usage: solstice edit IN -o OUT (--replace OLD NEW | --set KEY VALUE)... [--slide N] [--json]\nusage: solstice diff BEFORE AFTER [--json]\nusage: solstice build IN.json -o OUT.docx [--json]\n"
         let bad: Vec<(Vec<str>, str)> = [
             ([], "No command was given.\n$all"), (["report.docx"], "There is no command report.docx.\n$all"), (["fix\n", "a.docx"], "There is no command fix\\n.\n$all"),
             (["check"], "check needs one file, not 0.\n$check"), (["check", "--fix"], "There is no option --fix.\n$check"),
