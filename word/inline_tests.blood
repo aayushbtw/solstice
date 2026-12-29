@@ -58,7 +58,7 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
     let count: u64 = 0
     let before = if value_at(d, d.root(), "content") is .Some(content) { written(d, value_at(d, d.root(), "content[0].text") ?? content) } else { "" }
     for m in d.mistakes() {
-        for lead in ["like this: ", "in place of this one: ", "in its place: ", "Take it out: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write "] {
+        for lead in ["like this: ", "in place of this one: ", "in its place: ", "rest of the text: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write "] {
             let .Some(json) = shown_after(m.fix, lead) else { continue }
             if m.fix.contains("Write that part like this: ") { continue }
             let .Some(v) = (if lead == "in place of this one: " { value_at(d, d.root(), "content[0]") } else { value_at(d, d.root(), m.at) }) else { continue }
@@ -91,6 +91,9 @@ test "text that is no Markdown is accepted" {
         Row { json: r#""x**2 + y**2""#, want: "" },
         Row { json: r#""(a)**n + (b)**n""#, want: "" },
         Row { json: r#""**kwargs and *args, **opts""#, want: "" },
+        Row { json: r#""Call f(*args, **kwargs) and then g(**kwargs).""#, want: "" },
+        Row { json: r#""[\"**/*.ts\", \"**/*.js\"]""#, want: "" },
+        Row { json: r#""(**/*.ts) or (**/*.js)""#, want: "" },
         Row { json: r#""Exclude **/node_modules/** and **/dist/** from the build.""#, want: "" },
         Row { json: r#""Sales grew by 12%**, costs by 8%**.""#, want: "" },
         Row { json: r#""Adults pay 12 €**, children pay 6 €**.""#, want: "" },
@@ -126,15 +129,15 @@ test "characters, empty text and empty lines that no text may hold are refused" 
         Row { json: r#""C:\temp""#, want: r#"bad_text content[0].text "text" holds a tab. | Write a space in its place: "C: emp". If it stands for a backslash and the letter t, write \\t."# },
         Row { json: r#"["a\tb", {"text": "c\td"}]"#, want: r#"bad_text content[0].text[0] This item holds a tab. | Write a space in its place: "a b". If it stands for a backslash and the letter t, write \\t.
 bad_text content[0].text[1].text "text" holds a tab. | Write a space in its place: "c d". If it stands for a backslash and the letter t, write \\t."# },
-        Row { json: r#""North\bwall""#, want: r#"bad_text content[0].text "text" holds a backspace. | Take it out. If it stands for a backslash and the letter b, write \\b."# },
-        Row { json: r#""C:\files""#, want: r#"bad_text content[0].text "text" holds a form feed. | Take it out. If it stands for a backslash and the letter f, write \\f."# },
+        Row { json: r#""North\bwall""#, want: r#"bad_text content[0].text "text" holds a backspace. | Take that character out and keep the rest of the text. If it stands for a backslash and the letter b, write \\b."# },
+        Row { json: r#""C:\files""#, want: r#"bad_text content[0].text "text" holds a form feed. | Take that character out and keep the rest of the text. If it stands for a backslash and the letter f, write \\f."# },
         Row { json: r#""C:\reports""#, want: r#"bad_text content[0].text "text" holds a carriage return. | Write \n in its place for a line break. If it stands for a backslash and the letter r, write \\r."# },
-        Row { json: r#""North\u0001wall\u007f""#, want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take it out.
-bad_text content[0].text "text" holds the control character U+007F. | Take it out."# },
+        Row { json: r#""North\u0001wall\u007f""#, want: r#"bad_text content[0].text "text" holds the control character U+0001. | Take that character out and keep the rest of the text: "Northwall".
+bad_text content[0].text "text" holds the control character U+007F. | Take that character out and keep the rest of the text: "Northwall"."# },
         Row { json: r#""Wall\u0092s\u0085""#, want: r#"bad_text content[0].text "text" holds the control character U+0092. | It often stands for a quote mark or a dash that was read wrongly. Write that character in its place, or take it out.
 bad_text content[0].text "text" holds the line separator U+0085. | Write \n in its place for a line break."# },
-        Row { json: r#""North\uffffwall\ufffe""#, want: r#"bad_text content[0].text "text" holds U+FFFF, which is not a character. | Take it out.
-bad_text content[0].text "text" holds U+FFFE, which is not a character. | Take it out."# },
+        Row { json: r#""North\uffffwall\ufffe""#, want: r#"bad_text content[0].text "text" holds U+FFFF, which is not a character. | Take that character out and keep the rest of the text: "Northwall".
+bad_text content[0].text "text" holds U+FFFE, which is not a character. | Take that character out and keep the rest of the text: "Northwall"."# },
         Row { json: r#""\u000b""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
         Row { json: r#"["North", "\u0001"]"#, want: r#"bad_text content[0].text[1] This item holds no text. | Write text in it, or take its item out of the list."# },
         Row { json: r#""\u200b\ufeff\u00ad""#, want: r#"bad_text content[0].text "text" holds no text. | The theme sets the space between blocks, so leave out this block. If it should say something, write its text."# },
@@ -170,7 +173,7 @@ markdown content[0].text "text" holds Markdown, which would print with its marks
         Row { json: r#######""###### Gate""#######, want: r#######"markdown content[0].text "text" holds Markdown, which would print with its marks: "###### Gate". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Gate"}. To print the marks as they are, write [{"text": "###### Gate"}]."####### },
         Row { json: r##"["# Findings\n", "The wall"]"##, want: r##"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "# Findings". | Write this line as a block of its own: {"type": "heading", "level": 1, "text": "Findings"}. Put the lines before and after it in paragraph blocks. To print the marks as they are, write {"text": "# Findings\n"}."## },
         Row { json: r##"["# The ", {"text": "north"}]"##, want: r##"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "# The ". | Write this line as a heading block of its own, such as {"type": "heading", "level": 1, "text": "Findings"}. Put the lines before and after it in paragraph blocks. To print the marks as they are, write {"text": "# The "}."## },
-        Row { json: r#""- Close the gate\n- **Drain** it""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close the gate". | To print it with this mark, write [{"text": "- Close the gate\n- **Drain** it"}]."# },
+        Row { json: r#""- Close the gate\n- **Drain** it""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "- Close the gate". | Write it like this: [{"text": "- Close the gate\n- "}, {"text": "Drain", "bold": true}, " it"]. To print the marks as they are, write [{"text": "- Close the gate\n- **Drain** it"}]."# },
         Row { json: r#""* Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "* Close". | To print it with this mark, write [{"text": "* Close"}]."# },
         Row { json: r#""• Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "• Close". | To print it with this mark, write [{"text": "• Close"}]."# },
         Row { json: r#""> Close""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "> Close". | To print it with this mark, write [{"text": "> Close"}]."# },
@@ -296,7 +299,7 @@ test "long text gets only the marked part, and the number of the others" {
         assert fixes.ends_with("Write that part like this: {\"text\": \"Drain\", \"bold\": true}. Put the text before and after it next to it, as strings in the same list in [ ].${row.1} To print the marks as they are, split the text and write that part as {\"text\": \"**Drain**\"}.")
     }
     let list = problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"- Drain\\n$long**now**\"}]}")?
-    assert list.ends_with("To print it with this mark, split the text and write that part as {\"text\": \"- Drain\"}. The text holds 1 more mark, which needs the same.")
+    assert list.ends_with("To print it with this mark, split the text and write that part as {\"text\": \"- Drain\"}. Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}.")
 }
 
 test "full corrections are shown until they add up to 40,000 characters" {

@@ -96,72 +96,51 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
     ]
 }
 
-// The headings that move with the refused one at `owner`: `level` becomes `to`, up to a heading of level `limit` or less.
+// A heading as written, and the level `to` that it has once every fix is followed. `above` is the depth of the one before it.
 @derive(Copy)
-priv struct Group { level: u64, to: u64, limit: u64, owner: u64 }
+priv struct Step { block: solstice.Value, at: solstice.Value, level: u64, to: u64, above: u64, is_wrong: bool }
 
-// A heading as written, and the level `to` that it has once every fix is followed.
-@derive(Copy)
-priv struct Step { block: solstice.Value, at: solstice.Value, level: u64, to: u64, is_wrong: bool, owner: Option<u64> }
-
-// `before` and `now` are the last level as written and as fixed. `sure` is false when a heading may have been missed.
-priv struct Outline { steps: Vec<Step> = [], groups: Vec<Group> = [], ranks: Vec<Rank> = [], before: u64 = 0, now: u64 = 0, sure: bool = true }
+// `sure` is false when a heading may have been missed.
+priv struct Outline { steps: Vec<Step> = [], ranks: Vec<Rank> = [], sure: bool = true }
 
 priv fn Outline.add(mut s: Outline, block: solstice.Value, at: solstice.Value, level: u64) {
-    while !s.groups.is_empty() && level <= s.groups[s.groups.len() - 1].limit { s.groups.truncate(s.groups.len() - 1) }
-    let is_wrong = s.sure && level > s.before + 1
-    if is_wrong { s.groups.push(Group { level, to: s.now + 1, limit: s.before + 1, owner: s.steps.len() }) }
-    let to = level
-    let owner: Option<u64> = .None
-    if !s.groups.is_empty() {
-        let top = s.groups.len() - 1
-        s.groups[top].level = std.num.min(s.groups[top].level, level)
-        to = s.groups[top].to + level - s.groups[top].level
-        owner = .Some(s.groups[top].owner)
-    }
-    s.steps.push(Step { block, at, level, to, is_wrong, owner })
-    s.ranks = [Rank { signs: level, level: to }]
-    s.before = level
-    s.now = to
+    let above = if s.ranks.is_empty() { Rank { signs: 0, level: 0 } } else { s.ranks[s.ranks.len() - 1] }
+    let skips = level > above.signs + 1
+    let to = if skips && !s.sure { level - (above.signs - above.level) } else { ranked(level, mut s.ranks) }
+    if skips && !s.sure { s.ranks.push(Rank { signs: level, level: to }) }
+    s.steps.push(Step { block, at, level, to, above: above.signs, is_wrong: skips && s.sure })
     s.sure = true
 }
 
 priv fn Outline.add_marked(mut s: Outline, block: solstice.Value, levels: Vec<u64>) {
     for level in levels {
-        while !s.groups.is_empty() && level < s.groups[s.groups.len() - 1].to { s.groups.truncate(s.groups.len() - 1) }
-        let less: u64 = 0
-        let owner: Option<u64> = .None
-        if !s.groups.is_empty() {
-            let group = s.groups[s.groups.len() - 1]
-            less = group.level - group.to
-            owner = .Some(group.owner)
-        }
-        s.steps.push(Step { block, at: block, level, to: level, is_wrong: false, owner })
-        s.before = level + less
-        s.now = level
+        s.steps.push(Step { block, at: block, level, to: level, above: 0, is_wrong: false })
         s.sure = true
     }
 }
 
 priv fn Outline.report(s: Outline, mut d: solstice.Description) {
-    for i in 0..s.steps.len() {
+    let i: u64 = 0
+    while i < s.steps.len() {
         let step = s.steps[i]
-        if !step.is_wrong { continue }
+        i += 1
+        if step.to == step.level { continue }
         let fix = "Write \"level\": ${step.to} instead."
-        let at = i + 1
-        while at < s.steps.len() && s.steps[at].owner is .Some(owner) && owner >= i {
-            let from = at
-            let less = s.steps[at].level - s.steps[at].to
-            while at < s.steps.len() && s.steps[at].owner == .Some(i) && s.steps[at].level - s.steps[at].to == less { at += 1 }
-            if at == from {
-                at += 1
-                continue
-            }
+        while i < s.steps.len() && !s.steps[i].is_wrong {
+            let from = i
+            let less = s.steps[i].level - s.steps[i].to
+            while i < s.steps.len() && !s.steps[i].is_wrong && s.steps[i].level - s.steps[i].to == less { i += 1 }
             if less == 0 { continue }
             let first = d.place(s.steps[from].block)
-            fix.push(if at == from + 1 { " Also take $less off the level of $first." } else { " Also take $less off the level of each heading from $first to ${d.place(s.steps[at - 1].block)}." })
+            fix.push(if i == from + 1 { " Also take $less off the level of $first." } else { " Also take $less off the level of each heading from $first to ${d.place(s.steps[i - 1].block)}." })
         }
-        let message = if i == 0 { "The first heading must be level 1, not ${step.level}." } else { "A heading of level ${step.level} cannot come right after one of level ${s.steps[i - 1].level}, because that skips a level." }
+        let message = if !step.is_wrong {
+            "The Markdown headings before this one count as headings, so its level must be ${step.to}, not ${step.level}."
+        } else if step.above == 0 {
+            "The first heading must be level 1, not ${step.level}."
+        } else {
+            "A heading of level ${step.level} cannot come right after one of level ${step.above}, because that skips a level."
+        }
         d.mistake(step.at, .HeadingOrder, message, fix)
     }
 }

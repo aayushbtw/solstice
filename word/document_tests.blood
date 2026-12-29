@@ -135,8 +135,8 @@ bad_value content[2] This page break comes right after another one, which would 
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 1, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of each heading from content[1] to content[2]."# },
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "paragraph", "text": "Dry."}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[1].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead. Also take 1 off the level of content[3]."# },
-        Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of each heading from content[2] to content[4].
-heading_order content[1].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead.
+heading_order content[1].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 2 instead. Also take 1 off the level of each heading from content[2] to content[4]."# },
         Row { json: r###""# Walls", "## North""###, want: r#"wrong_type content[0] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Walls"}.
 wrong_type content[1] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 2, "text": "North"}."# },
         Row { json: r#####"{"type": "heading", "level": 1, "text": "Walls"}, "### North", "### South", "#### Gate", "### East", "# Pier""#####, want: r#"wrong_type content[1] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 2, "text": "North"}.
@@ -148,7 +148,7 @@ wrong_type content[5] This item must be an object in { }, not text. | Write it a
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, "Dry.", {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1] This item must be an object in { }, not text. | Write it as a block: {"type": "paragraph", "text": "Dry."}.
 heading_order content[2].level A heading of level 4 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
         Row { json: r###"{"type": "paragraph", "text": "## Scope"}, {"type": "heading", "level": 3, "text": "Gate"}"###, want: r###"markdown content[0].text "text" holds Markdown, which would print with its marks: "## Scope". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Scope"}. To print the marks as they are, write [{"text": "## Scope"}].
-heading_order content[1].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."### },
+heading_order content[1].level The Markdown headings before this one count as headings, so its level must be 2, not 3. | Write "level": 2 instead."### },
         Row { json: r##""# Overview", {"type": "heading", "level": 2, "text": "Gate"}"##, want: r#"wrong_type content[0] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Overview"}."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph" or "page_break"."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"missing_field content[1] This paragraph needs the field "text". | Add "text": "The north wall is dry." with your own value.
@@ -227,6 +227,40 @@ test "following the fixes for headings gives a valid order for all sequences of 
         total *= 4
     }
     assert followed([2, 2, 3, 1])? == [1, 1, 2, 1] && followed([4, 3, 4])? == [1, 1, 2]
+}
+
+test "headings written at one depth stay at one level, as Markdown or not" {
+    let total: u64 = 8
+    for length in 1..=4 {
+        for code in 0..total {
+            let depths: Vec<u64> = []
+            let items: Vec<str> = []
+            let rest = code
+            for _ in 0..length {
+                let depth = rest % 4 + 1
+                depths.push(depth)
+                items.push(if rest % 8 < 4 { heading_json(depth) } else { "\"${"#".repeat(depth)} Findings\"" })
+                rest /= 8
+            }
+            let new = depths.clone()
+            let d = solstice.Description.parse("$BEFORE${std.text.join(items, ", ")}]}")?
+            read_document(mut d)
+            for m in d.mistakes() {
+                let steps = m.fix.split(" Also take ")
+                new[numbers(m.at)[0]] = if m.kind is .HeadingOrder { numbers(steps[0])[0] } else { numbers(shown_after(m.fix, "\"level\": ") ?? "")[0] }
+                for i in 1..steps.len() {
+                    let step = numbers(steps[i])
+                    for at in step[1]..=step[step.len() - 1] { new[at] = depths[at] - step[0] }
+                }
+            }
+            let is_kept = new[0] == 1
+            for i in 1..depths.len() {
+                is_kept = is_kept && if depths[i] > depths[i - 1] { new[i] == new[i - 1] + 1 } else if depths[i] == depths[i - 1] { new[i] == new[i - 1] } else { new[i] <= new[i - 1] }
+            }
+            std.r#test.assert_eq_str(std.text.join(items, ", "), if is_kept { "kept" } else { std.text.join(["$n" for n in new], " ") }, "kept")
+        }
+        total *= 8
+    }
 }
 
 priv struct Item { json: str, lines: Vec<str> = [], level: u64 = 0 }

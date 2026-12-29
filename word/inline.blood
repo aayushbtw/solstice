@@ -108,7 +108,7 @@ priv enum Flaw { Empty, EmptyLine, LineBreak, Char(u32), Mark(Mark, u64) }
 
 priv fn is_banned(c: u32) -> bool { c < ' ' && c != '\n' || c >= 0x7f && c <= 0x9f || c == 0xfffe || c == 0xffff }
 
-priv fn is_invisible(c: u32) -> bool { c >= 0x200b && c <= 0x200d || c == 0x2060 || c == 0xfeff || c == 0xad }
+priv fn is_invisible(c: u32) -> bool { c >= 0x200b && c <= 0x200f || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c == 0xad || c == 0x180e || c == 0x3164 }
 
 priv fn is_shown(c: std.text.Char) -> bool { !std.text.is_whitespace(c) && !is_banned(c) && !is_invisible(c) }
 
@@ -136,10 +136,8 @@ priv fn heading_signs(line: str) -> u64 {
     if count <= 6 && count < line.len() && line.byte(count) == ' ' { count } else { 0 }
 }
 
-/// The level to write for the Markdown heading `line`, or 0 for another line. Headings with as many signs get the same level.
-priv fn marked_level(line: str, mut ranks: Vec<Rank>) -> u64 {
-    let signs = heading_signs(line)
-    if signs == 0 { return 0 }
+/// The level that a heading written at `signs` gets under `ranks`. Headings written at one depth beside each other stay beside each other.
+priv fn ranked(signs: u64, mut ranks: Vec<Rank>) -> u64 {
     let level: u64 = 1
     while !ranks.is_empty() && ranks[ranks.len() - 1].signs >= signs {
         level = std.num.min(signs, ranks[ranks.len() - 1].level)
@@ -148,6 +146,12 @@ priv fn marked_level(line: str, mut ranks: Vec<Rank>) -> u64 {
     if !ranks.is_empty() { level = std.num.max(level, std.num.min(4, ranks[ranks.len() - 1].level + 1)) }
     ranks.push(Rank { signs, level })
     level
+}
+
+/// The level to write for the Markdown heading `line`, or 0 for another line.
+priv fn marked_level(line: str, mut ranks: Vec<Rank>) -> u64 {
+    let signs = heading_signs(line)
+    if signs == 0 { 0 } else { ranked(signs, mut ranks) }
 }
 
 priv fn marked_levels(text: str, started: bool, mut ranks: Vec<Rank>) -> Vec<u64> {
@@ -229,6 +233,9 @@ priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
     let before = char_before(text, open)
     let is_free = std.text.is_whitespace(before) || is_one_of(before, "([{<\"'“‘„‚«‹「『（【《〈［｛")
     let next = char_at(text, after)
+    let last = char_before(text, at)
+    // The stars of `g(**kwargs)` or "**/*.js" open, so they cannot close.
+    if is_one_of(last, "([{") || is_one_of(last, "\"'") && (next == '/' || is_spaced(next)) { return false }
     is_named && !is_glob && !has_empty_line(words) && (!is_spaced(next) || is_free && std.text.is_alphabetic(next))
 }
 
@@ -514,9 +521,13 @@ priv fn Spot.fix_mark(s: Spot, m: Mark, more: u64, rule: TextRule, is_full: bool
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
     let has_headings = rule.line_marks && !marked_levels(p.span.text, s.line.start, mut ranks).is_empty()
-    if m.kind is .List && !has_headings { return "To print it with this mark, $keep.${if is_part { others } else { "" }}" }
+    let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
     let fix: Option<str> = if !is_short { .None } else if s.alone && rule.splits { rewritten(p, rule) } else if has_headings { .None } else {
         s.fitting(corrected(p, p.span.text, rule, s.line), rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json." } else { "Write this in its place: $json." } })
+    }
+    if m.kind is .List && !has_headings && (fix is .None || !has_styles) {
+        let styles = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}." } else if is_part { others } else { "" }
+        return "To print it with this mark, $keep.$styles"
     }
     "${fix ?? "${s.fix_part(m, rule)}$others"} To print the marks as they are, $keep."
 }
@@ -526,12 +537,12 @@ priv fn char_advice(c: u32, rule: TextRule) -> (str, str, str, bool) {
     match c {
         '\t' => ("a tab", "Write a space in its place", "t", true),
         '\r' => ("a carriage return", line_break, "r", false),
-        0x08 => ("a backspace", "Take it out", "b", false),
-        0x0c => ("a form feed", "Take it out", "f", false),
+        0x08 => ("a backspace", "Take that character out and keep the rest of the text", "b", false),
+        0x0c => ("a form feed", "Take that character out and keep the rest of the text", "f", false),
         0x0b | 0x85 => ("the line separator U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}", line_break, "", false),
-        0xfffe | 0xffff => ("U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}, which is not a character", "Take it out", "", true),
+        0xfffe | 0xffff => ("U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}, which is not a character", "Take that character out and keep the rest of the text", "", true),
         _ if c >= 0x80 => ("the control character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}", "It often stands for a quote mark or a dash that was read wrongly. Write that character in its place, or take it out", "", false),
-        _ => ("the control character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}", "Take it out", "", true),
+        _ => ("the control character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}", "Take that character out and keep the rest of the text", "", true),
     }
 }
 
@@ -553,7 +564,7 @@ priv fn Spot.report(s: Spot, mut d: solstice.Description, flaw: Flaw, rule: Text
         .Char(c) => {
             let (what, advice, letter, is_shown) = char_advice(c, rule)
             let clean = ""
-            for other in text.chars() { if other != c { clean.push_char(other) } else if c == '\t' { clean.push(" ") } }
+            for other in text.chars() { if other == '\t' { clean.push(" ") } else if !is_banned(other) || !char_advice(other, rule).3 { clean.push_char(other) } }
             let fix = if is_shown { s.advise(advice, if s.alone { clean.trim() } else { clean }, rule) } else { "$advice." }
             if letter != "" { fix.push(" If it stands for a backslash and the letter $letter, write \\\\$letter.") }
             d.mistake(at, .BadText, "$name holds $what.", fix)
