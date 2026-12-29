@@ -62,7 +62,12 @@ fn table_faults(b: Built) -> Vec<str> {
     for t in b.all("w:tbl") {
         let rows = b.children(t, "w:tr")
         let header: Option<NodeAt> = if rows.is_empty() { .None } else { b.under(rows[0], ["w:trPr", "w:tblHeader"]) }
-        if !(header is .Some(h) && solstice.word.is_on(b.value(h, "w:val"))) { out.push(b.fault(t, "the first row is not marked as a header row")) }
+        let is_marked = header is .Some(h) && solstice.word.is_on(b.value(h, "w:val"))
+        let root = b.parts[t.part].nodes[0].name.clone()
+        if root == "w:hdr" || root == "w:ftr" {
+            if rows.len() != 1 { out.push(b.fault(t, "a table in a header or footer has ${rows.len()} rows, not 1")) }
+            if is_marked { out.push(b.fault(t, "a table in a header or footer has a row that is marked as a header row")) }
+        } else if !is_marked { out.push(b.fault(t, "the first row is not marked as a header row")) }
         let columns = if b.child(t, "w:tblGrid") is .Some(g) { b.children(g, "w:gridCol").len() } else { 0 }
         for r in rows {
             let found = out.len()

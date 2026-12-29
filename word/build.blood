@@ -99,7 +99,8 @@ priv fn build_word(doc: solstice.word.Document, pictures: Pictures) -> BuiltWord
     open_element(mut w.x, "w:body", [])?
     if doc.show_title { write_title(mut w, doc)? }
     write_blocks(mut w, doc.content)?
-    write_section(mut w.x, doc.page)?
+    let references = add_page_texts(mut w, doc)?
+    write_section(mut w.x, doc.page, references)?
     if w.lost_link is .Some(id) { fail Fault { kind: .BadXml, part: "word/document.xml", why: "A link leads to the heading id \"$id\", which no heading has." } }
     w.not_checked.push(NotChecked { check: "fonts", reason: "The file uses ${std.text.join(w.fonts, " and ")}. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another." })
     let WordWriter { x, package, counts, not_checked, number_lists, addresses, notes, .. } = move w

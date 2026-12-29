@@ -3,7 +3,7 @@ namespace solstice
 const LINK_RUN: str = "<w:rStyle w:val=\"Hyperlink\"/>"
 
 fn doc_with(content: Vec<solstice.word.Block>) -> solstice.word.Document {
-    solstice.word.Document { title: "Kite club", show_title: false, subtitle: [], language: "en-GB", theme: .Clean, accent: .None, page: solstice.word.Page {}, content: content.clone() }
+    solstice.word.Document { title: "Kite club", show_title: false, subtitle: [], language: "en-GB", theme: .Clean, accent: .None, page: solstice.word.Page {}, header: .None, footer: .None, content: content.clone() }
 }
 
 fn paragraph_with(text: Vec<solstice.word.Inline>) -> solstice.word.Block { solstice.word.Block { starts_page: false, body: .Paragraph(solstice.word.ParagraphBlock { text: text.clone() }) } }

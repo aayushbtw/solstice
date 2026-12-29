@@ -57,6 +57,7 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Caption|caption|Normal|Normal|35||", "paragraph ListBullet|List Bullet|Normal|ListBullet|36||",
         "paragraph ListNumber|List Number|Normal|ListNumber|36||", "paragraph Quote|Quote|Normal|Normal|29||",
         "paragraph HTMLPreformatted|HTML Preformatted|Normal|Normal|99||", "paragraph FootnoteText|footnote text|Normal||99||", "table SolsticeTable|Solstice Table|TableNormal||99||",
+        "paragraph Header|header|Normal||99||", "paragraph Footer|footer|Normal||99||",
         "character FootnoteReference|footnote reference|DefaultParagraphFont||99||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
         "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]
@@ -142,7 +143,7 @@ test "colours come from the theme part, each name from its own slot" {
         for i in 1..=6 { slots.push(("accent$i", "a:accent$i")) }
         for (name, element) in slots { std.r#test.assert_eq_str(name, theme_color(b, name), slot_value(b, element)) }
         let colors = b.all("w:color")
-        assert colors.len() == 8
+        assert colors.len() == 10
         for s in colors { std.r#test.assert_eq_str(b.fault(s, "colour"), b.value(s, "w:val"), theme_color(b, b.value(s, "w:themeColor"))) }
     }
 }

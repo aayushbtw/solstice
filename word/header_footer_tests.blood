@@ -1,0 +1,132 @@
+namespace solstice
+
+const LONG_TEXT: str = "Report on the state of the harbour walls, the gates and the lights after the storms of the winter"
+
+fn runs_of(text: str) -> Vec<solstice.word.Inline> { if text == "" { Vec.new() } else { [text_item(text)] } }
+
+fn page_text(left: str, center: str, right: str) -> solstice.word.PageText {
+    solstice.word.PageText { left: runs_of(left), center: runs_of(center), right: runs_of(right) }
+}
+
+fn doc_between(header: Option<solstice.word.PageText>, footer: Option<solstice.word.PageText>, page: solstice.word.Page) -> solstice.word.Document {
+    solstice.word.Document { header: header.clone(), footer: footer.clone(), page, ..doc_with([paragraph_with([text_item("a")])]) }
+}
+
+fn good_pages(doc: solstice.word.Document) -> Package needs { std.test.Asserts } fails { Fault, Refused } {
+    let p = build_word(doc)?.package
+    assert_checks("built", p, "")
+    p
+}
+
+fn section_of(p: Package) -> str fails { Fault, std.NotFound, std.Malformed } {
+    let xml = part_text(p, "word/document.xml")?
+    xml[std.text.find(xml, "<w:sectPr>")?..].clone()
+}
+
+/// The content of a header or footer part.
+fn inside_root(p: Package, part: str) -> str fails { Fault, std.NotFound, std.Malformed } {
+    let xml = part_text(p, part)?
+    let start = std.text.find(xml, "$WORD_NS\">")? + WORD_NS.len() + 2
+    xml[start..std.text.rfind(xml, "</")?].clone()
+}
+
+fn styled(style: str, more: str, runs: str) -> str { "<w:p><w:pPr><w:pStyle w:val=\"$style\"/>$more</w:pPr>$runs</w:p>" }
+
+fn run_of(text: str) -> str { "<w:r><w:t>$text</w:t></w:r>" }
+
+test "text on both sides or in three columns is as wide as the text of the page, on every page" {
+    for (size, short, long) in [(solstice.word.PageSize.A4, 11906u64, 16838u64), (.Letter, 12240, 15840)] {
+        for (orientation, width) in [(solstice.word.Orientation.Portrait, short), (.Landscape, long)] {
+            for (margins, sides) in [(solstice.word.Margins.Normal, 1440u64), (.Narrow, 720), (.Wide, 2880)] {
+                let want = width - 2 * sides
+                let page = solstice.word.Page { size, orientation, margins }
+                let p = good_pages(doc_between(.Some(page_text(LONG_TEXT, "", "May")), .Some(page_text(LONG_TEXT, "Draft", "May")), page))?
+                let b = read_built(p.archive.to_bytes())?
+                let box = b.all("w:pgMar")[0]
+                assert b.value(b.all("w:pgSz")[0], "w:w") == "$width" && b.value(box, "w:left") == "$sides" && b.value(box, "w:right") == "$sides"
+                let tabs = b.all("w:tabs")
+                assert tabs.len() == 1 && b.children(tabs[0], "w:tab").len() == 1
+                std.r#test.assert_eq_str("tab stop", value_under(b, tabs[0], ["w:tab"], "w:pos"), "$want")
+                std.r#test.assert_eq_str("table", b.value(b.all("w:tblW")[0], "w:w"), "$want")
+                let columns = [std.text.parse_u64(b.value(s, "w:w"))? for s in b.all("w:gridCol")]
+                assert columns.len() == 3 && columns[0] == columns[1] && columns[2] - columns[0] < 3 && columns[0] + columns[1] + columns[2] == want
+            }
+        }
+    }
+}
+
+test "text in one position is one paragraph, set by its alignment" {
+    let cases: Vec<(solstice.word.PageText, str, str)> = [
+        (page_text(LONG_TEXT, "", ""), "", LONG_TEXT),
+        (page_text("", "Draft", ""), "<w:jc w:val=\"center\"/>", "Draft"),
+        (page_text("", "", "May"), "<w:jc w:val=\"right\"/>", "May"),
+    ]
+    for (text, jc, want) in cases {
+        let p = good_pages(doc_between(.Some(text.clone()), .Some(text.clone()), solstice.word.Page {}))?
+        std.r#test.assert_eq_str("header", inside_root(p, "word/header1.xml")?, styled("Header", jc, run_of(want)))
+        std.r#test.assert_eq_str("footer", inside_root(p, "word/footer1.xml")?, styled("Footer", jc, run_of(want)))
+    }
+}
+
+test "text on the left and the right has one tab stop at the right margin" {
+    let p = good_pages(doc_between(.Some(page_text(LONG_TEXT, "", "May")), .None, solstice.word.Page {}))?
+    let tabs = "<w:tabs><w:tab w:val=\"right\" w:pos=\"9026\"/></w:tabs>"
+    std.r#test.assert_eq_str("header", inside_root(p, "word/header1.xml")?, styled("Header", tabs, "${run_of(LONG_TEXT)}<w:r><w:tab/></w:r>${run_of("May")}"))
+}
+
+test "text in the centre and at a side is a table without borders" {
+    let start = "<w:tbl><w:tblPr><w:tblW w:w=\"9026\" w:type=\"dxa\"/><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"3008\"/><w:gridCol w:w=\"3008\"/><w:gridCol w:w=\"3010\"/></w:tblGrid><w:tr>"
+    let end = "</w:tr></w:tbl>${styled("Footer", "<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>", "")}"
+    for (left, right) in [(LONG_TEXT, "May"), (LONG_TEXT, ""), ("", "May")] {
+        let p = good_pages(doc_between(.None, .Some(page_text(left, "Draft", right)), solstice.word.Page {}))?
+        let cells = std.text.join([
+            "<w:tc><w:tcPr><w:tcW w:w=\"3008\" w:type=\"dxa\"/><w:tcMar><w:right w:w=\"120\" w:type=\"dxa\"/></w:tcMar></w:tcPr>${styled("Footer", "", if left == "" { "" } else { run_of(left) })}</w:tc>",
+            "<w:tc><w:tcPr><w:tcW w:w=\"3008\" w:type=\"dxa\"/></w:tcPr>${styled("Footer", "<w:jc w:val=\"center\"/>", run_of("Draft"))}</w:tc>",
+            "<w:tc><w:tcPr><w:tcW w:w=\"3010\" w:type=\"dxa\"/><w:tcMar><w:left w:w=\"120\" w:type=\"dxa\"/></w:tcMar></w:tcPr>${styled("Footer", "<w:jc w:val=\"right\"/>", if right == "" { "" } else { run_of(right) })}</w:tc>",
+        ], "")
+        std.r#test.assert_eq_str("footer", inside_root(p, "word/footer1.xml")?, "$start$cells$end")
+    }
+}
+
+test "the section names the header and the footer that the document has, and narrow margins bring them closer to the edge" {
+    let text: Option<solstice.word.PageText> = .Some(page_text("Kite club", "", ""))
+    let header = "<w:headerReference w:type=\"default\" r:id=\"header1\"/>"
+    let footer = "<w:footerReference w:type=\"default\" r:id=\"footer1\"/>"
+    let cases: Vec<(Option<solstice.word.PageText>, Option<solstice.word.PageText>, str, str)> = [
+        (.None, .None, "", "708"), (text.clone(), .None, header.clone(), "360"), (.None, text.clone(), footer.clone(), "360"), (text.clone(), text.clone(), "$header$footer", "360"),
+    ]
+    for (above, below, references, narrow) in cases {
+        for (margins, ends, distance) in [(solstice.word.Margins.Normal, "1440", "708"), (.Narrow, "720", narrow.clone())] {
+            let p = good_pages(doc_between(above, below, solstice.word.Page { margins }))?
+            std.r#test.assert_eq_str("section", section_of(p)?, "<w:sectPr>$references<w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"$ends\" w:right=\"$ends\" w:bottom=\"$ends\" w:left=\"$ends\" w:header=\"$distance\" w:footer=\"$distance\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>")
+            assert p.find("word/header1.xml").is_some() == above.is_some() && p.find("word/footer1.xml").is_some() == below.is_some()
+        }
+    }
+}
+
+test "the Header and Footer styles are small, muted and without tab stops" {
+    for theme in THEMES {
+        let b = built(theme, "en-GB", .None)?
+        for id in ["Header", "Footer"] {
+            let .Some(style) = style_with_id(b, id, "paragraph") else { fail std.NotFound {} }
+            assert value_under(b, style, ["w:rPr", "w:sz"], "w:val") == "18" && value_under(b, style, ["w:rPr", "w:color"], "w:themeColor") == "text2"
+            for (name, value) in [("w:before", "0"), ("w:after", "0"), ("w:line", "240")] { std.r#test.assert_eq_str(name, value_under(b, style, ["w:pPr", "w:spacing"], name), value) }
+            assert b.child(style, "w:unhideWhenUsed").is_some() && b.child(style, "w:qFormat").is_none() && b.under(style, ["w:pPr", "w:tabs"]).is_none()
+        }
+    }
+}
+
+test "a table in a header or footer has one row, which is not marked as a header row" {
+    let text = page_text("Kite club", "Draft", "May")
+    let whole = good_pages(doc_between(.Some(text.clone()), .Some(text), solstice.word.Page {}))?
+    for (part, root) in [("word/header1.xml", "w:hdr"), ("word/footer1.xml", "w:ftr")] {
+        let marked = whole.clone()
+        swap_once(mut marked, part, "<w:tr>", "<w:tr><w:trPr><w:tblHeader/></w:trPr>")?
+        assert_checks("marked", marked, "$part, $root/w:tbl[1]: a table in a header or footer has a row that is marked as a header row.")
+        let xml = part_text(whole, part)?
+        let row = xml[std.text.find(xml, "<w:tr>")?..std.text.find(xml, "</w:tbl>")?].clone()
+        let longer = whole.clone()
+        swap_once(mut longer, part, "</w:tbl>", "$row</w:tbl>")?
+        assert_checks("two rows", longer, "$part, $root/w:tbl[1]: a table in a header or footer has 2 rows, not 1.")
+    }
+}
