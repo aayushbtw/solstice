@@ -244,7 +244,7 @@ priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
     let is_sentence_end = is_one_of(first, ",;.:)!?") && std.text.is_whitespace(char_at(text, from + 1))
     let is_quote_end = is_one_of(first, "\"'") && (std.text.is_whitespace(char_at(text, from + 1)) || is_one_of(char_at(text, from + 1), ",;:)]}|") || char_at(text, from + 1) == '.' && std.text.is_whitespace(char_at(text, from + 2)))
     let before = char_before(text, open)
-    if before == '/' && is_one_of(first, ",;:.)]}>|”’»") || is_quote_end && !is_free(before) || is_one_of(first, "\"'") && before == first || is_one_of(first, "”»") { return false }
+    if before == '/' && is_one_of(first, ",;:.)]}>|”’»") || is_quote_end && !is_free(before) || is_one_of(first, "\"'") && before == first || before == '“' && first == '”' || before == '«' && first == '»' { return false }
     !std.text.is_whitespace(first) && !is_sentence_end && (!is_spaced(before) || std.text.is_alphabetic(first) && first >= 0xe00)
 }
 
@@ -635,7 +635,7 @@ priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words
 
 priv fn is_glued(before: Span, span: Span) -> bool {
     let next = char_at(span.text, 0)
-    before.script is .Baseline && span.script is .Baseline && is_spaced(char_before(before.text, before.text.len())) && (is_spaced(next) || span.code && is_one_of(next, "-/."))
+    before.script is .Baseline && span.script is .Baseline && is_spaced(char_before(before.text, before.text.len())) && (is_spaced(next) || span.code && next == '-')
 }
 
 priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<Misplaced> {
@@ -664,7 +664,7 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
         if flag == "true" {
             flags = flags.styled(name)?
         } else if flag != "false" {
-            if has_words(part.text) && flag != name && (is_digits && d.kind(field) is .Str || !NO_WORDS.contains(flag)) { parts.push(part) } else { wrong.push(part) }
+            if has_words(part.text) && flag != name && (is_script(name) && d.kind(field) is .Str && flag.len() == 1 || !NO_WORDS.contains(flag)) { parts.push(part) } else { wrong.push(part) }
         }
     }
     let text = parts.find_index({ p => p.name == "text" })
