@@ -175,7 +175,7 @@ Document fields:
 | `title` | Yes | Plain string without line breaks. Shown in the Title style when `show_title` is `true` and stored in document properties. |
 | `show_title` | No | Boolean. Defaults to `true`. Must be `true` when `subtitle` is set. |
 | `subtitle` | No | String or list of spans without line breaks. Shown under the title in the Subtitle style. |
-| `language` | Yes | BCP 47 tag for a left-to-right language and script, such as `"en-GB"` or `"de"`. |
+| `language` | Yes | BCP 47 tag for a left-to-right language and script, such as `"en-GB"` or `"de"`, of at most 84 characters. |
 | `theme` | No | `"clean"` (default) or `"classic"`. |
 | `accent` | No | `#RRGGBB` hex colour with a contrast ratio of at least 4.5 on `#F2F2F2`. |
 | `page` | No | Object with optional `size` (`"A4"` default, `"Letter"`), `orientation` (`"portrait"` default, `"landscape"`), and `margins` (`"normal"` default, `"narrow"`, `"wide"`). |

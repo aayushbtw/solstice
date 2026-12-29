@@ -8,6 +8,7 @@ const PUT_ON_PAGE: str = "Put it inside \"page\", such as \"page\": {\"size\": \
 const PUT_IN_SUBTITLE: str = "Write it in the subtitle, such as \"subtitle\": \"Harbour office, May 2026\"."
 const PUT_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"The north wall is \", {\"text\": \"unsafe\", \"bold\": true}, \".\"]."
 const NO_STYLE: str = "For a heading, write this block as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"} with its own text. For other looks, the theme decides."
+const MAX_LANGUAGE: u64 = 84
 // From Unicode CLDR 49: likelySubtags, scriptMetadata and aliases.
 const RTL_SCRIPTS: str = " adlm arab aran armi avst chrs cprt elym gara hatr hebr hung khar lydi mand mani mend merc mero narb nbat nkoo orkh ougr palm phli phlp phnx prti rohg samr sarb sidt sogd sogo syrc syre syrj syrn thaa yezi "
 const RTL_LANGUAGES: str = " aao abh abv acm acq acw acx adf ae aeb aec aee aeq afb aib aii aij aiq ajp ajt aju amw apc apd ar ara arb arc arq ars ary arz ask atn auj auz avd ave avl ayh ayl ayn ayp azb bal bcc bdz bej bft bgn bgp bhe bhm bhn bjf bjm bqi brh brk bsh bsk chg cja ckb cld clh czk dcc def deh dgl div dmk dml dv ecy esh fa fas fay faz fia fub gbz ggg gha ghr gig gjk gju glh glk grr gwc gwf gwt gzi hac haz hbo he heb hkh hnd hno hoh hrt hrz hss huy isk itk iw jad jat jbe jbn jdg ji jnd jog jpa jpr jrb jye kas kbu kby kcy kfm khw klj kmz kqd ks ktl kvx kxp kzh lad lah lhs lki lrc lrk lrl lsa lsd lss luv luz mby mde mey mfa mfi mhj mid mki mnj mve mvy myz mzb mzn nli nlm nqo ntz nyq oar obm odk omy oru ota otk oui pal pbt pbu per pes pgd phl phn phr phv plk pmu pnb prc prd prs prx ps psh psi pst pus qxq rdb rhg rmt sam sbn scl sd sdb sdf sdg sdh sds sgl sgr sgy shd shm shu shv siy siz skr smp smy snd sog sqo sqt srh srz ssh sts swb syc syn syr tjo tks tmr tov tra trg trm trw ug uig ur urd ush uzs vaf vgr vmh wbk wne wni wsv xco xhe xka xkc xkj xkp xld xly xmn xmr xna xpr xsa xsd xvi ydd ydg yhd yi yid yih yud zba zdj zrp zum "
@@ -291,6 +292,11 @@ priv fn read_language(mut d: solstice.Description, o: solstice.Object) -> Option
     if runs_left {
         let latin = if area == "" { "$language-Latn" } else { "$language-Latn-${area.upper()}" }
         d.mistake(v, .BadValue, "Solstice cannot set text that runs from right to left yet, and $written does.", "Write the document in a language that runs from left to right. If its text is in Latin letters already, write \"language\": \"$latin\".")
+        return .None
+    }
+    if tag.len() > MAX_LANGUAGE {
+        let short = std.text.join([part.clone() for part in [language, script, area.upper()] if part != ""], "-")
+        d.mistake(v, .BadValue, "Word takes at most $MAX_LANGUAGE characters here, and this language tag has ${tag.len()}.", "Write \"language\": \"$short\" instead.")
         return .None
     }
     if tag == text { return .Some(text) }
