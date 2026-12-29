@@ -1,0 +1,70 @@
+namespace solstice
+
+priv fn part_text(p: Package, name: str) -> str fails { Fault, std.NotFound, std.Malformed } { p.read_xml(at(p, name)?)?.to_str()? }
+
+/// The Override entries of a package, as "part type".
+priv fn overrides(p: Package) -> Vec<str> fails { Fault, std.NotFound, std.Malformed } {
+    let r = reader(part_text(p, "[Content_Types].xml")?)?
+    let out: Vec<str> = []
+    while !(r.next()? is .End) {
+        if r.element() is .Some(el) && el.tag.named(.ContentTypes, "Override") { out.push("${el.tag.attr(.None, "PartName")} ${el.tag.attr(.None, "ContentType")}") }
+    }
+    out
+}
+
+test "a blank package holds exactly the parts, types and relationships of a new Word file" {
+    let data = blank("Harbour survey", "en-GB")?.archive.to_bytes()
+    let opened = open(data)?
+    let p = opened.package.archive
+    assert opened.main == "word/document.xml"
+    assert [e.path.clone() for e in p.entries()] == [
+        "[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "word/settings.xml", "word/fontTable.xml", "docProps/core.xml", "word/_rels/document.xml.rels",
+    ]
+    let word = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    assert overrides(opened.package)? == [
+        "/word/document.xml $word.document.main+xml", "/word/styles.xml $word.styles+xml", "/word/settings.xml $word.settings+xml", "/word/fontTable.xml $word.fontTable+xml",
+        "/docProps/core.xml application/vnd.openxmlformats-package.core-properties+xml",
+    ]
+    assert ["${r.id} ${r.kind} ${r.target}" for r in opened.package.relationships("")?] == [
+        "rId1 $REL/officeDocument word/document.xml", "rId2 $PACKAGE_NS/relationships/metadata/core-properties docProps/core.xml",
+    ]
+    assert ["${r.id} ${r.kind} ${r.target}" for r in opened.package.relationships("word/document.xml")?] == [
+        "rId1 $REL/styles word/styles.xml", "rId2 $REL/settings word/settings.xml", "rId3 $REL/fontTable word/fontTable.xml",
+    ]
+    let report = check("blank.docx", data)
+    std.r#test.assert_eq_str("report", report.text(), "blank.docx: no problems. Checked: opens, leftovers.\n")
+    assert report.exit == 0
+}
+
+test "title and language are kept exactly, and no author or date is written" {
+    let title = "R&D <\"Q3\"> 'r\u{E9}sum\u{E9}'\t\r\n\u{1F600}"
+    let p = blank(title, "en-\"GB\"&")?
+    let core = part_text(p, "docProps/core.xml")?
+    std.r#test.assert_eq_str("title", text_of(core, "title")?, title)
+    std.r#test.assert_eq_str("language", text_of(core, "language")?, "en-\"GB\"&")
+    let styles = reader(part_text(p, "word/styles.xml")?)?
+    std.r#test.assert_eq_str("w:lang", closed(mut styles, "lang")?.tag.attr(.Word, "val").to_owned(), "en-\"GB\"&")
+    let r = reader(core)?
+    let names: Vec<str> = []
+    while !(r.next()? is .End) { if r.element() is .Some(el) { names.push(el.tag.local.clone()) } }
+    assert names == ["title", "language", "coreProperties"]
+}
+
+test "banned characters in the title or the language are refused" {
+    for (title, language) in [("a\u{1}", "en-GB"), ("a", "en\u{FFFF}")] {
+        let why = try { let _ = blank(title, language)?; "" } catch { Refused { why } => why, _ => ? }
+        assert why.contains("which XML does not allow")
+    }
+}
+
+test "settings name the current compatibility mode" {
+    let r = reader(part_text(blank("a", "en-GB")?, "word/settings.xml")?)?
+    let mode = closed(mut r, "compatSetting")?.tag
+    assert mode.attr(.Word, "name") == "compatibilityMode"
+    assert mode.attr(.Word, "uri") == "http://schemas.microsoft.com/office/word"
+    assert mode.attr(.Word, "val") == "15"
+}
+
+test "a blank package has the same bytes every time" {
+    assert blank("a", "en-GB")?.archive.to_bytes() == blank("a", "en-GB")?.archive.to_bytes()
+}

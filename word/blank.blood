@@ -1,0 +1,121 @@
+namespace solstice
+
+const WORD_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+const WORD_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+const OFFICE_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const CORE_LINK: str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+
+/// A Word part whose root element is open.
+priv fn word_part(root: str) -> XmlWriter fails { Refused } {
+    let x = start_xml()
+    open_element(mut x, root, [("xmlns:w", WORD_NS)])?
+    x
+}
+
+/// One empty paragraph on an A4 page.
+priv fn blank_document() -> Vec<u8> fails { Refused } {
+    let x = word_part("w:document")?
+    open_element(mut x, "w:body", [])?
+    leaf(mut x, "w:p", [])?
+    open_element(mut x, "w:sectPr", [])?
+    leaf(mut x, "w:pgSz", [("w:w", "11906"), ("w:h", "16838")])?
+    leaf(mut x, "w:pgMar", [("w:top", "1440"), ("w:right", "1440"), ("w:bottom", "1440"), ("w:left", "1440"), ("w:header", "708"), ("w:footer", "708"), ("w:gutter", "0")])?
+    finish_xml(move x)
+}
+
+/// Opens a default style and writes what comes before its formatting. Word hides those with a priority from its lists.
+priv fn open_default_style(mut x: XmlWriter, kind: str, id: str, name: str, priority: Option<u64>) fails { Refused } {
+    open_element(mut x, "w:style", [("w:type", kind.clone()), ("w:default", "1"), ("w:styleId", id.clone())])?
+    leaf(mut x, "w:name", [("w:val", name.clone())])?
+    if priority is .Some(n) {
+        leaf(mut x, "w:uiPriority", [("w:val", "$n")])?
+        leaf(mut x, "w:semiHidden", [])?
+        leaf(mut x, "w:unhideWhenUsed", [])?
+    } else { leaf(mut x, "w:qFormat", [])? }
+}
+
+/// The four default styles that Word writes to every file.
+priv fn blank_styles(language: str) -> Vec<u8> fails { Refused } {
+    let x = word_part("w:styles")?
+    open_element(mut x, "w:docDefaults", [])?
+    open_element(mut x, "w:rPrDefault", [])?
+    open_element(mut x, "w:rPr", [])?
+    leaf(mut x, "w:sz", [("w:val", "22")])?
+    leaf(mut x, "w:szCs", [("w:val", "22")])?
+    leaf(mut x, "w:lang", [("w:val", language.clone())])?
+    close_element(mut x)
+    close_element(mut x)
+    leaf(mut x, "w:pPrDefault", [])?
+    close_element(mut x)
+    open_default_style(mut x, "paragraph", "Normal", "Normal", .None)?
+    close_element(mut x)
+    open_default_style(mut x, "character", "DefaultParagraphFont", "Default Paragraph Font", .Some(1))?
+    close_element(mut x)
+    open_default_style(mut x, "table", "TableNormal", "Normal Table", .Some(99))?
+    open_element(mut x, "w:tblPr", [])?
+    leaf(mut x, "w:tblInd", [("w:w", "0"), ("w:type", "dxa")])?
+    open_element(mut x, "w:tblCellMar", [])?
+    for (side, width) in [("w:top", "0"), ("w:left", "108"), ("w:bottom", "0"), ("w:right", "108")] {
+        leaf(mut x, side, [("w:w", width.clone()), ("w:type", "dxa")])?
+    }
+    close_element(mut x)
+    close_element(mut x)
+    close_element(mut x)
+    open_default_style(mut x, "numbering", "NoList", "No List", .Some(99))?
+    finish_xml(move x)
+}
+
+/// Without mode 15 Word opens the file in Compatibility Mode.
+priv fn blank_settings() -> Vec<u8> fails { Refused } {
+    let x = word_part("w:settings")?
+    open_element(mut x, "w:compat", [])?
+    for (name, value) in [
+        ("compatibilityMode", "15"), ("overrideTableStyleFontSizeAndJustification", "1"), ("enableOpenTypeFeatures", "1"),
+        ("doNotFlipMirrorIndents", "1"), ("differentiateMultirowTableHeaders", "1"),
+    ] {
+        leaf(mut x, "w:compatSetting", [("w:name", name.clone()), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", value.clone())])?
+    }
+    finish_xml(move x)
+}
+
+/// Times New Roman is what Word uses when no font is set.
+priv fn blank_fonts() -> Vec<u8> fails { Refused } {
+    let x = word_part("w:fonts")?
+    open_element(mut x, "w:font", [("w:name", "Times New Roman")])?
+    leaf(mut x, "w:panose1", [("w:val", "02020603050405020304")])?
+    leaf(mut x, "w:charset", [("w:val", "00")])?
+    leaf(mut x, "w:family", [("w:val", "roman")])?
+    leaf(mut x, "w:pitch", [("w:val", "variable")])?
+    finish_xml(move x)
+}
+
+priv fn core_properties(title: str, language: str) -> Vec<u8> fails { Refused } {
+    let x = start_xml()
+    open_element(mut x, "cp:coreProperties", [("xmlns:cp", "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"), ("xmlns:dc", "http://purl.org/dc/elements/1.1/")])?
+    for (name, value) in [("dc:title", title.clone()), ("dc:language", language.clone())] {
+        open_element(mut x, name, [])?
+        write_text(mut x, value)?
+        close_element(mut x)
+    }
+    finish_xml(move x)
+}
+
+/// A Word file with one empty paragraph, which every built file starts from. It names no author and no date.
+priv fn blank(title: str, language: str) -> Package fails { Fault, Refused } {
+    let p = empty_package()?
+    add_part(mut p, "word/document.xml", "$WORD_TYPE.document.main+xml", blank_document()?)?
+    add_part(mut p, "word/styles.xml", "$WORD_TYPE.styles+xml", blank_styles(language)?)?
+    add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", blank_settings()?)?
+    add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", blank_fonts()?)?
+    add_part(mut p, "docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml", core_properties(title, language)?)?
+    add_relationships(mut p, "", [
+        Relationship { id: "rId1", kind: "$OFFICE_LINK/officeDocument", target: "word/document.xml" },
+        Relationship { id: "rId2", kind: CORE_LINK, target: "docProps/core.xml" },
+    ])?
+    add_relationships(mut p, "word/document.xml", [
+        Relationship { id: "rId1", kind: "$OFFICE_LINK/styles", target: "word/styles.xml" },
+        Relationship { id: "rId2", kind: "$OFFICE_LINK/settings", target: "word/settings.xml" },
+        Relationship { id: "rId3", kind: "$OFFICE_LINK/fontTable", target: "word/fontTable.xml" },
+    ])?
+    p
+}

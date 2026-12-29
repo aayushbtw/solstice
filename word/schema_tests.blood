@@ -1,0 +1,253 @@
+namespace solstice
+
+// The element table says what Solstice may write. A row is one line, sorted by its type name from the schema:
+//   CT_Tabs w:tab:CT_TabStop+
+//   CT_Name @w:val:ST_String @w:type:ST_BrType? w:a:CT_A (w:b:CT_B|w:c:CT_C)* EG_Group
+// @name:TYPE is an attribute, name:TYPE a child in its place, (..|..) a choice, #TYPE the text, and EG_Group the content of that row.
+// Nothing after an item means exactly once. ? means at most once, * any number, + at least once and {0,9} a range.
+// A child whose type has no row is refused, so a new feature adds a row and leaves the others alone.
+// A value row lists the allowed values, other value types and the patterns of `fits`. Numbers are ranges such as 0.. and 0..600.
+
+/// `spaces` are prefixes and addresses. `parts` are a relationship kind, a content type, the root with its type for XML,
+/// and what may link to the part: "package", the root of a part, or "any" part.
+struct Rows { spaces: Vec<(str, str)>, parts: Vec<(str, str, str, str)>, types: str, values: str }
+
+/// Every row file has one line here.
+fn row_files() -> Vec<Rows> {
+    [
+        package_rows(),
+        word_rows(),
+    ]
+}
+
+struct Slot { choices: Vec<(str, str)>, min: u64, max: u64 }
+
+struct TypeRow { attributes: Vec<(str, str, bool)> = [], text: str = "", slots: Vec<Slot> = [] }
+
+struct Table { spaces: Vec<(str, str)>, parts: Vec<(str, str, str, str)>, rows: std.Map<str, TypeRow>, values: std.Map<str, Vec<str>> }
+
+/// The first word of each line and the rest of it.
+fn lines_of(text: str) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for line in text.lines() {
+        let line = line.trim()
+        if line == "" { continue }
+        let end = std.text.find(line, " ") ?? line.len()
+        out.insert(line[0..end].clone(), line[end..].trim().clone())
+    }
+    out
+}
+
+/// `w:p:CT_P` as its name and its type.
+fn named(item: str) -> (str, str) {
+    let at = std.text.rfind(item, ":") ?? 0
+    (item[0..at].clone(), item[at + 1..].clone())
+}
+
+fn choices_of(lines: std.Map<str, str>, text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in text.split("|") {
+        if item.starts_with("EG_") { out.append_move(choices_of(lines, lines.get_cloned(item) ?? "")) } else { out.push(named(item)) }
+    }
+    out
+}
+
+fn slot_of(lines: std.Map<str, str>, item: str) -> Slot {
+    let (end, min, max): (u64, u64, u64) = if item.ends_with("?") { (item.len() - 1, 0, 1) }
+        else if item.ends_with("*") { (item.len() - 1, 0, std.u64.MAX) }
+        else if item.ends_with("+") { (item.len() - 1, 1, std.u64.MAX) }
+        else if item.ends_with("}") {
+            let open = std.text.rfind(item, "{") ?? 0
+            let bounds = item[open + 1..item.len() - 1].clone().split(",")
+            (open, std.text.parse_u64(bounds[0]) ?? 0, std.text.parse_u64(bounds[1]) ?? 0)
+        } else { (item.len(), 1, 1) }
+    Slot { choices: choices_of(lines, if item.starts_with("(") { item[1..end - 1].clone() } else { item[0..end].clone() }), min, max }
+}
+
+fn fill_row(mut row: TypeRow, lines: std.Map<str, str>, text: str) {
+    for item in text.split(" ") {
+        if item == "" { continue }
+        if item.starts_with("EG_") {
+            fill_row(mut row, lines, lines.get_cloned(item) ?? "")
+        } else if item.starts_with("@") {
+            let (name, kind) = named(item[1..].clone())
+            row.attributes.push((name, kind.replace("?", ""), !kind.ends_with("?")))
+        } else if item.starts_with("#") { row.text = item[1..].clone() } else { row.slots.push(slot_of(lines, item)) }
+    }
+}
+
+fn element_table() -> Table {
+    let out = Table { spaces: [], parts: [], rows: std.Map.new(), values: std.Map.new() }
+    let types = ""
+    for f in move row_files() {
+        out.spaces.append_move(f.spaces.clone())
+        out.parts.append_move(f.parts.clone())
+        types.push("${f.types}\n")
+        for (name, options) in lines_of(f.values).entries() { out.values.insert(name.clone(), options.split("|")) }
+    }
+    let lines = lines_of(types)
+    for (name, text) in lines.entries() {
+        if name.starts_with("EG_") { continue }
+        let row = TypeRow {}
+        fill_row(mut row, lines, text)
+        out.rows.insert(name.clone(), row)
+    }
+    out
+}
+
+fn is_decimal(text: str) -> bool {
+    let parts = text.split(".")
+    parts.len() <= 2 && parts.all({ p => p != "" && std.bytes.of_str(p).all({ b => std.text.is_ascii_digit(b) }) })
+}
+
+/// The values that no list can hold. #hex3 is three bytes, and #bits12 twelve digits 0 or 1.
+fn fits(pattern: str, value: str) -> bool {
+    let bytes = std.bytes.of_str(value)
+    let size = std.text.parse_u64(pattern.replace("#hex", "").replace("#bits", "")) ?? 0
+    let plain = if value.starts_with("-") { value[1..].clone() } else { value.clone() }
+    match pattern {
+        "#text" => true,
+        "#percent" => plain.ends_with("%") && is_decimal(plain[0..plain.len() - 1].clone()),
+        "#measure" | "#+measure" => {
+            let number = if pattern == "#measure" { plain } else { value.clone() }
+            ["mm", "cm", "in", "pt", "pc", "pi"].any({ unit => number.ends_with(unit) && is_decimal(number[0..number.len() - 2].clone()) })
+        },
+        "#word" => value != "" && bytes.all({ b => std.text.is_ascii_alnum(b) }),
+        "#name" => value != "" && !std.text.is_ascii_digit(bytes[0]) && bytes[0] != '-' && bytes[0] != '.' && bytes.all({ b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' }),
+        "#uri" => value != "" && bytes.all({ b => b > ' ' && b != '<' && b != '>' && b != '"' }),
+        "#mime" => value.split("/").len() == 2 && !value.starts_with("/") && !value.ends_with("/") && bytes.all({ b => b > ' ' && b < 0x7F && b != ';' }),
+        _ => if pattern.starts_with("#hex") { value.len() == 2 * size && bytes.all({ b => std.text.is_ascii_hexdigit(b) }) }
+            else { pattern.starts_with("#bits") && value.len() == size && bytes.all({ b => b == '0' || b == '1' }) },
+    }
+}
+
+/// `range` is a lowest and a highest number with `..` between them. Either can be absent. A number from 0 takes no sign.
+fn in_range(range: str, value: str) -> bool {
+    if range.ends_with("%") { return value.ends_with("%") && in_range(range[0..range.len() - 1].clone(), value[0..value.len() - 1].clone()) }
+    let ends = range.split("..")
+    if ends[0] == "0" && (value.starts_with("+") || value.starts_with("-")) { return false }
+    let n = std.text.parse_i64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    n >= (std.text.parse_i64(ends[0]) ?? std.i64.MIN) && n <= (std.text.parse_i64(ends[1]) ?? std.i64.MAX)
+}
+
+fn Table.allows(t: Table, kind: str, value: str) -> bool {
+    let options = t.values.get_cloned(kind) ?? []
+    options.any({ o => if t.values.contains(o) { t.allows(o, value) } else if o.starts_with("#") { fits(o, value) } else if o.contains("..") { in_range(o, value) } else { o == value } })
+}
+
+fn attribute_faults(t: Table, row: TypeRow, kind: str, part: XmlPart, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, value) in part.nodes[node].attributes {
+        let .Some(i) = row.attributes.find_index({ a => a.0 == name }) else {
+            out.push(part.fault(node, "the attribute $name is not in the table for $kind"))
+            continue
+        }
+        if !t.allows(row.attributes[i].1, value) { out.push(part.fault(node, "$name=\"$value\" is not a ${row.attributes[i].1}")) }
+    }
+    for (name, _, needed) in row.attributes {
+        if needed && part.nodes[node].attr(name) is .None { out.push(part.fault(node, "the attribute $name is missing")) }
+    }
+    out
+}
+
+/// Checks the children against the slots, and stores the type of each child that the row knows.
+fn child_faults(row: TypeRow, kind: str, part: XmlPart, node: u64, mut kinds: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let counts: Vec<u64> = Vec.filled(row.slots.len(), 0)
+    let at: u64 = 0
+    let last = ""
+    for c in part.nodes[node].children {
+        let name = part.nodes[c].name.clone()
+        let fitting = [i for i in 0..row.slots.len() if row.slots[i].choices.any({ x => x.0 == name })]
+        if fitting.is_empty() {
+            out.push(part.fault(c, "the element is not in the table for $kind"))
+            continue
+        }
+        // CT_Tbl takes a bookmark both before w:tblPr and among the rows.
+        let slot = fitting[fitting.find_index({ i => i >= at }) ?? 0]
+        for (choice, type) in row.slots[slot].choices { if choice == name { kinds[c] = type.clone() } }
+        counts[slot] += 1
+        if slot < at { out.push(part.fault(c, "the element is out of order. It belongs before $last")) }
+        else if counts[slot] > row.slots[slot].max { out.push(part.fault(c, "there are too many of this element")) }
+        else {
+            at = slot
+            last = name
+        }
+    }
+    for i in 0..row.slots.len() {
+        let names = row.slots[i].choices
+        if counts[i] < row.slots[i].min { out.push(part.fault(node, if names.len() == 1 { "${names[0].0} is missing" } else { "it holds none of the elements that a $kind needs" })) }
+    }
+    out
+}
+
+/// What an XML part has that the element table does not allow.
+fn schema_faults(t: Table, part: XmlPart) -> Vec<str> {
+    let out = ["${part.name}: $why." for why in part.faults]
+    let kinds: Vec<str> = Vec.filled(part.nodes.len(), "")
+    for (_, _, root, _) in t.parts {
+        if root != "" && named(root).0 == part.nodes[0].name { kinds[0] = named(root).1 }
+    }
+    if kinds[0] == "" { out.push(part.fault(0, "the root element is not in the table")) }
+    for node in 0..part.nodes.len() {
+        let kind = kinds[node].clone()
+        if kind == "" { continue }
+        let .Some(row) = t.rows.get_view(kind) else {
+            out.push(part.fault(node, "the type $kind is not in the table"))
+            continue
+        }
+        out.append_move(attribute_faults(t, row, kind, part, node))
+        let text = part.nodes[node].text
+        if row.text == "" { if text != "" { out.push(part.fault(node, "a $kind holds no text")) } }
+        else if !t.allows(row.text, text) { out.push(part.fault(node, "\"$text\" is not a ${row.text}")) }
+        out.append_move(child_faults(row, kind, part, node, mut kinds))
+    }
+    out
+}
+
+/// What is wrong with the rows themselves. Sorted rows keep the changes of two branches apart.
+fn row_faults(files: Vec<Rows>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    let all = ""
+    for f in files {
+        all.push("${f.types}\n${f.values}\n")
+        for text in [f.types.clone(), f.values.clone()] {
+            let last = ""
+            for line in text.lines() {
+                let name = (line.trim().split(" "))[0].clone()
+                if name == "" { continue }
+                if !(last < name) { out.push("$name is not in its sorted place") }
+                if !seen.insert(name.clone()) { out.push("$name has two rows") }
+                last = name
+            }
+        }
+    }
+    for word in all.replace("(", " ").replace(")", " ").replace("|", " ").replace("\n", " ").replace("?", "").split(" ") {
+        let name = if word.starts_with("@") { named(word).1 } else { word.replace("#", "") }
+        if (name.starts_with("ST_") || name.starts_with("EG_")) && !seen.contains(name) { out.push("$name has no row") }
+    }
+    out
+}
+
+test "every row is sorted, there once, and uses groups and value types that exist" {
+    std.r#test.assert_eq_str("rows", std.text.join(row_faults(row_files()), "\n"), "")
+    let broken = Rows { spaces: [], parts: [], types: "CT_B EG_A\nCT_A @w:val:ST_A?\nCT_A", values: "" }
+    std.r#test.assert_eq_str("broken", std.text.join(row_faults([broken]), "\n"), "CT_A is not in its sorted place\nCT_A is not in its sorted place\nCT_A has two rows\nEG_A has no row\nST_A has no row")
+}
+
+test "values follow their type" {
+    let t = element_table()
+    for (kind, good, bad) in [
+        ("ST_OnOff", "true false 1 0 on off", "yes TRUE 2"), ("ST_HexColor", "auto 1F4E79 ffffff", "Auto 1F4E7 #1F4E79 GGGGGG"),
+        ("ST_TwipsMeasure", "0 1440 2.5cm 12pt", "-1 +5 -0 1.5 -2cm cm .5cm 2CM x"), ("ST_SignedTwipsMeasure", "-1 0 -2.5cm", "1.5 --1 5%"),
+        ("ST_MeasurementOrPercent", "5000 50% -3 4mm", "50%% % 1.%"), ("ST_TextScale", "0 600 600% 07%", "+5 -0 -0% 601 601% -1 -1%"),
+        ("ST_LongHexNumber", "00AB12cd", "0AB12cd 00AB12cdE"), ("ST_Cnf", "100000000000", "10000000000 200000000000"),
+        ("ST_ContentType", "image/png application/vnd.a+xml", "image /png image/ a/b/c a/b;c"), ("ST_ID", "rId1 _a.b-c", "1a -a a:b"),
+        ("ST_Extension", "png", "a.b"), ("ST_BrType", "page", "Page none"), ("ST_AnyURI", "a/b?c#d", "a<b"),
+    ] {
+        for value in good.split(" ") { std.r#test.assert_msg(t.allows(kind, value), "$kind allows $value") }
+        for value in bad.split(" ") { std.r#test.assert_msg(!t.allows(kind, value), "$kind refuses $value") }
+        std.r#test.assert_msg(!t.allows(kind, "") && !t.allows(kind, "a b"), "$kind refuses spaces and nothing")
+    }
+}

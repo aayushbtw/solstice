@@ -1,0 +1,117 @@
+namespace solstice
+
+/// One element. Names are written as in the table, such as `w:val`. `parent` of the root is the root itself.
+/// `at` counts from 1 among the elements of the same name in the parent.
+struct XmlNode { name: str, attributes: Vec<(str, str)>, text: str = "", children: Vec<u64> = [], parent: u64, at: u64 }
+
+/// Elements in the order of their start tags, so the root is the first. `faults` names prefixes that stand for the wrong namespace.
+struct XmlPart { name: str, nodes: Vec<XmlNode>, faults: Vec<str> }
+
+/// Where an element is in `Built.parts`.
+@derive(Copy, Eq)
+struct NodeAt { part: u64, node: u64 }
+
+/// A built file, read once for all checks.
+struct Built { package: Package, table: Table, parts: Vec<XmlPart> }
+
+/// `name` with the table's prefix, which for the package's own parts is not the one in the file.
+fn table_name(table: Table, r: Reader, prefix: str, local: str, mut faults: Vec<str>) -> str {
+    let uri = if r.binding(std.bytes.of_str(prefix)) is .Some(b) { b.uri.clone() } else if prefix == "xml" { "http://www.w3.org/XML/1998/namespace" } else { "" }
+    for (known, address) in table.spaces {
+        if address == uri && (known == prefix || prefix == "" && (known == "ct" || known == "rel")) { return "$known:$local" }
+    }
+    let why = "the prefix \"$prefix\" stands for \"$uri\", which is not in the table"
+    if !faults.contains(why) { faults.push(why) }
+    qualified(prefix, local)
+}
+
+fn read_part(table: Table, name: str, move data: Vec<u8>) -> XmlPart fails { Fault } {
+    let out = XmlPart { name: name.clone(), nodes: [], faults: [] }
+    let open: Vec<u64> = []
+    let r = Reader.new(name, move data)?
+    while true {
+        match r.next()? {
+            .End => break,
+            .Close => open.truncate(open.len() - 1),
+            .Text { text } => out.nodes[open[open.len() - 1]].text.push(text),
+            .Open => {
+                let tag = r.tag()
+                let own = table_name(table, r, tag.prefix, tag.local, mut out.faults)
+                let attributes: Vec<(str, str)> = []
+                for a in tag.attributes {
+                    attributes.push((if a.prefix == "" { a.local.clone() } else { table_name(table, r, a.prefix, a.local, mut out.faults) }, a.value.clone()))
+                }
+                let index = out.nodes.len()
+                let parent = if open.is_empty() { 0 } else { open[open.len() - 1] }
+                let at: u64 = 1
+                if index > 0 {
+                    for c in out.nodes[parent].children { if out.nodes[c].name == own { at += 1 } }
+                    out.nodes[parent].children.push(index)
+                }
+                out.nodes.push(XmlNode { name: own, attributes, parent, at })
+                open.push(index)
+            },
+        }
+    }
+    out
+}
+
+fn read_built(data: [u8]) -> Built fails { Fault } {
+    let out = Built { package: Package.open(data)?, table: element_table(), parts: [] }
+    let .Some(types) = out.package.find("[Content_Types].xml") else { return out }
+    let is_xml = out.package.xml_parts(types)?
+    for i in 0..is_xml.len() {
+        if is_xml[i] { out.parts.push(read_part(out.table, out.package.name(i), out.package.read_xml(i)?)?) }
+    }
+    out
+}
+
+/// The path to an element, such as `w:document/w:body/w:p[2]`.
+fn XmlPart.path(p: XmlPart, node: u64) -> str {
+    let n = p.nodes[node]
+    if node == 0 { return n.name.clone() }
+    "${p.path(n.parent)}/${n.name}[${n.at}]"
+}
+
+fn XmlPart.fault(p: XmlPart, node: u64, why: str) -> str { "${p.name}, ${p.path(node)}: $why." }
+
+fn XmlNode.attr(n: XmlNode, name: str) -> Option<str> {
+    for (key, value) in n.attributes {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+fn Built.node(b: Built, s: NodeAt) -> view XmlNode { b.parts[s.part].nodes[s.node] }
+
+/// The value of an attribute, or "" when it is absent.
+fn Built.value(b: Built, s: NodeAt, name: str) -> str { b.node(s).attr(name) ?? "" }
+
+fn Built.fault(b: Built, s: NodeAt, why: str) -> str { b.parts[s.part].fault(s.node, why) }
+
+/// Every element with this name in every part.
+fn Built.all(b: Built, name: str) -> Vec<NodeAt> {
+    let out: Vec<NodeAt> = []
+    for part in 0..b.parts.len() {
+        for node in 0..b.parts[part].nodes.len() { if b.parts[part].nodes[node].name == name { out.push(NodeAt { part, node }) } }
+    }
+    out
+}
+
+fn Built.children(b: Built, s: NodeAt, name: str) -> Vec<NodeAt> {
+    [NodeAt { part: s.part, node } for node in b.node(s).children if b.parts[s.part].nodes[node].name == name]
+}
+
+fn Built.child(b: Built, s: NodeAt, name: str) -> Option<NodeAt> { b.children(s, name).get_cloned(0) }
+
+/// The first element at the end of a path of child names.
+fn Built.under(b: Built, s: NodeAt, path: Vec<str>) -> Option<NodeAt> {
+    let at = s
+    for name in path {
+        let .Some(next) = b.child(at, name) else { return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+fn Built.parent(b: Built, s: NodeAt) -> NodeAt { NodeAt { part: s.part, node: b.node(s).parent } }
