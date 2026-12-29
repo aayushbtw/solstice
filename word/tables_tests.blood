@@ -68,7 +68,7 @@ priv fn columns_of(fields: str, page: str) -> Vec<Column> fails { solstice.Mista
 
 priv fn table_of(fields: str, page: str) -> TableBlock fails { solstice.Mistake, std.NotFound } {
     let d = solstice.Description.parse("$BEFORE{\"type\": \"table\", $fields}], \"page\": {$page}}")?
-    let .Some(doc) = read_document(mut d) else { fail std.NotFound {} }
+    let .Some(doc) = read_without_images(mut d) else { fail std.NotFound {} }
     if doc.content[0].body is .Table(t) { return t.clone() }
     fail std.NotFound {}
 }
@@ -112,7 +112,7 @@ test "widths follow the longest line or the percents, and always fill the text w
             let cells = std.text.join(["\"${"x".repeat(i * i)}\"" for i in 1..=count], ", ")
             let columns = columns_of("\"header\": [$cells], \"rows\": [[$cells]]", page)?
             let doc = solstice.Description.parse("$BEFORE$PARAGRAPH], \"page\": {$page}}")?
-            let .Some(read) = read_document(mut doc) else { fail std.NotFound {} }
+            let .Some(read) = read_without_images(mut doc) else { fail std.NotFound {} }
             assert total([c.width for c in columns]) == read.page.text_width() && columns.all({ c => c.width >= LEAST_WIDTH })
         }
     }

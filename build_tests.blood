@@ -20,7 +20,7 @@ const BAD_JSON: str = """
 const BUILT_TEXT: str = """
     not checked: layout: Word lays out the pages, so page breaks and page count are unknown.
     not checked: fonts: The file uses Calibri and Consolas. Word takes other fonts for scripts that need them, such as Chinese. No font is embedded, so a computer without one shows another.
-    out.docx: written. A4 portrait, 1 heading, 2 paragraphs, 0 lists, 0 tables, 1 quote, 1 code block.
+    out.docx: written. A4 portrait, 1 heading, 2 paragraphs, 0 lists, 0 tables, 1 quote, 1 code block, 0 images.
 
     """
 
@@ -38,7 +38,8 @@ const BUILT_JSON: str = """
         "lists": 0,
         "tables": 0,
         "quotes": 1,
-        "code_blocks": 1
+        "code_blocks": 1,
+        "images": 0
       },
       "problems": [],
       "not_checked": [

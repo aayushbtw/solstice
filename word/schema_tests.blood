@@ -15,6 +15,7 @@ struct Rows { spaces: Vec<(str, str)>, parts: Vec<(str, str, str, str)>, types: 
 /// Every row file has one line here.
 fn row_files() -> Vec<Rows> {
     [
+        drawing_rows(),
         package_rows(),
         theme_rows(),
         word_rows(),

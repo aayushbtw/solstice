@@ -31,8 +31,9 @@ pub fn MistakeKind.name(k: MistakeKind) -> str {
 pub struct Mistake { pub kind: MistakeKind, pub at: str, pub line: u64, pub message: str, pub fix: str }
 
 /// `example` is a valid value as JSON text. Fixes show it.
+/// `advice` is added to the fix for a field that is missing.
 /// `goes_with` names another field, and the only value of it, as JSON text, that this field can stand with.
-pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None }
+pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None, pub advice: str = "" }
 
 /// A wrong name that people often write. With `instead`, its value is checked as that field.
 /// `settles` names a field that the fix already asks for, so that it is not reported as missing too.
@@ -499,7 +500,7 @@ pub fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<
             for j in 0..found.len() {
                 if shape.fields[j].goes_with is .Some(other) && other.0 == field.name && found[j] is .Some(value) && !(d.kind(value) is .Null) { example = other.1.clone() }
             }
-            d.mistake(v, .MissingField, "This ${shape.name} needs the field \"${field.name}\".", "Add \"${field.name}\": $example.")
+            d.mistake(v, .MissingField, "This ${shape.name} needs the field \"${field.name}\".", "Add \"${field.name}\": $example.${if field.advice == "" { "" } else { " ${field.advice}" }}")
         }
         if !field.required && found[i] is .Some(value) && d.kind(value) is .Null {
             let fix = "Leave \"${field.name}\" out, or give it a value, such as \"${field.name}\": ${field.example}."

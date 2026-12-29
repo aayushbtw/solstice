@@ -1,0 +1,74 @@
+namespace solstice
+
+const PICTURE_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+const WORD_DRAWING_NS: str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+
+priv fn picture_id(index: u64) -> str { "image${index + 1}" }
+
+priv fn add_pictures(mut p: Package, files: Vec<Picture>) fails { Fault, Refused } {
+    let links: Vec<Relationship> = []
+    for i in 0..files.len() {
+        let (ending, kind) = match files[i].kind { .Png => ("png", "image/png"), .Jpeg => ("jpeg", "image/jpeg") }
+        let name = "word/media/${picture_id(i)}.$ending"
+        add_part(mut p, name, kind, files[i].data)?
+        links.push(Relationship { id: picture_id(i), kind: "$OFFICE_LINK/image", target: name })
+    }
+    add_relationships(mut p, "word/document.xml", links)?
+}
+
+/// `number` counts the images of the file from 1.
+priv fn write_drawing(mut x: XmlWriter, number: u64, alt: str, link: str, size: solstice.word.DrawnSize) fails { Refused } {
+    let name = "Picture $number"
+    let extent: Vec<(str, str)> = [("cx", "${size.width}"), ("cy", "${size.height}")]
+    open_element(mut x, "w:drawing", [])?
+    open_element(mut x, "wp:inline", [
+        ("xmlns:wp", WORD_DRAWING_NS), ("xmlns:a", DRAWING_NS), ("xmlns:pic", PICTURE_NS), ("xmlns:r", OFFICE_LINK),
+        ("distT", "0"), ("distB", "0"), ("distL", "0"), ("distR", "0"),
+    ])?
+    leaf(mut x, "wp:extent", extent)?
+    leaf(mut x, "wp:docPr", [("id", "$number"), ("name", name.clone()), ("descr", alt.clone())])?
+    open_element(mut x, "wp:cNvGraphicFramePr", [])?
+    leaf(mut x, "a:graphicFrameLocks", [("noChangeAspect", "1")])?
+    close_element(mut x)
+    open_element(mut x, "a:graphic", [])?
+    open_element(mut x, "a:graphicData", [("uri", PICTURE_NS)])?
+    open_element(mut x, "pic:pic", [])?
+    open_element(mut x, "pic:nvPicPr", [])?
+    leaf(mut x, "pic:cNvPr", [("id", "$number"), ("name", name)])?
+    leaf(mut x, "pic:cNvPicPr", [])?
+    close_element(mut x)
+    open_element(mut x, "pic:blipFill", [])?
+    leaf(mut x, "a:blip", [("r:embed", link.clone())])?
+    open_element(mut x, "a:stretch", [])?
+    leaf(mut x, "a:fillRect", [])?
+    close_element(mut x)
+    close_element(mut x)
+    open_element(mut x, "pic:spPr", [])?
+    open_element(mut x, "a:xfrm", [])?
+    leaf(mut x, "a:off", [("x", "0"), ("y", "0")])?
+    leaf(mut x, "a:ext", extent)?
+    close_element(mut x)
+    open_element(mut x, "a:prstGeom", [("prst", "rect")])?
+    leaf(mut x, "a:avLst", [])?
+    for _ in 0..6 { close_element(mut x) }
+    close_element(mut x)
+}
+
+priv fn write_image(mut w: WordWriter, block: solstice.word.ImageBlock) fails { Fault, Refused } {
+    let .Some(picture) = picture_at(w.pictures, block.path) else { fail Fault { kind: .MissingPart, part: "word/document.xml", why: "An image was not loaded." } }
+    let link = picture_id(w.pictures.by_path.get_cloned(block.path) ?? 0)
+    let size = solstice.word.drawn_size(picture.width, picture.height, block.width_percent, w.page)
+    if w.counts.images == 0 {
+        w.not_checked.push(NotChecked { check: "alt_text", reason: "Solstice checks that it is there, not that it fits the picture." })
+        w.not_checked.push(NotChecked { check: "image_metadata", reason: "Images are copied as they are, with any location, camera or author data inside them." })
+    }
+    w.counts.images += 1
+    let has_caption = !block.caption.is_empty()
+    // The line spacing of the theme would add space above the image.
+    open_paragraph_with(mut w, ParagraphSettings { keep_next: has_caption, spacing: [("w:line", "240"), ("w:lineRule", "auto")], align: block.align })?
+    open_element(mut w.x, "w:r", [])?
+    write_drawing(mut w.x, w.counts.images, block.alt, link, size)?
+    close_element(mut w.x)
+    close_element(mut w.x)
+    if has_caption { write_caption(mut w, block.caption, false, block.align)? }
+}

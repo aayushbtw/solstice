@@ -1,0 +1,51 @@
+namespace solstice
+
+// Copied from the published schemas dml-wordprocessingDrawing.xsd, dml-picture.xsd and dml-main.xsd (ECMA-376 5th edition, Transitional), and CT_Drawing from wml.xsd.
+// schema_tests.blood explains the notation. CT_Picture of dml-picture.xsd is CT_DrawingPicture here, because wml.xsd has a CT_Picture of its own.
+// The same goes for ST_Percentage of dml-main.xsd. a:graphicData may hold anything in the schema, and here only a picture. ST_ShapeType has only the shape that Solstice writes.
+
+fn drawing_rows() -> Rows {
+    Rows { spaces: [("wp", WORD_DRAWING_NS), ("pic", PICTURE_NS)], parts: [], types: DRAWING_TYPES, values: DRAWING_VALUES }
+}
+
+const DRAWING_TYPES: str = """
+    CT_Blip @r:embed:ST_RelationshipId? @r:link:ST_RelationshipId? @cstate:ST_BlipCompression? (a:alphaBiLevel:CT_AlphaBiLevelEffect|a:alphaCeiling:CT_AlphaCeilingEffect|a:alphaFloor:CT_AlphaFloorEffect|a:alphaInv:CT_AlphaInverseEffect|a:alphaMod:CT_AlphaModulateEffect|a:alphaModFix:CT_AlphaModulateFixedEffect|a:alphaRepl:CT_AlphaReplaceEffect|a:biLevel:CT_BiLevelEffect|a:blur:CT_BlurEffect|a:clrChange:CT_ColorChangeEffect|a:clrRepl:CT_ColorReplaceEffect|a:duotone:CT_DuotoneEffect|a:fillOverlay:CT_FillOverlayEffect|a:grayscl:CT_GrayscaleEffect|a:hsl:CT_HSLEffect|a:lum:CT_LuminanceEffect|a:tint:CT_TintEffect)* a:extLst:CT_OfficeArtExtensionList?
+    CT_BlipFillProperties @dpi:XSD_unsignedInt? @rotWithShape:XSD_boolean? a:blip:CT_Blip? a:srcRect:CT_RelativeRect? (EG_FillModeProperties)?
+    CT_Drawing (wp:anchor:CT_Anchor|wp:inline:CT_Inline)+
+    CT_DrawingPicture pic:nvPicPr:CT_PictureNonVisual pic:blipFill:CT_BlipFillProperties pic:spPr:CT_ShapeProperties
+    CT_GeomGuideList a:gd:CT_GeomGuide*
+    CT_GraphicalObject a:graphicData:CT_GraphicalObjectData
+    CT_GraphicalObjectData @uri:ST_GraphicUri pic:pic:CT_DrawingPicture
+    CT_GraphicalObjectFrameLocking @noGrp:XSD_boolean? @noDrilldown:XSD_boolean? @noSelect:XSD_boolean? @noChangeAspect:XSD_boolean? @noMove:XSD_boolean? @noResize:XSD_boolean? a:extLst:CT_OfficeArtExtensionList?
+    CT_Inline @distT:ST_WrapDistance? @distB:ST_WrapDistance? @distL:ST_WrapDistance? @distR:ST_WrapDistance? wp:extent:CT_PositiveSize2D wp:effectExtent:CT_EffectExtent? wp:docPr:CT_NonVisualDrawingProps wp:cNvGraphicFramePr:CT_NonVisualGraphicFrameProperties? a:graphic:CT_GraphicalObject
+    CT_NonVisualDrawingProps @id:ST_DrawingElementId @name:ST_String @descr:ST_String? @hidden:XSD_boolean? @title:ST_String? a:hlinkClick:CT_DrawingHyperlink? a:hlinkHover:CT_DrawingHyperlink? a:extLst:CT_OfficeArtExtensionList?
+    CT_NonVisualGraphicFrameProperties a:graphicFrameLocks:CT_GraphicalObjectFrameLocking? a:extLst:CT_OfficeArtExtensionList?
+    CT_NonVisualPictureProperties @preferRelativeResize:XSD_boolean? a:picLocks:CT_PictureLocking? a:extLst:CT_OfficeArtExtensionList?
+    CT_PictureNonVisual pic:cNvPr:CT_NonVisualDrawingProps pic:cNvPicPr:CT_NonVisualPictureProperties
+    CT_Point2D @x:ST_Coordinate @y:ST_Coordinate
+    CT_PositiveSize2D @cx:ST_PositiveCoordinate @cy:ST_PositiveCoordinate
+    CT_PresetGeometry2D @prst:ST_ShapeType a:avLst:CT_GeomGuideList?
+    CT_RelativeRect @l:ST_DrawingPercentage? @t:ST_DrawingPercentage? @r:ST_DrawingPercentage? @b:ST_DrawingPercentage?
+    CT_ShapeProperties @bwMode:ST_BlackWhiteMode? a:xfrm:CT_Transform2D? (EG_Geometry)? (EG_FillProperties)? a:ln:CT_LineProperties? (EG_EffectProperties)? a:scene3d:CT_Scene3D? a:sp3d:CT_Shape3D? a:extLst:CT_OfficeArtExtensionList?
+    CT_StretchInfoProperties a:fillRect:CT_RelativeRect?
+    CT_Transform2D @rot:ST_Angle? @flipH:XSD_boolean? @flipV:XSD_boolean? a:off:CT_Point2D? a:ext:CT_PositiveSize2D?
+    EG_FillModeProperties a:tile:CT_TileInfoProperties|a:stretch:CT_StretchInfoProperties
+    EG_Geometry a:custGeom:CT_CustomGeometry2D|a:prstGeom:CT_PresetGeometry2D
+    """
+
+const DRAWING_VALUES: str = """
+    ST_Angle -2147483648..2147483647
+    ST_BlackWhiteMode clr|auto|gray|ltGray|invGray|grayWhite|blackGray|blackWhite|black|white|hidden
+    ST_BlipCompression email|screen|print|hqprint|none
+    ST_Coordinate ST_CoordinateUnqualified|ST_UniversalMeasure
+    ST_CoordinateUnqualified -27273042329600..27273042316900
+    ST_DrawingElementId XSD_unsignedInt
+    ST_DrawingPercentage ST_Percentage|ST_PercentageDecimal
+    ST_GraphicUri http://schemas.openxmlformats.org/drawingml/2006/picture
+    ST_PercentageDecimal -2147483648..2147483647
+    ST_PositiveCoordinate 0..27273042316900
+    ST_ShapeType rect
+    ST_WrapDistance XSD_unsignedInt
+    XSD_boolean true|false|1|0
+    XSD_unsignedInt 0..4294967295
+    """

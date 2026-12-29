@@ -9,7 +9,7 @@ test "a full description becomes a document" {
             {"type": "page_break"}, {"type": "paragraph", "text": ["Shut ", {"text": "it", "bold": true}]}
         ]
     }"##)?
-    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
     assert doc.title == "Harbour survey" && doc.show_title && doc.language == "de-CH-1996" && doc.theme is .Classic
     assert doc.subtitle == [.Span(Span { text: "May " }), .Span(Span { text: "2026", italic: true })]
     assert doc.accent == .Some(Color { r: 0x1f, g: 0x4e, b: 0x79 })
@@ -23,10 +23,10 @@ test "a full description becomes a document" {
 
 test "optional fields have defaults" {
     let d = solstice.Description.parse("$BEFORE$PARAGRAPH]}")?
-    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
     assert doc.show_title && doc.subtitle.is_empty() && doc.theme is .Clean && doc.accent is .None && doc.page == (Page {})
     let hidden = solstice.Description.parse("{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"show_title\": false, \"language\": \"en-GB\", \"page\": {\"margins\": \"narrow\", \"size\": \"A4\", \"orientation\": \"portrait\"}, \"content\": [$PARAGRAPH]}")?
-    let .Some(plain) = read_document(mut hidden) else { fail std.Malformed { at: 0 } }
+    let .Some(plain) = read_without_images(mut hidden) else { fail std.Malformed { at: 0 } }
     assert !plain.show_title && plain.page == (Page { margins: .Narrow })
 }
 
@@ -130,14 +130,14 @@ unknown_field content[0].align This heading has no field "align". | Leave the lo
         Row { json: r#"{"type": "heading", "level": 5, "text": "Findings"}"#, want: r#"bad_value content[0].level "level" must be from 1 to 4, not 5. | Write a whole number from 1 to 4, such as "level": 1 here."# },
         Row { json: r#"{"type": "paragraph", "style": "Heading 1", "text": "Findings"}"#, want: r#"unknown_field content[0].style This paragraph has no field "style". | For a heading, write this block as {"type": "heading", "level": 1, "text": "Findings"} with its own text. For other looks, the theme decides."# },
         Row { json: r#"{"type": "heading", "level": 1, "heading": "Findings"}"#, want: r#"unknown_field content[0].heading This heading has no field "heading". | Rename it to "text"."# },
-        Row { json: r#"{"type": "chart", "items": ["Wet"]}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
+        Row { json: r#"{"type": "chart", "items": ["Wet"]}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image"."# },
         Row { json: r#"{"type": "page_break", "text": "Dry."}, {"type": "paragraph", "text": "Dry."}"#, want: r#"unknown_field content[0].text This page_break has no field "text". | Put the text in a paragraph block after the page break."# },
     ], BEFORE, "]}")?
 }
 
 test "quotes and code blocks are read as written" {
     let d = solstice.Description.parse("$BEFORE${r#"{"type": "quote", "text": ["Dry\r\n", {"text": "all", "italic": true}, " winter"]}, {"type": "page_break"}, {"type": "code", "text": "\n\tif a:\r\n  **b** \n"}]}"#}")?
-    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
     assert doc.content == [
         Block { starts_page: false, body: .Quote(QuoteBlock { text: [.Span(Span { text: "Dry\n" }), .Span(Span { text: "all", italic: true }), .Span(Span { text: " winter" })] }) },
         Block { starts_page: true, body: .Code(CodeBlock { text: "\n\tif a:\n  **b** \n" }) },
@@ -185,14 +185,14 @@ heading_order content[2].level A heading of level 4 cannot come right after one 
         Row { json: r###"{"type": "paragraph", "text": "## Scope"}, {"type": "heading", "level": 3, "text": "Gate"}"###, want: r###"markdown content[0].text "text" holds Markdown, which would print with its marks: "## Scope". | Write a block for each part, in place of this one: {"type": "heading", "level": 1, "text": "Scope"}. To print the marks as they are, write [{"text": "## Scope"}].
 heading_order content[1].level The Markdown headings before this one count as headings, so its level must be 2, not 3. | Write "level": 2 instead."### },
         Row { json: r##""# Overview", {"type": "heading", "level": 2, "text": "Gate"}"##, want: r#"wrong_type content[0] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 1, "text": "Overview"}."# },
-        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image"."# },
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 3, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of each heading from content[2] to content[4].
-bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
-        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
+bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image".
 heading_order content[4].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "chart"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"heading_order content[1].level A heading of level 4 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead. Also take 1 off the level of content[3].
-bad_value content[2].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table"."# },
-        Row { json: r####"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, "### Gate""####, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
+bad_value content[2].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image"."# },
+        Row { json: r####"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "chart"}, "### Gate""####, want: r#"bad_value content[1].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image".
 wrong_type content[2] This item must be an object in { }, not text. | Write it as a block: {"type": "heading", "level": 3, "text": "Gate"}."# },
         Row { json: r#"{"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": "3", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"heading_order content[0].level The first heading must be level 1, not 2. | Write "level": 1 instead. Also take 1 off the level of content[2].
 wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead."# },
@@ -201,7 +201,7 @@ bad_value content[2].level "level" must be a whole number in plain digits, not 2
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "heading", "level": "4", "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}"#, want: r#"wrong_type content[1].level "level" must be a whole number, not text. | Write "level": 2 instead. Also take 2 off the level of content[2]."# },
         Row { json: r#"{"type": "heading", "level": 1, "text": "Findings"}, {"type": "paragraph"}, {"type": "heading", "level": 3, "text": "Findings"}"#, want: r#"missing_field content[1] This paragraph needs the field "text". | Add "text": "The north wall is dry." with your own value.
 heading_order content[2].level A heading of level 3 cannot come right after one of level 1, because that skips a level. | Write "level": 2 instead."# },
-        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list" or "table".
+        Row { json: r#"{"type": "chart"}, {"type": "heading", "level": 2, "text": "Findings"}, {"type": "heading", "level": 4, "text": "Findings"}, {"type": "heading", "level": 2, "text": "Findings"}"#, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image".
 heading_order content[2].level A heading of level 4 cannot come right after one of level 2, because that skips a level. | Write "level": 3 instead."# },
     ], BEFORE, "]}")?
 }
@@ -246,7 +246,7 @@ priv fn followed(levels: Vec<u64>) -> Vec<u64> fails { solstice.Mistake } { foll
 
 priv fn followed_items(items: Vec<str>, levels: Vec<u64>) -> Vec<u64> fails { solstice.Mistake } {
     let d = solstice.Description.parse("$BEFORE${std.text.join(items, ", ")}]}")?
-    read_document(mut d)
+    read_without_images(mut d)
     let new = levels.clone()
     for m in d.mistakes() {
         if m.at.ends_with(".type") { continue }
@@ -337,7 +337,7 @@ test "headings written at one depth stay at one level, as Markdown or not" {
             }
             let new = depths.clone()
             let d = solstice.Description.parse("$BEFORE${std.text.join(items, ", ")}]}")?
-            read_document(mut d)
+            read_without_images(mut d)
             for m in d.mistakes() {
                 let steps = m.fix.split(" Also take ")
                 new[numbers(m.at)[0]] = if m.kind is .HeadingOrder { numbers(steps[0])[0] } else { numbers(shown_after(m.fix, "\"level\": ") ?? "")[0] }
@@ -384,7 +384,7 @@ test "following every fix of one report leaves no mistake in a random outline" {
         let new = [item.json.clone() for item in items]
         for i in 0..items.len() { if !items[i].lines.is_empty() { new[i] = std.text.join(["{\"type\": \"paragraph\", \"text\": \"$line\"}" for line in items[i].lines], ", ") } }
         let d = solstice.Description.parse(source)?
-        read_document(mut d)
+        read_without_images(mut d)
         for m in d.mistakes() {
             let at = numbers(m.at)
             if m.at.ends_with(".level") {
@@ -415,6 +415,7 @@ test "each wrong name gets a fix that works, also next to the right field" {
         (item_shape(), "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [", ", \"text\": \"Close\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}]}"),
         (table_shape(), BEFORE, ", \"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": \"Walls\", \"columns\": [{}]}]}"),
         (column_shape(), "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"columns\": [", ", \"align\": \"left\", \"width_percent\": 100}]}]}"),
+        (image_shape(), BEFORE, ", \"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"A wall\", \"caption\": \"May\", \"width_percent\": 50, \"align\": \"left\"}]}"),
         (span_shape(), "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true}]}]}"),
     ]
     for group in groups {

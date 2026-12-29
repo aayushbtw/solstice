@@ -1,0 +1,42 @@
+namespace solstice
+
+/// The image files of a document, each once, in the order of their first use. `by_path` has the place in `files` for each path as written.
+priv struct Pictures { files: Vec<Picture> = [], by_path: std.BTreeMap<str, u64> }
+
+priv fn picture_at(p: Pictures, path: str) -> Option<view Picture> {
+    let at = p.by_path.get_cloned(path)?
+    p.files.get_view(at)
+}
+
+/// Returns the place in `files` of the image at `path`, which the description calls `name`. Equal files are checked and stored once, and `room` falls only for one that is new.
+priv fn store_picture(mut p: Pictures, path: str, name: str, mut room: u64) -> u64 needs { std.sys.Fs } fails { BadPicture } {
+    let data = read_picture_data(path, name, room)?
+    if p.files.find_index({ f => f.data.len() == data.len() && std.bytes.eq(f.data, data) }) is .Some(at) { return at }
+    let size = data.len()
+    p.files.push(checked_picture(move data)?)
+    room -= size
+    p.files.len() - 1
+}
+
+/// Reads the images that `requests` name, relative to the folder of the description `file`, and reports the ones that cannot be used. Together they may have `limit` bytes.
+priv fn load_images(mut d: Description, requests: Vec<solstice.word.ImageRequest>, file: str, out: str, limit: u64) -> Pictures needs { std.sys.Fs } {
+    let loaded = Pictures { by_path: std.BTreeMap.new() }
+    let refused: std.BTreeMap<str, BadPicture> = std.BTreeMap.new()
+    let folder = std.path.parent(file) ?? ""
+    let out_stat = followed(out)
+    let room = limit
+    for r in requests {
+        if !loaded.by_path.contains(r.path) && !refused.contains(r.path) {
+            let path = std.path.join(folder, r.path)
+            try {
+                if out_stat is .Some(b) && followed(path) is .Some(a) && same_file(path, a, out, b) {
+                    fail bad_picture("The build writes its result to this file, which would destroy the image.", "Give -o another name, or give the path of another file.")
+                }
+                loaded.by_path.insert(r.path.clone(), store_picture(mut loaded, path, r.path, mut room)?)
+            } catch { bad => refused.insert(r.path.clone(), bad) }
+        }
+        if refused.get_view(r.path) is .Some(bad) { d.mistake(r.at, bad.kind, "${quoted(r.path)}: ${bad.message}", bad.fix) }
+        if picture_at(loaded, r.path) is .Some(picture) { solstice.word.check_height(mut d, r, picture.width, picture.height) }
+    }
+    loaded
+}

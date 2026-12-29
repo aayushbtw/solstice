@@ -8,7 +8,7 @@ test "a list keeps its styles, its start and its inner lists" {
             ["Shut ", {"text": "it", "bold": true}],
             {"text": "Close\nit", "items": [{"text": "Lock", "style": "bullet", "items": ["Pin"]}]}
         ]}]}"#}")?
-    let .Some(doc) = read_document(mut d) else { fail std.Malformed { at: 0 } }
+    let .Some(doc) = read_without_images(mut d) else { fail std.Malformed { at: 0 } }
     let pins = ListBlock { style: .Bullet, items: [ListItem { text: [.Span(Span { text: "Pin" })] }] }
     let locks = ListBlock { style: .Number, items: [ListItem { text: [.Span(Span { text: "Lock" })], inner: .Some(pins) }] }
     assert doc.content == [Block { starts_page: false, body: .List(ListBlock {

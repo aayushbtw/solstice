@@ -1,0 +1,171 @@
+namespace solstice.word
+
+/// 1 pixel at 96 per inch, and a twentieth of a point, in the units of a drawing.
+const EMU_PER_PIXEL: u64 = 9_525
+const EMU_PER_TWIP: u64 = 635
+/// The share of the text height that an image may fill, so that its caption fits on the same page.
+const TALLEST_PERCENT: u64 = 85
+const PATH: str = "\"path\": \"wall.png\""
+const SET_WIDTH: str = "An image keeps its shape, and one that is too large is reduced to fit the page. To choose its width, write it as a percentage of the text width, such as \"width_percent\": 50."
+
+@derive(Eq)
+pub struct ImageBlock { pub path: str, pub alt: str, pub caption: Vec<Inline>, pub align: Align, pub width_percent: Option<u64> }
+
+/// An image file that a description names. `at` is the place of its path. `page` is `.None` when the page is not known.
+pub struct ImageRequest { pub at: solstice.Value, pub path: str, pub width_percent: Option<(solstice.Value, u64)>, pub page: Option<Page> }
+
+/// Lengths in EMU, of which an inch has 914,400.
+@derive(Copy, Eq)
+pub struct DrawnSize { pub width: u64, pub height: u64 }
+
+priv fn image_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "image",
+        fields: [
+            field("type", "\"image\"", true), field("path", "\"wall.png\"", true),
+            solstice.Field { name: "alt", example: "\"Crack across the north wall\"", required: true, advice: "Describe what the image shows, for people who cannot see it." },
+            field("caption", "\"The north wall in May\"", false), field("width_percent", "50", false), field("align", "\"center\"", false),
+        ],
+        hints: all_hints([
+            renamed(["src", "url", "file", "image", "filename", "file_path", "image_path", "source", "uri"], "path"),
+            renamed(["alt_text", "alternative_text", "description", "descr"], "alt"), renamed(["title", "label"], "caption"),
+            renamed(["alignment", "text_align", "justify", "position"], "align"),
+            advised(["width", "height", "size", "scale", "percent", "max_width", "max_height"], SET_WIDTH),
+            advised(["style", "theme", "border", "color", "background", "shadow", "font", "font_size"], LOOKS),
+            advised(["text"], "Write what the image shows as \"alt\", and words to print below it as \"caption\"."),
+            [solstice.Hint { name: "data", settles: "path", fix: "Save the image as a PNG or JPEG file, and write its path, such as $PATH." }],
+        ]),
+    }
+}
+
+priv fn alt_rule() -> TextRule {
+    TextRule { noun: "description", example: "\"Crack across the north wall\"", empty: "Describe what the image shows, such as \"Crack across the north wall\".", spans: false }
+}
+
+priv fn is_file_address(text: str) -> bool { text.trim().lower().starts_with("file:") }
+
+priv fn is_on_drive(path: str) -> bool {
+    let rest: view str = if path.starts_with("/") { path[1..] } else { path }
+    if rest.len() < 2 || !std.text.is_ascii_alpha(rest.byte(0)) || rest.byte(1) != ':' && rest.byte(1) != '|' { return false }
+    rest.len() == 2 || rest.byte(2) == '/' || rest.byte(2) == '\\'
+}
+
+/// `.None` when the address names a drive or another computer.
+priv fn path_of_file_address(address: str) -> Option<str> {
+    let rest: view str = address["file:".len()..]
+    let has_host = rest.starts_with("//")
+    if has_host { rest = rest[2..] }
+    if rest.lower().starts_with("localhost/") { rest = rest["localhost".len()..] }
+    if has_host && !rest.starts_with("/") { return .None }
+    let path = ""
+    std.enc.push_percent_decode_lossy(mut path, rest)
+    if is_on_drive(path) || path.starts_with("\\\\") { .None } else { .Some(path) }
+}
+
+/// JSON text for `path`, or `.None` when it cannot name a file or is too long to show whole.
+priv fn usable_path(path: str) -> Option<str> {
+    if is_file_address(path) || path_flaw(path) is .Some(_) { .None } else { fitting(std.json.encode(path), MAX_FIXED) }
+}
+
+/// The fix for a path with no file.
+pub fn missing_file_fix(path: str) -> str {
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, path)
+    if decoded.contains("\u{FFFD}") { decoded = path.clone() }
+    let plain = decoded.replace("\\", "/")
+    if plain != path && usable_path(plain) is .Some(json) {
+        let advice = if decoded == path { "/ between folders" } else if plain == decoded { "the path without percent codes" } else { "/ between folders and no percent codes" }
+        return "Write $advice: \"path\": $json. If no image is there either, correct the path, or save the image there."
+    }
+    "Correct the path, or save the image there."
+}
+
+priv fn has_scheme(text: str) -> bool {
+    let end = std.text.find(text, "://") ?? 0
+    end >= 2 && std.text.is_ascii_alpha(text.byte(0)) && all_bytes(text[..end], { c => std.text.is_ascii_alnum(c) || c == '+' || c == '-' || c == '.' })
+}
+
+priv fn is_bare_address(text: str) -> bool {
+    let host = (text.split("/"))[0]
+    text.starts_with("www.") && host.len() < text.len() && host.split(".").len() > 2
+}
+
+/// Why `path` cannot name a file, and the fix.
+priv fn path_flaw(path: str) -> Option<(solstice.MistakeKind, str, str)> {
+    if !has_words(path) { return .Some((.BadText, "\"path\" holds no text.", "Write the path of a PNG or JPEG file, such as $PATH.")) }
+    for c in path.chars() {
+        if c == '\n' || is_banned(c) {
+            return .Some((.BadText, "\"path\" holds the control character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}.", "Write the path without it, and with / between folders, such as \"path\": \"photos/wall.png\". If the name of the file holds it, rename the file."))
+        }
+    }
+    let shown = solstice.quoted(path)
+    let text = path.trim().lower()
+    if text.starts_with("data:") { return .Some((.BadValue, "\"path\" holds an image itself, not the path of a file: $shown.", "Save the image as a PNG or JPEG file, and write its path, such as $PATH.")) }
+    if is_file_address(text) {
+        let json: Option<str> = if path_of_file_address(path.trim()) is .Some(plain) { usable_path(plain) } else { .None }
+        return .Some((.BadValue, "\"path\" must be a plain path, not the address $shown.", if json is .Some(found) { "Write \"path\": $found instead." } else { "Write the path of a PNG or JPEG file, such as $PATH." }))
+    }
+    if has_scheme(text) || text.starts_with("//") || is_bare_address(text) {
+        let folder = if is_bare_address(text) { " If it is a folder on this computer, write ./ before it." } else { "" }
+        return .Some((.BadValue, "\"path\" must be a file on this computer, not the web address $shown.", "Download the image, and write the path of the file, such as $PATH.$folder"))
+    }
+    if text.starts_with("~/") { return .Some((.BadValue, "Solstice does not know the folder that ~ stands for in $shown.", "Write the whole path, such as \"path\": \"/home/ada/wall.png\".")) }
+    .None
+}
+
+priv fn read_path(mut d: solstice.Description, o: solstice.Object) -> Option<str> {
+    let v = o.get("path")?
+    let path = d.text_at(v, o.example("path"))?
+    if path_flaw(path) is .Some((kind, message, fix)) {
+        d.mistake(v, kind, message, fix)
+        return .None
+    }
+    .Some(path)
+}
+
+/// Adds the file to `requests` also when something else in the block is wrong.
+priv fn read_image(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, page: Option<Page>, mut requests: Vec<ImageRequest>) -> Option<Body> {
+    let start = d.count()
+    let path = read_path(mut d, o)
+    let alt: Vec<Inline> = []
+    if o.get("alt") is .Some(at) {
+        let rule = alt_rule()
+        if d.kind(at) is .Null { d.wrong_type(at, "text in quotes", rule.empty) } else { alt = read_inline(mut d, at, rule) }
+    }
+    let caption = if o.get("caption") is .Some(at) { read_inline(mut d, at, caption_rule()) } else { [] }
+    let width_percent = d.whole(o, "width_percent", 1, 100)
+    let align = pick(mut d, o, "align", [("left", Align.Left), ("center", Align.Center), ("right", Align.Right)]) ?? .Left
+    if path is .Some(name) && o.get("path") is .Some(at) {
+        let asked: Option<(solstice.Value, u64)> = if width_percent is .Some(n) && o.get("width_percent") is .Some(place) && !is_repeated(d, v, "width_percent") { .Some((place, n)) } else { .None }
+        requests.push(ImageRequest { at, path: name.clone(), width_percent: asked, page })
+    }
+    if d.count() > start || alt.is_empty() { return .None }
+    .Some(.Image(ImageBlock { path: path?, alt: plain_text(alt), caption, align, width_percent }))
+}
+
+priv fn tallest(page: Page) -> u64 { (page.sheet().height - 2 * page.sheet().ends) * EMU_PER_TWIP * TALLEST_PERCENT / 100 }
+
+/// The size of an image of `width` by `height` pixels, in its own shape. Without `width_percent` it always fits the page.
+pub fn drawn_size(width: u64, height: u64, width_percent: Option<u64>, page: Page) -> DrawnSize {
+    let text_width = page.text_width() * EMU_PER_TWIP
+    let own = DrawnSize { width: width * EMU_PER_PIXEL, height: height * EMU_PER_PIXEL }
+    if width_percent is .None && own.width <= text_width && own.height <= tallest(page) { return own }
+    if width_percent is .None && height * text_width > width * tallest(page) {
+        return DrawnSize { width: std.num.max(1, tallest(page) * width / height), height: tallest(page) }
+    }
+    let wide = text_width * (width_percent ?? 100) / 100
+    DrawnSize { width: wide, height: std.num.max(1, wide * height / width) }
+}
+
+priv fn fits_height(width: u64, height: u64, percent: u64, page: Page) -> bool { drawn_size(width, height, .Some(percent), page).height <= tallest(page) }
+
+/// Reports a `width_percent` that makes an image of `width` by `height` pixels too tall for its page.
+pub fn check_height(mut d: solstice.Description, r: ImageRequest, width: u64, height: u64) {
+    let .Some((at, percent)) = r.width_percent else { return }
+    let .Some(page) = r.page else { return }
+    if fits_height(width, height, percent, page) { return }
+    let most = percent - 1
+    while most > 0 && !fits_height(width, height, most, page) { most -= 1 }
+    let fix = if most > 0 { "Write \"width_percent\": $most, the largest that fits, or leave it out to fit the image to the page." } else { "Leave out \"width_percent\", which reduces the image to fit the page. Even 1 percent is too much for its shape." }
+    d.mistake(at, .BadValue, "At $percent percent of the text width, this image is taller than $TALLEST_PERCENT percent of the text height.", fix)
+}

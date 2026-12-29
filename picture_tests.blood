@@ -1,0 +1,264 @@
+namespace solstice
+
+const ROOM: u64 = 1_000_000
+
+priv fn dots(width: u32, height: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for i in 0..width.to_u64() * height.to_u64() {
+        for shift in [1u64, 3u64, 7u64] { pixels.push((i * 37 * shift % 251).to_u8()) }
+        pixels.push(255)
+    }
+    image.Image { w: width, h: height, pixels }
+}
+
+priv fn small_png() -> Vec<u8> { image.png_encode(dots(5, 3)) ?? [] }
+
+priv fn small_jpeg() -> Vec<u8> { image.jpeg_encode(dots(9, 4), 80) ?? [] }
+
+priv fn all_bytes(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { out.push_bytes(part) }
+    out
+}
+
+priv fn bytes(text: [u8]) -> Vec<u8> { text.to_vec() }
+
+priv fn answer(data: Vec<u8>, room: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("picture.bin", data)?
+    answer_at("picture.bin", room)
+}
+
+priv fn read_picture(path: str, room: u64) -> Picture needs { std.sys.Fs } fails { BadPicture } { checked_picture(read_picture_data(path, path, room)?)? }
+
+priv fn answer_at(path: str, room: u64) -> str needs { std.sys.Fs } {
+    try {
+        let p = read_picture(path, room)?
+        "${if p.kind is .Png { "Png" } else { "Jpeg" }} ${p.width}x${p.height}"
+    } catch { BadPicture { kind, message, fix } => "${kind.name()}: $message $fix" }
+}
+
+priv fn png_chunk(name: [u8], content: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    let crc = std.hash.crc32(out[4..])
+    out.push_u32_be(crc)
+    out
+}
+
+priv fn jpeg_segment(marker: u8, content: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, marker]
+    out.push_u16_be((content.len() + 2).to_u16())
+    out.push_bytes(content)
+    out
+}
+
+priv fn with_segments(jpeg: Vec<u8>, segments: Vec<u8>) -> Vec<u8> { all_bytes([bytes(jpeg[..2]), segments.clone(), bytes(jpeg[2..])]) }
+
+/// EXIF whose first directory holds one other tag and then an orientation.
+priv fn exif(is_little: bool, kind: u16, count: u32, value: u16) -> Vec<u8> {
+    let out = bytes(b"Exif\x00\x00")
+    if is_little {
+        out.push_bytes(b"II*\x00\x08\x00\x00\x00\x02\x00\x0F\x01\x02\x00\x04\x00\x00\x00abc\x00\x12\x01")
+        out.push_u16_le(kind)
+        out.push_u32_le(count)
+        out.push_u16_le(value)
+    } else {
+        out.push_bytes(b"MM\x00*\x00\x00\x00\x08\x00\x02\x01\x0F\x00\x02\x00\x00\x00\x04abc\x00\x01\x12")
+        out.push_u16_be(kind)
+        out.push_u32_be(count)
+        out.push_u16_be(value)
+    }
+    out.push_bytes(b"\x00\x00\x00\x00\x00\x00")
+    out
+}
+
+test "a PNG and a JPEG give their pixels and the bytes of the file, whatever the name says" {
+    provide { std.sys.MemFs } {
+        let cases: Vec<(Vec<u8>, PictureKind, u64, u64)> = [(small_png(), PictureKind.Png, 5, 3), (small_jpeg(), PictureKind.Jpeg, 9, 4)]
+        for (data, kind, width, height) in cases {
+            std.sys.Fs.write("photo.gif", data)?
+            let p = read_picture("photo.gif", data.len())?
+            assert p.kind == kind && p.width == width && p.height == height
+            assert std.bytes.eq(p.data, data)
+        }
+    }
+}
+
+test "bytes after the end of an image are kept and do no harm" {
+    provide { std.sys.MemFs } {
+        for data in [small_png(), small_jpeg()] {
+            let longer = all_bytes([data.clone(), bytes(b"left over")])
+            std.sys.Fs.write("a", longer)?
+            assert std.bytes.eq(read_picture("a", ROOM)?.data, longer)
+        }
+    }
+}
+
+test "a file larger than the room is refused, and one that fits exactly is not" {
+    provide { std.sys.MemFs } {
+        let data = small_png()
+        let size = data.len()
+        assert answer(data, size)? == "Png 5x3"
+        std.r#test.assert_eq_str("one over", answer(data, size - 1)?, "too_large: The image file has $size bytes, and there is room for only ${size - 1}. Save a copy with fewer pixels or stronger compression, or split the document into smaller files.")
+        assert answer(data, 0)?.starts_with("too_large: ")
+    }
+}
+
+test "a file that is no PNG or JPEG is named by its content" {
+    let heading = bytes(b"BM\x46\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00")
+    let cases: Vec<(Vec<u8>, str)> = [
+        (bytes(b"GIF89a\x01\x00\x01\x00"), "a GIF image"),
+        (bytes(b"RIFF\x10\x00\x00\x00WEBPVP8 "), "a WebP image"),
+        (heading, "a BMP image"),
+        (bytes(b"II*\x00\x08\x00\x00\x00"), "a TIFF image"),
+        (bytes(b"MM\x00*\x00\x00\x00\x08"), "a TIFF image"),
+        (bytes(b"%PDF-1.7\n"), "a PDF document"),
+        (bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"), "a HEIC image"),
+        (bytes(b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif"), "an AVIF image"),
+        (bytes(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), "an SVG image"),
+        (bytes(b"\xEF\xBB\xBF\n<?xml version=\"1.0\"?>\n<svg/>"), "an SVG image"),
+    ]
+    provide { std.sys.MemFs } {
+        for (data, name) in cases {
+            std.r#test.assert_eq_str(name, answer(data, ROOM)?, "bad_image: The file holds $name, not a PNG or JPEG image. Open it in the program that made it or an image editor, and save it as PNG or JPEG. Changing its name is not enough.")
+        }
+        for data in [bytes(b"a"), bytes(b"BMW is a name"), bytes(b"<?xml version=\"1.0\"?><a/>"), bytes(b"RIFF"), bytes(b"\x00\x00\x00\x18ftypisom")] {
+            std.r#test.assert_eq_str("other", answer(data, ROOM)?, "bad_image: The file is not a PNG or JPEG image. Give the path of a PNG or JPEG image.")
+        }
+        std.r#test.assert_eq_str("empty", answer([], ROOM)?, "bad_image: The image file is empty. Export or download the image again.")
+    }
+}
+
+test "a missing file and a folder are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("folder")?
+        std.r#test.assert_eq_str("missing", answer_at("none.png", ROOM), "bad_image: The image file does not exist. A relative path starts at the folder of the description. Correct the path, or save the image there.")
+        std.r#test.assert_eq_str("folder", answer_at("folder", ROOM), "bad_image: The path of the image is a folder, not a file. Give the path of one PNG or JPEG file in that folder.")
+    }
+}
+
+test "on disk, a link is followed, and a folder, a device and a file without permission are refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("solstice-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        std.sys.Fs.write("$path/a.png", small_png())?
+        std.sys.Fs.symlink("a.png", "$path/link.png")?
+        std.sys.Fs.symlink("gone.png", "$path/broken.png")?
+        assert answer_at("$path/link.png", ROOM) == "Png 5x3"
+        assert answer_at("$path/broken.png", ROOM).starts_with("bad_image: The image file does not exist.")
+        std.r#test.assert_eq_str("long", answer_at("$path/${"a".repeat(300)}.png", ROOM), "bad_image: Reading the image file failed: File name too long. Save a copy of the image under a short, ordinary name, and give that path.")
+        assert answer_at("$path/a.png/b.png", ROOM).starts_with("bad_image: The image file does not exist.")
+        assert answer_at(path, ROOM).starts_with("bad_image: The path of the image is a folder")
+        std.r#test.assert_eq_str("device", answer_at("/dev/zero", ROOM), "bad_image: The path of the image is a device, a pipe or a socket, not a regular file. Save the image as an ordinary file, and give its path.")
+        let secret = std.sys.AtomicFile.create("$path/secret.png", 0o000u32)?
+        std.sys.AtomicFile.commit(move secret)?
+        std.r#test.assert_eq_str("secret", answer_at("$path/secret.png", ROOM), "bad_image: Reading the image file is not permitted. Give yourself permission to read it, or save a copy that you may read.")
+    }
+}
+
+test "an image that is cut short at any length is refused" {
+    provide { std.sys.MemFs } {
+        for data in [small_png(), small_jpeg(), with_segments(small_jpeg(), jpeg_segment(0xE1, exif(true, 3, 1, 6)))] {
+            for length in 0..data.len() {
+                let got = answer(bytes(data[..length]), ROOM)?
+                assert got.starts_with("bad_image: ")
+                if length >= 4 { assert got.starts_with("bad_image: The image is damaged or cut short.") }
+            }
+        }
+    }
+}
+
+test "an image with any one byte changed is read or refused" {
+    provide { std.sys.MemFs } {
+        for data in [small_png(), with_segments(small_jpeg(), jpeg_segment(0xE1, exif(false, 3, 1, 1)))] {
+            for i in 0..data.len() {
+                for value in [0x00u8, 0x01u8, 0x7Fu8, 0xFFu8] {
+                    let changed = data.clone()
+                    changed[i] = value
+                    let got = answer(changed, ROOM)?
+                    assert got.starts_with("Png ") || got.starts_with("Jpeg ") || got.starts_with("bad_image: ") || got.starts_with("too_large: ")
+                }
+            }
+        }
+    }
+}
+
+test "a wrong PNG checksum counts as damage" {
+    provide { std.sys.MemFs } {
+        let data = small_png()
+        data[29] = data[29] ^ 1
+        std.r#test.assert_eq_str("checksum", answer(data, ROOM)?, "bad_image: The image is damaged or cut short. Export or download it again, and check that it opens in an image viewer.")
+    }
+}
+
+test "an uncommon JPEG is refused" {
+    provide { std.sys.MemFs } {
+        let data = small_jpeg()
+        let frame = std.bytes.find(data, 0, data.len(), b"\xFF\xC0")
+        data[frame + 1] = 0xC9
+        std.r#test.assert_eq_str("arithmetic", answer(data, ROOM)?, "bad_image: The image uses an uncommon form of PNG or JPEG that Word may not open. Open it in an image editor, and export it as an ordinary PNG or JPEG.")
+    }
+}
+
+test "an image with too many pixels is refused with its size and the limit" {
+    let start = bytes(b"\x89PNG\r\n\x1A\n")
+    provide { std.sys.MemFs } {
+        let wide = all_bytes([start.clone(), png_chunk(b"IHDR", b"\x00\x00\x27\x10\x00\x00\x27\x10\x08\x02\x00\x00\x00"), png_chunk(b"IDAT", b""), png_chunk(b"IEND", b"")])
+        std.r#test.assert_eq_str("pixels", answer(wide, ROOM)?, "too_large: The image is 10000 by 10000 pixels, which is 100000000 in total. The limit is 67108864. Save a copy with fewer pixels.")
+        let deep = all_bytes([start, png_chunk(b"IHDR", b"\x00\x00\x1B\x58\x00\x00\x1B\x58\x10\x06\x00\x00\x00"), png_chunk(b"IDAT", b""), png_chunk(b"IEND", b"")])
+        std.r#test.assert_eq_str("depth", answer(deep, ROOM)?, "too_large: The image is 7000 by 7000 pixels, and with its color depth that is too large to check. Save a copy with fewer pixels.")
+    }
+}
+
+test "a PNG that is cut into many small chunks is read" {
+    let data = small_png()
+    let at = std.bytes.find(data, 0, data.len(), b"IDAT") - 4
+    let length = std.bytes.load_u32_be(data, at).to_u64()
+    let parts: Vec<Vec<u8>> = [bytes(data[..at])]
+    for _ in 0..10_000 { parts.push(png_chunk(b"IDAT", b"")) }
+    for i in at + 8..at + 8 + length { parts.push(png_chunk(b"IDAT", data[i..i + 1])) }
+    parts.push(png_chunk(b"IEND", b""))
+    provide { std.sys.MemFs } { assert answer(all_bytes(parts), ROOM)? == "Png 5x3" }
+}
+
+test "a JPEG that relies on a rotation tag is refused in both byte orders" {
+    provide { std.sys.MemFs } {
+        for is_little in [true, false] {
+            for value in 0u16..12u16 {
+                let got = answer(with_segments(small_jpeg(), jpeg_segment(0xE1, exif(is_little, 3, 1, value))), ROOM)?
+                let want = if value >= 2 && value <= 8 {
+                    "bad_image: The JPEG is stored turned or mirrored, and relies on a rotation tag that not every program follows. Save it upright: open it in an image editor, rotate or flip it until it looks right, and export it without the tag."
+                } else { "Jpeg 9x4" }
+                std.r#test.assert_eq_str("little $is_little, value $value", got, want)
+            }
+        }
+        let later = all_bytes([jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"), jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/\x00"), [0xFF, 0xFF], jpeg_segment(0xE1, exif(true, 3, 1, 6))])
+        assert answer(with_segments(small_jpeg(), later), ROOM)?.starts_with("bad_image: The JPEG is stored turned")
+        for first in [bytes(b"Exif\x00\x00"), exif(true, 4, 1, 6), exif(false, 3, 1, 0), exif(true, 3, 1, 9)] {
+            let both = all_bytes([jpeg_segment(0xE1, first), jpeg_segment(0xE1, exif(false, 3, 1, 6))])
+            assert answer(with_segments(small_jpeg(), both), ROOM)?.starts_with("bad_image: The JPEG is stored turned")
+        }
+        let upright = all_bytes([jpeg_segment(0xE1, exif(true, 3, 1, 1)), jpeg_segment(0xE1, exif(true, 3, 1, 6))])
+        assert answer(with_segments(small_jpeg(), upright), ROOM)? == "Jpeg 9x4"
+    }
+}
+
+test "broken EXIF is no rotation tag and no damage" {
+    let whole = exif(true, 3, 1, 6)
+    let far = whole.clone()
+    for i in 10..14 { far[i] = 0xFF }
+    let past = whole.clone()
+    past[10] = 200
+    let order = whole.clone()
+    order[6] = 'X'
+    let magic = whole.clone()
+    magic[8] = 43
+    let cases: Vec<Vec<u8>> = [far, past, order, magic, exif(true, 4, 1, 6), exif(true, 3, 2, 6), exif(false, 4, 1, 6)]
+    for length in 0..whole.len() - 4 { cases.push(bytes(whole[..length])) }
+    provide { std.sys.MemFs } {
+        for data in cases { std.r#test.assert_eq_str("${data.len()} bytes", answer(with_segments(small_jpeg(), jpeg_segment(0xE1, data)), ROOM)?, "Jpeg 9x4") }
+    }
+}
