@@ -83,6 +83,8 @@ test "an item written as an object keeps its links and footnotes in the fix" {
         Row { json: r##"{"text": ["a"], "note": ["x"]}"##, want: "$object, with the footnote after the words it belongs to, like this: ${r#"["a", {"footnote": ["x"]}]"#}. $inner" },
         Row { json: r##"{"text": ["a"], "bold": true, "link": "#gate"}"##, want: "$object, like this: [\"a\"]. Put the styles and the link that stand beside it on the spans in that list. $inner" },
         Row { json: r##"{"text": ["a"], "link": "#gate"}"##, want: "$object, like this: [\"a\"]. Put the link that stands beside it on the spans in that list. $inner" },
+        Row { json: r##"{"text": ["a"], "notes": "x"}"##, want: "$object, like this: [\"a\"]. Leave out \"notes\", because an item has no such field. If it holds words to print, put them in that list. $inner" },
+        Row { json: r##"{"text": ["a"], "b": true, "notes": "x", "glow": 1}"##, want: "$object, like this: [\"a\"]. Put the styles that stand beside it on the spans in that list. Leave out \"notes\" and \"glow\", because an item has no such fields. If they hold words to print, put them in that list. $inner" },
         Row { json: r##"["a", {"footnote": 5}]"##, want: r#"wrong_type content[0].items[0][1].footnote "footnote" must be text in quotes, not a number. | Put quotes around it: "5"."# },
     ], IN_BULLETS, "]}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"gate\"}]}")?
 }

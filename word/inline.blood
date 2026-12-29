@@ -7,6 +7,7 @@ const MAX_IDS: u64 = 20
 const MAX_COMPARED: u64 = 1_000
 /// A shorter id is one slip away from most other short ids.
 const MIN_COMPARED: u64 = 3
+const MAX_DOUBLED: u64 = 1_099_511_627_776
 const BREAKS: Vec<str> = ["hardbreak", "break", "br", "linebreak"]
 const STYLES: Vec<str> = ["bold", "italic", "strike", "code", "superscript", "subscript"]
 const NO_WORDS: Vec<str> = ["yes", "no", "on", "off", "y", "n", "0", "1", "none", "normal"]
@@ -423,7 +424,7 @@ priv fn stars_end(text: str, open: u64, run: u64, to: u64) -> Option<u64> {
 }
 
 priv fn address_end(text: str, from: u64) -> Option<u64> {
-    if !["http://", "https://", "mailto:", "#"].any({ start => text[from..].starts_with(start) }) { return .None }
+    if !["http://", "https://", "www.", "mailto:", "#"].any({ start => text[from..].starts_with(start) }) { return .None }
     let depth: u64 = 0
     for at in from..std.num.min(text.len(), from + MAX_ADDRESS) {
         match text.byte(at) {
@@ -651,14 +652,13 @@ fn Link.text(l: Link) -> str {
 /// Up to 20 of the ids that a link can lead to, with `first` before the others. "" when there is none short enough to show.
 priv fn shown_ids(d: solstice.Description, first: Vec<str>) -> str {
     let ids = first.clone()
-    for i in 0..std.num.min(d.listed_ids.len(), MAX_COMPARED) {
+    for id in d.listed_ids {
         if ids.len() == MAX_IDS { break }
-        let id = d.listed_ids[i].clone()
-        if std.text.char_count(id) <= MAX_FIXED_PART && !ids.contains(id) { ids.push(id) }
+        if !ids.contains(id) { ids.push(id.clone()) }
     }
     if ids.is_empty() { return "" }
     let all = [std.json.encode("#$id") for id in ids]
-    let more = d.listed_ids.len() - ids.len()
+    let more = d.listed_ids.len() + d.long_ids - ids.len()
     if more > 0 { return "${std.text.join(all, ", ")} and $more more" }
     if all.len() < 2 { return std.text.join(all, "") }
     "${std.text.join(all[..all.len() - 1].to_vec(), ", ")} and ${all[all.len() - 1]}"
@@ -1156,13 +1156,13 @@ priv fn meant_link(d: solstice.Description, text: str) -> Option<Link> {
     if clean.starts_with("#") { .None } else { link_to(clean) }
 }
 
-/// `id`, or with a number after it when it is taken. The numbers double, so that many taken ids cost few steps.
+/// `id`, or with a number after it when it is taken. The numbers double at first, so that many taken ids cost few steps.
 priv fn unused_id(d: solstice.Description, id: str) -> str {
     let number: u64 = 2
     let free = id.clone()
     while d.link_ids.contains(free) {
         free = "$id-$number"
-        number *= 2
+        number = if number < MAX_DOUBLED { number * 2 } else { number + 1 }
     }
     free
 }
@@ -1176,7 +1176,7 @@ priv fn report_lost_id(mut d: solstice.Description, at: solstice.Value, written:
     let fix = if d.link_ids.is_empty() {
         "No heading has an id yet, so give one to the heading that you mean, such as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": $own}$link."
     } else if near.len() == 1 {
-        let others = if d.listed_ids.len() == 1 { "" } else { " All ids that exist: ${shown_ids(d, near)}." }
+        let others = if d.listed_ids.len() + d.long_ids == 1 { "" } else { " All ids that exist: ${shown_ids(d, near)}." }
         "Write \"link\": ${std.json.encode("#${near[0]}")} instead.$others If you mean another heading, add \"id\": $own to it$link."
     } else {
         let ids = if is_full { shown_ids(d, near) } else { "" }

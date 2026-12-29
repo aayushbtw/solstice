@@ -184,12 +184,31 @@ unknown_field content[0].footnote This heading has no field "footnote". | A head
     ], BEFORE, "]}")?
 }
 
-test "an id, a link or a footnote on a list or a table says where it belongs, and links to that id are not blamed" {
+test "a link in the title or the subtitle finds the ids of the headings after it" {
+    let heading = r#"{"type": "heading", "level": 1, "text": "Gate", "id": "gate"}"#
+    let rest = r#""format": "word/1", "language": "en-GB""#
+    let moved = r##"put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "the gate", "link": "#gate"}]}."##
+    for content in ["\"content\": [$heading]", "\"body\": [$heading]", "\"content\": $heading"] {
+        for (fields, want) in [
+            (r#""title": "Walls", "subtitle": "See [the gate](#gate)""#, r##"markdown subtitle "subtitle" holds Markdown, which would print with its marks: "[the gate](#gate)". | Write it like this: "See the gate". A subtitle holds no link, so MOVED To print the marks as they are, write [{"text": "See [the gate](#gate)"}]."##.replace("MOVED", moved)),
+            (r#""title": "See [the gate](#gate)""#, r##"markdown title "title" holds Markdown, which would print with its marks: "[the gate](#gate)". | Write it without the marks: "See the gate". A title holds no link, so MOVED"##.replace("MOVED", moved)),
+            (r##""title": "Walls", "subtitle": ["May", {"footnote": [{"text": "x", "link": "#gate"}]}]"##, r##"bad_value subtitle[1] A subtitle cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": [{"text": "x", "link": "#gate"}]}]}."##),
+            (r##""title": "Walls", "subtitle": [{"text": "See the gate", "link": "#gate"}]"##, r##"bad_link subtitle[0].link A subtitle cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "See the gate", "link": "#gate"}]}."##),
+        ] {
+            let found = problems("{$rest, $fields, $content}")?.split("\n")
+            std.r#test.assert_eq_str(fields, found[0], want)
+            assert found.len() == if content == "\"content\": [$heading]" { 1 } else { 2 }
+        }
+    }
+}
+
+test "an id, a link or a footnote on a list, a table or an image says where it belongs, and links to that id are not blamed" {
     let id = r#"Links lead to headings only. Put it on the heading that you mean, such as {"type": "heading", "level": 1, "text": "Findings", "id": "findings"}."#
     let quoted = r##"[{"text": "wall", "link": "#gate"}]"##
     check_rows([
         Row { json: "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [$quoted], \"id\": \"gate\", \"url\": \"#gate\", \"note\": \"x\"}", want: "unknown_field content[0].id This list has no field \"id\". | $id\nunknown_field content[0].url This list has no field \"url\". | $PUT_LINK_IN_ITEM\nunknown_field content[0].note This list has no field \"note\". | $PUT_NOTE_IN_ITEM" },
         Row { json: "{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[$quoted]], \"anchor\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}", want: "unknown_field content[0].anchor This table has no field \"anchor\". | $id\nunknown_field content[0].link This table has no field \"link\". | $PUT_LINK_IN_CELL\nunknown_field content[0].footnote This table has no field \"footnote\". | $PUT_NOTE_IN_CELL" },
+        Row { json: "{\"type\": \"image\", $WALL, \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}, {\"type\": \"paragraph\", \"text\": $quoted}", want: "unknown_field content[0].id This image has no field \"id\". | $id\nunknown_field content[0].link This image has no field \"link\". | $PUT_IMAGE_LINK\nunknown_field content[0].footnote This image has no field \"footnote\". | $PUT_IMAGE_NOTE" },
         Row { json: "{\"type\": \"quote\", \"text\": $quoted, \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}", want: "unknown_field content[0].id This quote has no field \"id\". | $id\nunknown_field content[0].link This quote has no field \"link\". | $PUT_LINK_ON_SPAN\nunknown_field content[0].footnote This quote has no field \"footnote\". | $PUT_NOTE_IN_TEXT" },
         Row { json: "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [{\"text\": \"a\", \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": [\"x\"], \"items\": [$quoted]}]}", want: "unknown_field content[0].items[0].id This list item has no field \"id\". | $id\nunknown_field content[0].items[0].link This list item has no field \"link\". | $PUT_LINK_ON_SPAN\nunknown_field content[0].items[0].footnote This list item has no field \"footnote\". | $PUT_NOTE_IN_TEXT" },
         Row { json: r##"{"type": "table", "header": ["Wall"], "rows": [[[{"text": "wall", "link": "#gate", "id": "gate"}]]]}"##, want: "unknown_field content[0].rows[0][0][0].id This span has no field \"id\". | $id" },
@@ -197,6 +216,7 @@ test "an id, a link or a footnote on a list or a table says where it belongs, an
     for fix in [PUT_LINK_IN_ITEM, PUT_NOTE_IN_ITEM] {
         std.r#test.assert_eq_str(fix, problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": ${shown_after(fix, "\"items\": ") ?? fix}}]}")?, "")
     }
+    for fix in [PUT_IMAGE_LINK, PUT_IMAGE_NOTE] { std.r#test.assert_eq_str(fix, problems("$BEFORE${shown_after(fix, "such as ") ?? fix}]}")?, "") }
     for fix in [PUT_LINK_IN_CELL, PUT_NOTE_IN_CELL] {
         std.r#test.assert_eq_str(fix, problems("$BEFORE{\"type\": \"table\", \"header\": [\"Wall\", \"Length\"], \"rows\": ${shown_after(fix, "\"rows\": ") ?? fix}}]}")?, "")
     }

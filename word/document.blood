@@ -18,6 +18,8 @@ const PUT_NOTE_IN_TEXT: str = "Put it inside \"text\", right after the words it 
 const PUT_NOTE_IN_ITEM: str = "Put it inside an item, right after the words it belongs to, such as \"items\": [$NOTED_TEXT]."
 const PUT_NOTE_IN_CELL: str = "Put it inside a cell, right after the words it belongs to, such as \"rows\": [[\"North\", [\"120\", {\"footnote\": \"Measured at low tide.\"}]]]."
 const PUT_NOTE_IN_PARAGRAPH: str = "A heading holds no footnote. Put it in a paragraph block, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}."
+const PUT_IMAGE_LINK: str = "An image and its caption hold no link. Put it in a paragraph block, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}."
+const PUT_IMAGE_NOTE: str = "An image and its caption hold no footnote. Put it in a paragraph block, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}."
 const ID_NAMES: Vec<str> = ["id", "anchor", "slug", "bookmark"]
 const LINK_NAMES: Vec<str> = ["link", "url", "href", "address", "hyperlink"]
 const NOTE_NAMES: Vec<str> = ["footnote", "note", "fn", "footnotes"]
@@ -171,7 +173,7 @@ priv fn Outline.find_ids(mut s: Outline, mut d: solstice.Description, blocks: Ve
             let id = id_of(written)
             if id != "" && id == written { s.ids.insert(id.clone(), false) }
             if written != "" && id != written { d.link_ids.insert(written) }
-            if id != "" && d.link_ids.insert(id.clone()) { d.listed_ids.push(id) }
+            if id != "" && d.link_ids.insert(id.clone()) { if std.text.char_count(id) <= MAX_FIXED_PART { d.listed_ids.push(id) } else { d.long_ids += 1 } }
         }
     }
     for block in blocks { allow_ids(mut d, block, false) }
@@ -302,11 +304,9 @@ priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after:
     d.wrong_type(v, "an object in { }", fix)
 }
 
-priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>) -> Vec<Block> {
+priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>, mut outline: Outline) -> Vec<Block> {
     let shapes = block_shapes()
     let blocks: Vec<Block> = []
-    let outline = Outline {}
-    outline.find_ids(mut d, items)
     let page_break: Option<solstice.Value> = .None
     let is_page_empty = !show_title
     for v in items {
@@ -347,17 +347,17 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     blocks
 }
 
-priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>) -> Vec<Block> {
+priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>, mut outline: Outline) -> Vec<Block> {
     let example = "[$PARAGRAPH]"
     let count = d.count()
     match d.kind(v) {
         .Array => {
             let items = d.children(v)
             if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no blocks.", "Write at least one block, such as $example.") }
-            read_blocks(mut d, items, show_title, page, mut images)
+            read_blocks(mut d, items, show_title, page, mut images, mut outline)
         },
         .Object => {
-            let blocks = read_blocks(mut d, [v], show_title, page, mut images)
+            let blocks = read_blocks(mut d, [v], show_title, page, mut images, mut outline)
             let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Put [ ] around it." })
             blocks
@@ -519,6 +519,8 @@ priv fn read_page(mut d: solstice.Description, v: solstice.Value) -> Page {
 pub fn read_document(mut d: solstice.Description, mut images: Vec<ImageRequest>) -> Option<Document> {
     let o = d.object(d.root(), document_shape())?
     d.choice(o, "format", ["word/1"])
+    let outline = Outline {}
+    if o.get("content") is .Some(v) { outline.find_ids(mut d, if d.kind(v) is .Array { d.children(v) } else { [v] }) }
     let title_rule = TextRule { noun: "title", example: o.example("title").to_owned(), empty: "Write the title of the document, such as ${o.example("title")}.", spans: false }
     let title = if o.get("title") is .Some(v) { read_inline(mut d, v, title_rule) } else { [] }
     let show_title = d.flag(o, "show_title") ?? true
@@ -534,7 +536,7 @@ pub fn read_document(mut d: solstice.Description, mut images: Vec<ImageRequest>)
     let before = d.count()
     let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
     let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at.lower().replace("_", "")) })
-    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }, mut images) } else { [] }
+    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }, mut images, mut outline) } else { [] }
     if d.count() > 0 { return .None }
     let .Span(name) = title[0] else { return .None }
     .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, content })

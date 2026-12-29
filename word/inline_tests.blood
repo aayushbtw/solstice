@@ -68,7 +68,7 @@ priv fn printed(doc: Document) -> str {
             },
             .Quote(q) => out.push(printed_text(q.text)),
             .Code(c) => out.push(letters(c.text)),
-            .Image(_) => {},
+            .Image(i) => out.push(printed_text(i.caption)),
         }
     }
     out
@@ -449,6 +449,7 @@ bad_link content[0].text[0].link A link cannot start with "tel:", only with "htt
         Row { json: r#""[Gate](#gate) and [quay](#quay)""#, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "[Gate](#gate)". | Write it like this: [{"text": "Gate", "link": "#gate"}, " and ", {"text": "quay", "link": "#quay"}]. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate". To print the marks as they are, write [{"text": "[Gate](#gate) and [quay](#quay)"}]."## },
         Row { json: r#""Wet.\n\n[Quay](#quay)""#, want: r##"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Wet."}, {"type": "paragraph", "text": [{"text": "Quay", "link": "#quay"}]}. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate".
 markdown content[0].text "text" holds Markdown, which would print with its marks: "[Quay](#quay)". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Wet."}, {"type": "paragraph", "text": [{"text": "Quay", "link": "#quay"}]}. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate". To print the marks as they are, split the text and write that part as {"text": "[Quay](#quay)"}."## },
+        Row { json: r#""See [a](www.example.com).""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[a](www.example.com)". | Write it like this: ["See ", {"text": "a", "link": "https://www.example.com"}, "."]. To print the marks as they are, write [{"text": "See [a](www.example.com)."}]."# },
         Row { json: r#""[a](https://exa..mple) ![b](https://example.com/b.png)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[a](https://exa..mple)". | Write it like this: "a (https://exa..mple) b (https://example.com/b.png)". To print the marks as they are, write [{"text": "[a](https://exa..mple) ![b](https://example.com/b.png)"}]."# },
         Row { json: r#""[[a](https://example.com/1)](https://example.com/2)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[[a](https://example.com/1)](https://example.com/2)". | Write it like this: [{"text": "a", "link": "https://example.com/1"}, " (https://example.com/2)"]. To print the marks as they are, write [{"text": "[[a](https://example.com/1)](https://example.com/2)"}]."# },
         Row { json: r##""[[a](https://example.com/1)](#gate)""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "[[a](https://example.com/1)](#gate)". | Write it like this: [{"text": "a", "link": "https://example.com/1"}]. Words can hold only one link, so put the link that is left out on words of its own: {"text": "a", "link": "#gate"}. To print the marks as they are, write [{"text": "[[a](https://example.com/1)](#gate)"}]."## },
@@ -528,13 +529,13 @@ test "links and footnotes stand in paragraphs, quotes, items, cells and column n
     }
 }
 
-test "a caption refuses links and footnotes, and the fix shows a paragraph with them" {
-    check_rows([
+test "the captions of tables and images refuse links and footnotes, and the fix shows a paragraph with them" {
+    for block in ["\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]]", "\"type\": \"image\", $WALL"] { check_rows([
         Row { json: r#"[{"text": "May", "link": "https://example.com"}]"#, want: r#"bad_link content[0].caption[0].link A caption cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "May", "link": "https://example.com"}]}."# },
         Row { json: r#"["May", {"footnote": "At low tide."}]"#, want: r#"bad_value content[0].caption[1] A caption cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}."# },
         Row { json: r#""In [May](https://example.com)""#, want: r#"markdown content[0].caption "caption" holds Markdown, which would print with its marks: "[May](https://example.com)". | Write it like this: "In May (https://example.com)". To print the marks as they are, write [{"text": "In [May](https://example.com)"}]."# },
         Row { json: r##""In [May](#may)""##, want: r##"markdown content[0].caption "caption" holds Markdown, which would print with its marks: "[May](#may)". | Write it like this: "In May". A caption holds no link, so put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "May", "link": "#may"}]}. No heading has the id "may" yet, so add "id": "may" to the heading it means. To print the marks as they are, write [{"text": "In [May](#may)"}]."## },
-    ], "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": ", "}]}")?
+    ], "$BEFORE{$block, \"caption\": ", "}]}")? }
 }
 
 test "a heading refuses links and footnotes, and the fix shows a paragraph with them" {
@@ -714,6 +715,28 @@ test "styles, line breaks and text are read as written" {
         .Span(Span { text: "The \"north\"\nwall " }), .Span(Span { text: "**a**", bold: true, italic: true, strike: true, code: true }),
         .Span(Span { text: "2", script: .Superscript }), .Span(Span { text: "i", script: .Subscript }),
     ]
+}
+
+test "an id with a number is found when all doubled numbers are taken" {
+    let number: u64 = 1
+    let ids: Vec<str> = ["x"]
+    for _ in 0..63 {
+        number *= 2
+        ids.push("x-$number")
+    }
+    let headings = ["{\"type\": \"heading\", \"level\": 1, \"text\": \"a\", \"id\": \"$id\"}" for id in ids]
+    let found = problems("$BEFORE${std.text.join(headings, ", ")}, {\"type\": \"paragraph\", \"text\": [{\"text\": \"a\", \"link\": \"#x!\"}]}]}")?
+    let new: str = std.json.decode<str>(shown_after(found, "add \"id\": ") ?? "") ?? ""
+    assert new.starts_with("x-") && !ids.contains(new) && found.ends_with("and write \"link\": \"#$new\" here.")
+}
+
+@timeout(ms: 5000)
+test "long ids do not slow down each lost link" {
+    let long = "a".repeat(15_000)
+    let headings = ["{\"type\": \"heading\", \"level\": 1, \"text\": \"a\", \"id\": \"$i$long\"}" for i in 0..1_000]
+    let lost = "{\"type\": \"paragraph\", \"text\": [{\"text\": \"a\", \"link\": \"#lost\"}]}"
+    let found = problems("$BEFORE${std.text.join(headings, ", ")}, ${std.text.join(Vec.filled(500, lost), ", ")}]}")?
+    assert found.split("\n").len() == 500 && found.ends_with("| Write an id that exists, or add \"id\": \"lost\" to the heading that you mean.")
 }
 
 test "many headings, links and footnotes are read in reasonable time" {

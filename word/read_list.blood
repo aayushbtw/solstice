@@ -162,9 +162,17 @@ priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text
     }
     let advice = "Write what ${d.subject(text)} holds as the item itself${if notes.is_empty() { "" } else { ", with the footnote after the words it belongs to" }}"
     let beside: Vec<str> = []
-    if d.children(v).any({ field => STYLES.contains(known_name(d, field, [])) }) { beside.push("the styles") }
+    let hints = span_shape().hints
+    if d.children(v).any({ field => STYLES.contains(known_name(d, field, hints)) }) { beside.push("the styles") }
     if d.children(v).any({ field => means(known_name(d, field, []), LINK_NAMES) }) { beside.push("the link") }
     let styles = if beside.is_empty() { "" } else { " Put ${std.text.join(beside, " and ")} that ${if beside == ["the link"] { "stands" } else { "stand" }} beside it on the spans in that list." }
+    let strays: Vec<str> = []
+    for field in d.children(v) {
+        let name = known_name(d, field, hints)
+        if field.index != text.index && !STYLES.contains(name) && !means(name, LINK_NAMES) && !means(name, NOTE_NAMES) { strays.push(d.subject(field)) }
+    }
+    if strays.len() == 1 { styles.push(" Leave out ${strays[0]}, because an item has no such field. If it holds words to print, put them in that list.") }
+    if strays.len() > 1 { styles.push(" Leave out ${std.text.join(strays, " and ")}, because an item has no such fields. If they hold words to print, put them in that list.") }
     d.wrong_type(v, "text in quotes or a list in [ ]", "${if shown is .Some(json) { "$advice, like this: $json." } else { "$advice." }}$styles An item with an inner list needs \"items\", such as $INNER_LIST.")
 }
 

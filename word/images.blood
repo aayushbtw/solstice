@@ -33,6 +33,7 @@ priv fn image_shape() -> solstice.Shape {
             advised(["width", "height", "size", "scale", "percent", "max_width", "max_height"], SET_WIDTH),
             advised(["style", "theme", "border", "color", "background", "shadow", "font", "font_size"], LOOKS),
             advised(["text"], "Write what the image shows as \"alt\", and words to print below it as \"caption\"."),
+            advised(ID_NAMES, PUT_ON_HEADING), advised([name.clone() for name in LINK_NAMES if name != "url"], PUT_IMAGE_LINK), advised(NOTE_NAMES, PUT_IMAGE_NOTE),
             [solstice.Hint { name: "data", settles: "path", fix: "Save the image as a PNG or JPEG file, and write its path, such as $PATH." }],
         ]),
     }

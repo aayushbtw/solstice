@@ -91,8 +91,10 @@ pub struct Description {
     uncounted: u64
     /// The ids that a link may lead to, as written and as their fixes write them.
     pub link_ids: std.BTreeSet<str> = std.BTreeSet.new()
-    /// The same ids in the order of the file, for fixes to list. Holds only valid ones.
+    /// The valid ones that are short enough for fixes to show, in the order of the file.
     pub listed_ids: Vec<str> = []
+    /// How many valid ones are too long to show.
+    pub long_ids: u64 = 0
 }
 
 /// Fails when the file cannot be read as JSON at all.
