@@ -191,13 +191,74 @@ test "names come after the changes: author, then manager and company, then liste
     assert [p.detail.clone() for p in report.problems] == ["tea", "Pat Example", "Example Harbour Ltd", "Sam Sample", "Ada"]
 }
 
-test "a hidden equation is reported, and hiding by a table is named as not checked" {
+test "a hidden equation is reported, and hiding by a table style is named as not checked" {
     let equation = "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><w:rPr><w:vanish/></w:rPr><m:t>x+1</m:t></m:r></m:oMath>"
-    let row = "<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
     let sheet = testdata.styles(testdata.style("table", "Grid", "<w:rPr><w:vanish/></w:rPr>"))
-    let report = check_with([sheet, body("${testdata.para("", equation)}$row")])?
+    let report = check_with([sheet, body(testdata.para("", equation))])?
     assert report.problems.len() == 1 && report.problems[0].detail == "x+1"
-    assert [n.part.clone() for n in report.not_checked] == ["word/styles.xml", "word/document.xml"]
+    assert [n.part.clone() for n in report.not_checked] == ["word/styles.xml"]
+}
+
+test "a hidden table row is reported by its hidden runs only" {
+    let report = check_with([body("<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc>${testdata.para("", "${testdata.run("<w:vanish/>", "unseen")}${testdata.run("", "seen")}")}</w:tc></w:tr></w:tbl>")])?
+    assert [(p.kind.clone(), p.detail.clone()) for p in report.problems] == [("hidden_text", "unseen")]
+    assert report.not_checked.is_empty()
+}
+
+test "only building blocks that are not placeholder text are named as not checked" {
+    let control = "<w:sdt><w:sdtPr><w:placeholder><w:docPart w:val=\"A1\"/></w:placeholder></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"
+    let placeholder = testdata.block("placeholder", control)
+    let without = "<w:docPart><w:docPartPr/><w:docPartBody>$control</w:docPartBody></w:docPart>"
+    for (blocks, named) in [("", false), (placeholder.clone(), false), ("$placeholder${testdata.block("coverPg", control)}$placeholder", true), ("$placeholder$without", true)] {
+        let report = check_with([testdata.glossary(blocks)])?
+        std.r#test.assert_eq(blocks, report.not_checked.len(), if named { 1 } else { 0 })
+        assert report.exit == 0
+    }
+}
+
+test "building blocks come after the main document, and the names in them are in use" {
+    let block = testdata.block("placeholder", testdata.para("", "<w:ins w:id=\"1\" w:author=\"Sam Sample\">${testdata.run("", "tea")}</w:ins>"))
+    let list = testdata.people("${testdata.person("Sam Sample")}${testdata.person("Ada")}")
+    let report = check_with([
+        testdata.glossary(block), testdata.Part { path: "word/glossary/people.xml", text: list.text.clone() },
+        testdata.core("<dc:creator>Pat Example</dc:creator>"), testdata.comments("soup"),
+    ])?
+    assert [p.detail.clone() for p in report.problems] == ["soup", "tea", "Pat Example", "Ada"]
+    assert report.problems[3].part == "word/glossary/people.xml"
+}
+
+test "building blocks never use the styles of the main document, wherever they are stored" {
+    let sheet = testdata.styles(testdata.style("paragraph", "StaffNote", "<w:rPr><w:vanish/></w:rPr>"))
+    let blocks = testdata.glossary(testdata.block("placeholder", "${testdata.styled("StaffNote", "Count the oars.")}${testdata.para("", testdata.inserted(1, "six"))}"))
+    for (path, is_read) in [("word/Glossary/document.xml", true), ("glossary/document.xml", true), ("word/blocks/document.xml", false)] {
+        let report = check_with([sheet.clone(), testdata.Part { path: path.clone(), text: blocks.text.clone() }])?
+        std.r#test.assert_eq_str(path, std.text.join([p.detail.clone() for p in report.problems], ","), if is_read { "six" } else { "" })
+        let reasons = std.text.join([n.reason.clone() for n in report.not_checked], ",")
+        std.r#test.assert_eq_str(path, reasons, if is_read { "" } else { "Solstice does not read building blocks outside a glossary folder." })
+    }
+}
+
+/// One content as three programs would read it. The first branch is the main copy.
+fn copies(main: str, second: str, last: str) -> str {
+    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"w14\">$main</mc:Choice><mc:Choice Requires=\"w15\">$second</mc:Choice><mc:Fallback>$last</mc:Fallback></mc:AlternateContent>"
+}
+
+test "a change, comment or hidden text that only a later copy has is named once as not checked" {
+    let ins = testdata.inserted(1, "tea")
+    let hidden = testdata.run("<w:vanish/>", "tea")
+    let shown = testdata.run("<w:vanish w:val=\"0\"/>", "tea")
+    let reference = "<w:r><w:commentReference w:id=\"0\"/></w:r>"
+    for (inner, named) in [
+        (copies("", "", ins), true), (copies("", "", hidden), true), (copies("", "", reference), true), (copies("", ins, ""), true),
+        (copies(ins, ins, ins), false), (copies(hidden, "", hidden), false), (copies(ins, "", ""), false), (copies("", "", shown), false),
+        (copies(ins, "", "$ins$ins"), true), (copies(ins, "", testdata.deleted(1, "tea")), true),
+        (copies(copies(ins, "", ins), "", ins), false), (copies(ins, "", copies(ins, "", ins)), false),
+        (copies(copies(ins, "", ""), "", "$ins$ins"), true), (copies("", "", copies(ins, "", ins)), true), (copies(copies("", "", ins), "", ""), true),
+        ("${copies("", "", ins)}${copies("", "", hidden)}", true), ("$ins${copies("", "", "")}", false),
+    ] {
+        let report = check_with([body(testdata.para("", inner))])?
+        std.r#test.assert_eq(inner, report.not_checked.len(), if named { 1 } else { 0 })
+    }
 }
 
 test "a tracked content control is one problem" {

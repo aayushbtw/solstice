@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "why": "A building block is stored in a second document inside the file, whose comment and style have the same ids as others in the main document: only its own style hides text.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "comment",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "Is there a second choice?"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/glossary/document.xml",
+      "paragraph": 1,
+      "detail": "six"
+    },
+    {
+      "check": "leftovers",
+      "kind": "comment",
+      "part": "word/glossary/document.xml",
+      "paragraph": 2,
+      "detail": "Ask the captain first."
+    },
+    {
+      "check": "leftovers",
+      "kind": "hidden_text",
+      "part": "word/glossary/document.xml",
+      "paragraph": 3,
+      "detail": "Count the oars."
+    }
+  ]
+}

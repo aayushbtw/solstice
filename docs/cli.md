@@ -11,7 +11,7 @@ Every command accepts `--json` for machine-readable output. Anything Solstice sk
 Runs two checks on `.docx` files:
 
 - `opens` catches broken zip archives, missing required parts, malformed XML, and oversized or deeply nested content.
-- `leftovers` catches tracked changes, comments, hidden text, author names, and company names across the body, headers, footers, footnotes, endnotes, comments, styles, numbering, document properties, and the list of people who once made changes or comments, including unlinked parts. When a file stores the same content twice for older programs, it reads only the first copy. It skips embedded files, building blocks, `w:altChunk` imports, hidden table rows, and table styles that hide text, and lists them under `not_checked`.
+- `leftovers` catches tracked changes, comments, hidden text, author names, and company names across the body, headers, footers, footnotes, endnotes, comments, styles, numbering, building blocks, document properties, and the list of people who once made changes or comments, including unlinked parts. When a file stores the same content twice for older programs, it reports only the first copy, and names the part under `not_checked` when a later copy holds more tracked changes, comments, or hidden text than the first. `not_checked` also names embedded files, `w:altChunk` imports, table styles that hide text, building blocks outside a `glossary` folder, and building blocks such as cover pages, whose ordinary text is not reported.
 
 Exit codes:
 
