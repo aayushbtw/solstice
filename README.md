@@ -1,8 +1,10 @@
 # Solstice
 
-Word files often hold tracked changes, comments, hidden text, and author names that senders do not know are still inside. Solstice is a command-line tool that checks `.docx` files from people, programs, or AI agents. It reports where each problem is and how to fix it.
+Solstice is a command-line tool for Office (Word, Excel, PowerPoint) and PDF files. It is built to leave untouched parts of a file byte-identical.
 
-> **Experimental.** Two checks work (`opens` and `leftovers`), and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
+Today, Solstice checks `.docx` files for tracked changes, comments, hidden text, and author names. It reports where each problem is and how to fix it. Solstice cannot edit files yet. Lossless editing of Word, Excel, and PowerPoint files is next.
+
+> **Experimental.** Only the `opens` and `leftovers` checks for `.docx` files work today, and the output may change. Solstice is written in Blood, which is pre-alpha and not meant for production use.
 
 ```sh
 ./solstice check testdata/word/leftovers/comment_no_relationship.docx
@@ -15,22 +17,21 @@ testdata/word/leftovers/comment_no_relationship.docx: 1 problem. Checked: opens,
 
 ## What works
 
+Solstice runs two checks on `.docx` files:
+
 - `opens`: broken zip archive, missing required part, malformed XML, or oversized or deeply nested content.
 - `leftovers`: tracked changes, comments, hidden text, and author names.
 
 `leftovers` reads the body, headers, footers, footnotes, endnotes, comments, styles, numbering, and core properties, including unlinked parts. When a file stores the same content twice for older programs, it reads only the first copy. It does not look at embedded files, building blocks, `w:altChunk` imports, hidden table rows, or table styles that hide text. Solstice lists those under `not_checked`.
 
-## Planned
+## Next: editing
 
-Five more Word checks are tracked in the [issues](https://github.com/aayushbtw/solstice/issues), with test cases in [testdata/README.md](testdata/README.md):
+The [Edit Office files](https://github.com/aayushbtw/solstice/milestone/2) milestone covers lossless editing for Word, Excel, and PowerPoint files (see the [roadmap and decisions](https://github.com/aayushbtw/solstice/issues/15) issue for later milestones):
 
-- [Fake headings](https://github.com/aayushbtw/solstice/issues/2): short bold body lines used instead of a heading style.
-- [Heading order](https://github.com/aayushbtw/solstice/issues/1): skipped levels and empty headings.
-- [Contrast](https://github.com/aayushbtw/solstice/issues/4): text color too close to its background.
-- [Broken links](https://github.com/aayushbtw/solstice/issues/3): relationships, images, or bookmarks that point nowhere.
-- [Fonts](https://github.com/aayushbtw/solstice/issues/5): named fonts that are not embedded.
-
-Excel, PowerPoint, and PDF come later. Solstice does not edit documents.
+- Lossless package writing and XML byte-span patching ([#8](https://github.com/aayushbtw/solstice/issues/8), [#9](https://github.com/aayushbtw/solstice/issues/9)).
+- `edit` command for Word and PowerPoint text replacement and Excel cell and formula updates ([#10](https://github.com/aayushbtw/solstice/issues/10), [#11](https://github.com/aayushbtw/solstice/issues/11), [#12](https://github.com/aayushbtw/solstice/issues/12), [#13](https://github.com/aayushbtw/solstice/issues/13)).
+- `diff` command to report structural content dropped between two Office files ([#14](https://github.com/aayushbtw/solstice/issues/14)).
+- Verification against real Microsoft Word, Excel, and PowerPoint ([#6](https://github.com/aayushbtw/solstice/issues/6)).
 
 ## Build and test
 
