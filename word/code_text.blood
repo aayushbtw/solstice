@@ -18,12 +18,18 @@ priv fn is_code(text: str) -> bool {
     has_words(text)
 }
 
+/// `.None` for an item with words outside its "text", so that no fix drops them.
 priv fn code_piece(d: solstice.Description, item: solstice.Value) -> Option<str> {
     if d.string(item) is .Some(text) { return .Some(text.replace("\r\n", "\n")) }
     if !(d.kind(item) is .Object) { return .None }
     if is_break(d, item) { return .Some("\n") }
     let texts = [field for field in d.children(item) if known_name(d, field, []) == "text"]
-    if texts.len() == 1 { d.string(texts[0]).map({ move text => text.replace("\r\n", "\n") }) } else { .None }
+    let holds_more = false
+    for field in d.children(item) {
+        let name = known_name(d, field, [])
+        if name != "text" && name != "type" && !(d.kind(field) is .Bool | .Null) { holds_more = true }
+    }
+    if texts.len() == 1 && !holds_more { d.string(texts[0]).map({ move text => text.replace("\r\n", "\n") }) } else { .None }
 }
 
 /// The code that a list of lines or spans stands for, as JSON text.
