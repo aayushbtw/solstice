@@ -1,0 +1,944 @@
+namespace solstice
+
+const MAX_DESCRIPTION: u64 = 16_777_216
+const MAX_NESTING: u64 = 100
+const MAX_MISTAKES: u64 = 1_000
+const MAX_SHOWN: u64 = 60
+
+@derive(Copy, Eq)
+pub enum MistakeKind { NotJson, UnknownField, RepeatedField, MissingField, WrongType, BadValue, BadText, Markdown, HeadingOrder, BadLink, BadImage, TooLarge }
+
+priv fn MistakeKind.name(k: MistakeKind) -> str {
+    match k {
+        .NotJson => "not_json",
+        .UnknownField => "unknown_field",
+        .RepeatedField => "repeated_field",
+        .MissingField => "missing_field",
+        .WrongType => "wrong_type",
+        .BadValue => "bad_value",
+        .BadText => "bad_text",
+        .Markdown => "markdown",
+        .HeadingOrder => "heading_order",
+        .BadLink => "bad_link",
+        .BadImage => "bad_image",
+        .TooLarge => "too_large",
+    }
+}
+
+/// `at` is a place such as `content[3].rows[1]`, or "" for the whole file.
+pub struct Mistake { pub kind: MistakeKind, pub at: str, pub line: u64, pub message: str, pub fix: str }
+
+/// `example` is a valid value as JSON text. Fixes show it.
+pub struct Field { pub name: str, pub example: str, pub required: bool = false }
+
+/// A wrong name that people often write. With `instead`, its value is checked as that field.
+pub struct Hint { pub name: str, pub instead: str = "", pub fix: str }
+
+/// The fields that an object may have. A shape for `Description.block` is named after its type and lists `type` as a field.
+pub struct Shape { pub name: str, pub fields: Vec<Field>, pub hints: Vec<Hint> = [] }
+
+priv fn Shape.example(s: Shape) -> str {
+    "{${std.text.join(["\"${f.name}\": ${f.example}" for f in s.fields], ", ")}}"
+}
+
+@derive(Copy)
+pub struct Value { index: u32 }
+
+/// An object whose fields have been checked against `shape`, but not their values.
+/// The readers that take one return `.None` both for an absent field and for one that they report.
+pub struct Object { pub shape: view Shape, found: Vec<Option<Value>> }
+
+/// Also finds a field that was written with a misspelled name.
+priv fn Object.get(o: Object, name: str) -> Option<Value> {
+    for i in 0..o.found.len() {
+        if o.shape.fields[i].name == name { return o.found[i] }
+    }
+    .None
+}
+
+priv fn Object.example(o: Object, name: str) -> view str {
+    for f in o.shape.fields {
+        if f.name == name { return f.example }
+    }
+    ""
+}
+
+/// Nodes are in the order of the file, so the first child of a node comes right after it.
+@derive(Copy)
+struct Node {
+    at: u32
+    /// The offset of the field's name, or the index in the list.
+    name: u32
+    parent: u32
+    /// The first node that is not inside this one.
+    after: u32
+}
+
+struct Placed { offset: u64, mistake: Mistake }
+
+/// A JSON file, and the mistakes found in it so far.
+pub struct Description { source: str, nodes: Vec<Node>, placed: Vec<Placed>, uncounted: u64 }
+
+/// Fails when the file cannot be read as JSON at all.
+priv fn Description.parse(data: [u8]) -> Description fails { Mistake } {
+    if data.len() > MAX_DESCRIPTION {
+        fail Mistake { kind: .TooLarge, at: "", line: 1, message: "The file is larger than 16 MiB.", fix: "Split the document into smaller files." }
+    }
+    let utf8_fix = "Save the file as UTF-8."
+    if data.starts_with(b"\xFE\xFF") || data.starts_with(b"\xFF\xFE") || std.bytes.find_byte_opt(data[..std.num.min(4, data.len())], 0) is .Some(_) {
+        fail not_json("", "UTF-8 text", "UTF-16 text", utf8_fix)
+    }
+    let start: u64 = if data.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let source = std.text.from_utf8_slice(data[start..]) catch {
+        std.Malformed { at } => fail not_json(std.text.from_utf8_lossy(data[start..start + at]), "UTF-8 text", "a byte that is not UTF-8", utf8_fix),
+    }
+    let nodes = read_nodes(source) catch {
+        std.json.Bad { at, expected, found, .. } => fail syntax_mistake(source, at, expected, found is .End),
+        mistake => fail mistake,
+    }
+    Description { source, nodes, placed: [], uncounted: 0 }
+}
+
+@derive(Copy)
+struct Open { node: u64, items: u32 }
+
+priv fn read_nodes(source: str) -> Vec<Node> fails { std.json.Bad, Mistake } {
+    let pull = std.json.Pull.with_surrogates(source, .Reject)
+    let nodes: Vec<Node> = []
+    let open: Vec<Open> = []
+    let kind = pull.peek_kind()?
+    let name: u32 = 0
+    while true {
+        let at = std.json.skip_ws(source, pull.offset())
+        let node = nodes.len()
+        let parent = if open.is_empty() { 0 } else { open[open.len() - 1].node }
+        nodes.push(Node { at: at.to_u32(), name, parent: parent.to_u32(), after: (node + 1).to_u32() })
+        if kind is .Array | .Object {
+            if open.len() == MAX_NESTING {
+                let (line, column) = position(source[..at])
+                fail Mistake {
+                    kind: .TooLarge, at: "", line,
+                    message: "Line $line, column $column: lists and objects are nested more than $MAX_NESTING deep.",
+                    fix: "Put fewer lists and objects inside each other.",
+                }
+            }
+            if kind is .Array { pull.enter_array()? } else { pull.enter_object()? }
+            open.push(Open { node, items: 0 })
+        } else {
+            pull.skip_value()?
+        }
+        let more = false
+        while !more && !open.is_empty() {
+            let top = open.len() - 1
+            let before = pull.offset()
+            if source.byte(nodes[open[top].node].at.to_u64()) == '[' {
+                if pull.next_elem_kind()? is .Some(next) {
+                    kind = next
+                    name = open[top].items
+                    open[top].items += 1
+                    more = true
+                }
+            } else if pull.next_field_key()? is .Some(_) {
+                kind = pull.peek_kind()?
+                name = std.bytes.find_byte(source, before, source.len(), '"').to_u32()
+                more = true
+            }
+            if !more {
+                nodes[open[top].node].after = nodes.len().to_u32()
+                open.truncate(top)
+            }
+        }
+        if !more { break }
+    }
+    let end = std.json.skip_ws(source, pull.offset())
+    if end < source.len() { fail std.json.Bad { at: end, expected: "the end of the file", found: .Other } }
+    nodes
+}
+
+priv fn Description.root(d: Description) -> Value { Value { index: 0 } }
+
+priv fn Description.node(d: Description, v: Value) -> Node { d.nodes[v.index.to_u64()] }
+
+priv fn Description.kind(d: Description, v: Value) -> std.json.Kind {
+    match d.source.byte(d.node(v).at.to_u64()) {
+        '{' => .Object,
+        '[' => .Array,
+        '"' => .Str,
+        't' | 'f' => .Bool,
+        'n' => .Null,
+        _ => .Number,
+    }
+}
+
+/// The JSON text that starts at `at`, up to its end.
+priv fn json_at(text: str, at: u64) -> Option<view str> {
+    let end = at
+    try { std.json.skip_value_at(text, mut end, 0)? } catch { std.json.Bad { .. } => return .None }
+    .Some(text[at..end])
+}
+
+priv fn unquoted(json: str) -> str { std.json.decode(json) ?? "" }
+
+/// The value exactly as written, such as `95.50`.
+priv fn Description.raw(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).at.to_u64()) ?? "" }
+
+/// The text of a string. Reports nothing.
+priv fn Description.string(d: Description, v: Value) -> Option<str> {
+    if d.kind(v) is .Str { .Some(unquoted(d.raw(v))) } else { .None }
+}
+
+priv fn Description.child(d: Description, parent: Value, index: u32) -> Option<Value> {
+    if d.nodes.get_view(index.to_u64()) is .Some(n) && index > parent.index && n.parent == parent.index { .Some(Value { index }) } else { .None }
+}
+
+priv fn Description.children(d: Description, v: Value) -> Vec<Value> {
+    let all: Vec<Value> = []
+    let next = d.child(v, v.index + 1)
+    while next is .Some(child) {
+        all.push(child)
+        next = d.child(v, d.node(child).after)
+    }
+    all
+}
+
+/// The name of a field as written, in quotes.
+priv fn Description.name(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).name.to_u64()) ?? "" }
+
+/// The value of the first field with this name. Reports nothing.
+priv fn Description.field(d: Description, v: Value, name: str) -> Option<Value> {
+    if !(d.kind(v) is .Object) { return .None }
+    let next = d.child(v, v.index + 1)
+    while next is .Some(child) {
+        if is_named(d.name(child), name) { return next }
+        next = d.child(v, d.node(child).after)
+    }
+    .None
+}
+
+priv fn is_named(quoted: str, name: str) -> bool { std.json.key_eq(quoted[1..quoted.len() - 1], name) }
+
+priv fn Description.shown(d: Description, at: u64) -> str {
+    // Every part of the shown text is at most 12 bytes, so this is enough to fill it.
+    let end = d.source.floor_char_boundary(std.num.min(d.source.len(), at + 12 * MAX_SHOWN))
+    let part: view str = d.source[at..end]
+    if json_at(part, 0) is .Some(whole) { shown(whole, false) } else { shown(part, true) }
+}
+
+/// JSON text on one line, with characters that could harm a terminal escaped, and cut when it is long.
+priv fn shown(json: str, is_cut: bool) -> str {
+    let out = ""
+    let cut = is_cut
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < json.len() {
+        if count >= MAX_SHOWN && at + 1 < json.len() {
+            cut = true
+            break
+        }
+        let next = at + json.decode_char(at).len
+        let c = json.decode_char(at).c
+        if c == '\\' {
+            if std.json.decode_escape_at(json, at, .Reject) is .Some(escape) { next = escape.next }
+            out.push(json[at..next])
+        } else if c == '\n' || c == '\r' || c == '\t' {
+            next = std.json.skip_ws(json, at)
+            out.push(" ")
+        } else if std.text.is_term_hazard(c) {
+            out.push("\\u")
+            out.push_hex_u64(c.to_u64(), 4)
+        } else {
+            out.push(json[at..next])
+        }
+        at = next
+        count += 1
+    }
+    if cut { out.push(if json.starts_with("\"") { "…\"" } else { "…" }) }
+    out
+}
+
+priv fn quoted(text: str) -> str { shown(std.json.encode(text), false) }
+
+priv fn is_word(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(std.text.is_ascii_alpha(c) || c == '_' || i > 0 && std.text.is_ascii_digit(c)) { return false }
+    }
+    text != ""
+}
+
+priv fn Description.place(d: Description, v: Value) -> str {
+    let steps: Vec<str> = []
+    let step = v
+    while step.index > 0 {
+        let node = d.node(step)
+        let parent = Value { index: node.parent }
+        if d.kind(parent) is .Array {
+            steps.push("[${node.name}]")
+        } else {
+            let name = d.shown(node.name.to_u64())
+            let word = unquoted(name)
+            steps.push(if !is_word(word) { "[$name]" } else if parent.index == 0 { word } else { ".$word" })
+        }
+        step = parent
+    }
+    steps.reverse()
+    std.text.join(steps, "")
+}
+
+priv fn Description.report(mut d: Description, v: Value, offset: u32, kind: MistakeKind, message: str, fix: str) {
+    if d.placed.len() == MAX_MISTAKES {
+        d.uncounted += 1
+        return
+    }
+    let mistake = Mistake { kind, at: d.place(v), line: 0, message: message.clone(), fix: fix.clone() }
+    d.placed.push(Placed { offset: offset.to_u64(), mistake })
+}
+
+priv fn Description.mistake(mut d: Description, v: Value, kind: MistakeKind, message: str, fix: str) {
+    d.report(v, d.node(v).at, kind, message, fix)
+}
+
+/// In the order of the file. Holds the first 1,000 that were reported.
+priv fn Description.mistakes(d: Description) -> Vec<Mistake> {
+    let order = [i for i in 0..d.placed.len()]
+    order.sort_by { a, b => d.placed[a].offset.cmp(d.placed[b].offset) }
+    let line: u64 = 1
+    let from: u64 = 0
+    let all: Vec<Mistake> = []
+    for i in order {
+        let offset = d.placed[i].offset
+        line += std.bytes.count_byte(d.source[from..offset], '\n')
+        from = offset
+        all.push(Mistake { line, ..d.placed[i].mistake.clone() })
+    }
+    all
+}
+
+/// How many mistakes were left out of `mistakes`.
+priv fn Description.more(d: Description) -> u64 { d.uncounted }
+
+priv fn described(kind: std.json.Kind) -> str {
+    match kind {
+        .Null => "null",
+        .Bool => "true or false",
+        .Number => "a number",
+        .Str => "text",
+        .Array => "a list",
+        .Object => "an object",
+    }
+}
+
+priv fn Description.subject(d: Description, v: Value) -> str {
+    if v.index == 0 { return "The file" }
+    let node = d.node(v)
+    if d.kind(Value { index: node.parent }) is .Array { "This item" } else { d.shown(node.name.to_u64()) }
+}
+
+priv fn Description.wrong_type(mut d: Description, v: Value, want: str, fix: str) {
+    d.mistake(v, .WrongType, "${d.subject(v)} must be $want, not ${described(d.kind(v))}.", fix)
+}
+
+priv fn listed(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " or " } else { ", " }) }
+        out.push("\"${names[i]}\"")
+    }
+    out
+}
+
+priv fn write_one_of(name: str, options: Vec<str>) -> str {
+    if options.len() == 1 { "Write \"$name\": \"${options[0]}\" instead." } else { "Write \"$name\" as ${listed(options)}." }
+}
+
+priv fn plain(name: str) -> str { name.lower().replace("_", "").replace("-", "").replace(" ", "") }
+
+/// The names that `word` is most likely a slip of. More than one is a tie.
+priv fn closest(word: str, names: Vec<str>) -> Vec<str> {
+    let best: Vec<str> = []
+    if word.len() > MAX_SHOWN { return best }
+    let written = plain(word)
+    let least: u64 = 2
+    for name in names {
+        let known = plain(name)
+        let limit: u64 = if known.len() <= 5 { 1 } else { 2 }
+        if std.text.damerau_levenshtein(written, known, std.num.min(limit, least)) is .Some(distance) {
+            if distance < least { best.clear() }
+            least = distance
+            best.push(name.clone())
+        }
+    }
+    best
+}
+
+/// Reports a value that is not an object, and each field that is unknown, repeated or missing.
+priv fn Description.object(mut d: Description, v: Value, shape: Shape) -> Option<Object> {
+    if !(d.kind(v) is .Object) {
+        d.wrong_type(v, "an object in { }", "Write it like this: ${shape.example()}.")
+        return .None
+    }
+    let found: Vec<Option<Value>> = Vec.filled(shape.fields.len(), .None)
+    let settled = Vec.filled(shape.fields.len(), false)
+    let strays: Vec<Value> = []
+    for child in d.children(v) {
+        let name = d.name(child)
+        let .Some(i) = shape.fields.find_index({ f => is_named(name, f.name) }) else {
+            strays.push(child)
+            continue
+        }
+        let .Some(first) = found[i] else {
+            found[i] = .Some(child)
+            continue
+        }
+        if settled[i] { continue }
+        settled[i] = true
+        let field = shape.fields[i].name.clone()
+        let kept = d.shown(d.node(first).at.to_u64())
+        let other = d.shown(d.node(child).at.to_u64())
+        let fix = if d.raw(first) == d.raw(child) {
+            "Write it once, as \"$field\": $kept here."
+        } else if d.kind(first) is .Array | .Object || d.kind(child) is .Array | .Object {
+            "Write it once, and put everything that both hold into it."
+        } else {
+            "Write it once, as \"$field\": $kept, or as \"$field\": $other if you meant the second one."
+        }
+        d.report(child, d.node(child).name, .RepeatedField, "This ${shape.name} has \"$field\" more than once.", fix)
+    }
+    for stray in strays {
+        let name = unquoted(d.name(stray))
+        let lacking = [shape.fields[i].name.clone() for i in 0..found.len() if found[i] is .None]
+        let near: Vec<str> = []
+        let fix = ""
+        if shape.hints.find_index({ h => plain(h.name) == plain(name) }) is .Some(i) {
+            let hint = shape.hints[i]
+            if lacking.contains(hint.instead) { near.push(hint.instead.clone()) }
+            let is_taken = hint.instead != "" && near.is_empty()
+            fix = if is_taken { "Move what it holds into \"${hint.instead}\", which is already there." } else { hint.fix.clone() }
+        } else {
+            near = closest(name, lacking)
+            fix = if near.is_empty() { "Move what it holds to a field that fits. The full shape is ${shape.example()}." } else { "Rename it to ${listed(near)}." }
+        }
+        for i in 0..found.len() {
+            if !near.contains(shape.fields[i].name) { continue }
+            // A tie leaves the field empty, and calling it missing as well would report one mistake twice.
+            settled[i] = true
+            if near.len() == 1 { found[i] = .Some(stray) }
+        }
+        d.report(stray, d.node(stray).name, .UnknownField, "This ${shape.name} has no field ${d.shown(d.node(stray).name.to_u64())}.", fix)
+    }
+    for i in 0..found.len() {
+        let field = shape.fields[i]
+        if field.required && found[i] is .None && !settled[i] {
+            d.mistake(v, .MissingField, "This ${shape.name} needs the field \"${field.name}\".", "Add \"${field.name}\": ${field.example} with your own value.")
+        }
+    }
+    .Some(Object { shape, found })
+}
+
+/// The value of `type`. A misspelled name counts only when its value names a type.
+priv fn Description.type_of(d: Description, v: Value, types: Vec<str>) -> Option<Value> {
+    if d.field(v, "type") is .Some(found) { return .Some(found) }
+    for child in d.children(v) {
+        if !closest(unquoted(d.name(child)), ["type"]).is_empty() && d.string(child) is .Some(word) && !closest(word, types).is_empty() { return .Some(child) }
+    }
+    .None
+}
+
+/// Checks an object against the shape that its `type` names, or the closest one.
+priv fn Description.block(mut d: Description, v: Value, shapes: [Shape]) -> Option<Object> {
+    let types = [s.name.clone() for s in shapes]
+    if !(d.kind(v) is .Object) {
+        d.wrong_type(v, "an object in { }", "Write it like this: ${shapes[0].example()}. The \"type\" can be ${listed(types)}.")
+        return .None
+    }
+    let .Some(typed) = d.type_of(v, types) else {
+        d.mistake(v, .MissingField, "This object needs the field \"type\".", "Add \"type\" as ${listed(types)}.")
+        return .None
+    }
+    let .Some(word) = d.string(typed) else {
+        d.wrong_type(typed, "text in quotes", write_one_of("type", types))
+        return .None
+    }
+    let near: Vec<str> = if types.contains(word) { [word.clone()] } else { closest(word, types) }
+    if near.len() != 1 || near[0] != word {
+        d.mistake(typed, .BadValue, "There is no type ${quoted(word)}.", write_one_of("type", if near.is_empty() { types } else { near }))
+    }
+    if near.len() != 1 { return .None }
+    for i in 0..shapes.len() {
+        if shapes[i].name == near[0] { return d.object(v, shapes[i]) }
+    }
+    .None
+}
+
+/// The items of a list. `example` is a valid list as JSON text.
+priv fn Description.items(mut d: Description, v: Value, example: str) -> Option<Vec<Value>> {
+    if d.kind(v) is .Array { return .Some(d.children(v)) }
+    d.wrong_type(v, "a list in [ ]", "Write it like this: $example.")
+    .None
+}
+
+/// Text outside a named field, such as an item of a list. `example` is valid text as JSON text.
+priv fn Description.text_at(mut d: Description, v: Value, example: str) -> Option<str> {
+    if d.string(v) is .Some(text) { return .Some(text) }
+    let fix = if d.kind(v) is .Number { "Put the number in quotes: \"${d.shown(d.node(v).at.to_u64())}\"." } else { "Write text in quotes, such as $example." }
+    d.wrong_type(v, "text in quotes", fix)
+    .None
+}
+
+priv fn Description.text(mut d: Description, o: Object, name: str) -> Option<str> {
+    d.text_at(o.get(name)?, o.example(name))
+}
+
+/// The whole number that a JSON number or text such as `2.0` stands for.
+priv fn whole_value(written: str, low: u64, high: u64) -> Option<u64> {
+    if written.len() > MAX_SHOWN { return .None }
+    let n = std.num.parse_f64(written) catch { std.Malformed { .. } => return .None }
+    // Above 2^53 the number may have been rounded.
+    if n != n.trunc() || n < 0.0 || n > 9007199254740992.0 { return .None }
+    let whole = n.to_u64()
+    if whole >= low && whole <= high { .Some(whole) } else { .None }
+}
+
+priv fn Description.whole(mut d: Description, o: Object, name: str, low: u64, high: u64) -> Option<u64> {
+    let v = o.get(name)?
+    let raw = d.raw(v).to_owned()
+    let is_number = d.kind(v) is .Number
+    let in_digits = is_number && raw != "-0" && std.text.find_byte_from(raw, 1, { c => !std.text.is_ascii_digit(c) }) is .None
+    if in_digits && (try std.num.parse_u64(raw)).ok() is .Some(n) && n >= low && n <= high { return .Some(n) }
+    let corrected = whole_value(d.string(v) ?? raw, low, high)
+    let fix = if corrected is .Some(n) { "Write \"$name\": $n instead." } else { "Write a whole number from $low to $high, such as \"$name\": ${o.example(name)} here." }
+    let written = d.shown(d.node(v).at.to_u64())
+    if !is_number {
+        d.wrong_type(v, "a whole number", fix)
+    } else if in_digits {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be from $low to $high, not $written.", fix)
+    } else {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be a whole number in plain digits, not $written.", fix)
+    }
+    .None
+}
+
+/// Text that must be one of `options`.
+priv fn Description.choice(mut d: Description, o: Object, name: str, options: Vec<str>) -> Option<str> {
+    let v = o.get(name)?
+    let .Some(text) = d.string(v) else {
+        d.wrong_type(v, "text in quotes", write_one_of(name, options))
+        return .None
+    }
+    if options.contains(text) { return .Some(text) }
+    let near = closest(text, options)
+    d.mistake(v, .BadValue, "${d.subject(v)} cannot be ${quoted(text)}.", write_one_of(name, if near.is_empty() { options } else { near }))
+    .None
+}
+
+priv fn Description.meant_flag(d: Description, v: Value) -> Option<bool> {
+    match (d.string(v)?).trim().lower() {
+        "true" => .Some(true),
+        "false" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn Description.flag(mut d: Description, o: Object, name: str) -> Option<bool> {
+    let v = o.get(name)?
+    if d.kind(v) is .Bool { return .Some(d.raw(v) == "true") }
+    let fix = if d.meant_flag(v) is .Some(meant) { "Write \"$name\": $meant without quotes." } else { "Write \"$name\": true or \"$name\": false." }
+    d.wrong_type(v, "true or false", fix)
+    .None
+}
+
+/// A flag that is either written as `true` or left out. False when it is absent or reported.
+priv fn Description.only_true(mut d: Description, o: Object, name: str) -> bool {
+    let .Some(v) = o.get(name) else { return false }
+    let on = "Write \"$name\": true"
+    if d.kind(v) is .Bool {
+        if d.raw(v) == "true" { return true }
+        d.mistake(v, .BadValue, "${d.subject(v)} can only be true.", "$on, or leave \"$name\" out for text without that style.")
+    } else if (d.meant_flag(v) ?? false) {
+        d.wrong_type(v, "true", "$on without quotes.")
+    } else {
+        d.wrong_type(v, "true", "$on, or leave \"$name\" out for text without that style.")
+    }
+    false
+}
+
+/// The line and column, both from 1, of the place right after `before`.
+priv fn position(before: str) -> (u64, u64) {
+    let start = if std.bytes.rfind_byte(before, '\n') is .Some(at) { at + 1 } else { 0 }
+    (std.bytes.count_byte(before, '\n') + 1, std.text.char_count(before[start..]) + 1)
+}
+
+priv fn not_json(before: str, want: str, found: str, fix: str) -> Mistake {
+    let (line, column) = position(before)
+    Mistake { kind: .NotJson, at: "", line, message: "Line $line, column $column: expected $want, but found $found.", fix: fix.clone() }
+}
+
+priv fn is_curly_quote(c: u32) -> bool { c >= 0x2018 && c <= 0x201f || c == 0xab || c == 0xbb }
+
+/// The run of letters, digits and number signs at the start of `rest`.
+priv fn first_word(rest: str) -> str {
+    let end: u64 = 0
+    while end < rest.len() {
+        let c = rest.decode_char(end)
+        if !(std.text.is_alphanumeric(c.c) || c.c == '_' || c.c == '.' || c.c == '+' || c.c == '-') { break }
+        end += c.len
+    }
+    rest[..end]
+}
+
+/// What stops the text that opens at `at`: where, what it is, and the fix.
+priv fn bad_text(source: str, at: u64, ended: bool) -> (u64, str, str) {
+    let i = if ended { source.len() } else { at + 1 }
+    while i < source.len() {
+        let c = source.byte(i)
+        if c == '\\' {
+            if std.json.decode_escape_at(source, i, .Reject) is .Some(escape) {
+                i = escape.next
+                continue
+            }
+            if std.json.decode_escape_at(source, i, .Replace) is .Some(escape) {
+                return (i, "half of a character, ${source[i..escape.next]}", "Write the character itself, or both halves of its \\u pair.")
+            }
+            return (i, "a \\ that starts no valid escape", "Write \\\\ for a backslash inside text.")
+        }
+        if c == '\n' || c == '\r' { return (i, "a line break", "Write \\n for a line break inside text. If the text ends on this line, close it with \".") }
+        if c == '\t' { return (i, "a tab", "Write \\t for a tab inside text.") }
+        if c < ' ' { return (i, "a control character", "Take the character out, or write it as ${shown(source[i..i + 1], false)}.") }
+        i += 1
+    }
+    (i, "the end of the file", "The file is cut off. Write the rest of it.")
+}
+
+priv fn syntax_mistake(source: str, stopped: u64, expected: str, ended: bool) -> Mistake {
+    if source.trim() == "" { return not_json("", "a value", "an empty file", "Write the description as an object in { }.") }
+    let at = stopped
+    let want = match expected {
+        "a JSON value" => "a value",
+        "str" => "a field name in double quotes",
+        "`,` or `]`" => "a comma or ]",
+        "`,` or `}`" => "a comma or }",
+        "`:`" => "a colon",
+        _ => expected.clone(),
+    }
+    let wants_token = want == "a value" || want == "a field name in double quotes"
+    if wants_token && at < source.len() && source.byte(at) == '"' {
+        let (stop, found, fix) = bad_text(source, at, ended)
+        return not_json(source[..stop], "the rest of the text and a closing quote", found, fix)
+    }
+    if ended { return not_json(source, if at < source.len() { "the rest of ${quoted(source[at..])}" } else { want }, "the end of the file", "The file is cut off. Write the rest of it.") }
+    let word = first_word(source[at..])
+    // A valid value that touches a wrong character stops the parser at the value.
+    if want == "a value" && word != "" && json_at(word, 0) is .Some(whole) && whole.len() == word.len() {
+        at += word.len()
+        want = "a comma or a closing bracket"
+        word = ""
+    }
+    let rest: view str = source[at..]
+    let first = rest.decode_char(0).c
+    let is_odd_space = first > '~' && (std.text.is_whitespace(first) || first == 0x200b || first == 0xfeff)
+    let found = if first == '"' { "a double quote" } else if is_odd_space { "a special space" } else if word != "" { quoted(word) } else { quoted(rest[..rest.decode_char(0).len]) }
+    let before = source[..at].trim_end()
+    let wants_comma = want.starts_with("a comma")
+    let is_close = first == ']' || first == '}'
+    let fix = match rest.byte(0) {
+        '`' if rest.starts_with("```") => "Take out the Markdown fence lines that start with ```, and keep the JSON between them.",
+        '/' | '#' => "JSON has no comments. Take the comment out, or make its words part of the document.",
+        '\'' => "Use double quotes instead of single quotes.",
+        _ if is_curly_quote(first) => "Use straight double quotes instead of curly ones.",
+        _ if is_odd_space => "Replace it with an ordinary space.",
+        _ if want == "the end of the file" => "Keep one object in the file, and put everything inside it.",
+        _ if is_close && before.ends_with(",") => "Take out the comma before this bracket.",
+        ']' if want == "a comma or }" => "Close the object with } first.",
+        '}' if want == "a comma or ]" => "Close the list with ] first.",
+        ',' if wants_token => "Write what is missing before this comma, or take the comma out.",
+        ':' if wants_comma => "Put a name and its value in an object in { }.",
+        _ if wants_comma && before.ends_with("\"") && (first == '"' || word != "") => "Write a comma before it. If it belongs to the text before it, write each \" inside that text as \\\".",
+        _ if wants_comma && (first == '"' || first == '{' || first == '[' || word != "") => "Write a comma before it.",
+        _ if want == "a colon" => "Write a colon between the name and its value.",
+        _ if word != "" && want == "a value" => match word.lower() {
+            "true" | "false" | "null" => "Write ${word.lower()} in small letters.",
+            "none" | "nil" | "undefined" => "Leave the field out when it has no value. JSON has no $word.",
+            "nan" | "infinity" | "-infinity" | "+infinity" => "JSON has no such number. Write a number in plain digits, or put the word in quotes as text.",
+            _ if !std.text.is_alphabetic(first) => "Write the number in plain digits, such as 5 or 0.5, or put it in quotes as text.",
+            _ => "Put the text in double quotes: ${quoted(word)}.",
+        },
+        _ if word != "" => "Put the name in double quotes: ${quoted(word)}.",
+        _ => "Write $want here.",
+    }
+    not_json(source[..at], want, found, fix)
+}
+
+priv fn field(name: str, example: str, required: bool) -> Field { Field { name: name.clone(), example: example.clone(), required } }
+
+priv struct Shapes { document: Shape, page: Shape, span: Shape, blocks: Vec<Shape> }
+
+priv fn survey_shapes() -> Shapes {
+    let heading = Shape {
+        name: "heading",
+        fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true)],
+    }
+    let paragraph = Shape {
+        name: "paragraph",
+        fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)],
+        hints: [
+            Hint { name: "runs", instead: "text", fix: "Rename it to \"text\"." },
+            Hint { name: "items", fix: "Put the items in a block of their own: {\"type\": \"list\", \"items\": [\"Close the gate.\"]}." },
+        ],
+    }
+    let table = Shape {
+        name: "table",
+        fields: [field("type", "\"table\"", true), field("rows", "[[\"North\", \"120\"]]", true)],
+    }
+    Shapes {
+        document: Shape {
+            name: "document",
+            fields: [
+                field("title", "\"Harbour survey\"", true), field("draft", "true", false),
+                field("page", "{\"size\": \"A4\"}", false), field("content", "[{\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"}]", true),
+            ],
+        },
+        page: Shape {
+            name: "page",
+            fields: [field("size", "\"A4\"", false), field("columns", "2", false), field("top", "10", false), field("tip", "10", false)],
+        },
+        span: Shape { name: "span", fields: [field("text", "\"unsafe\"", true), field("bold", "true", false)] },
+        blocks: [heading, paragraph, table],
+    }
+}
+
+priv fn read_text(mut d: Description, o: Object, shapes: Shapes) {
+    let .Some(v) = o.get("text") else { return }
+    if !(d.kind(v) is .Array) {
+        d.text(o, "text")
+        return
+    }
+    for item in d.items(v, o.example("text")) ?? [] {
+        if d.kind(item) is .Object {
+            if d.object(item, shapes.span) is .Some(span) {
+                d.text(span, "text")
+                d.only_true(span, "bold")
+            }
+        } else {
+            d.text_at(item, "\"The north wall\"")
+        }
+    }
+}
+
+priv fn read_block(mut d: Description, v: Value, shapes: Shapes) {
+    let .Some(o) = d.block(v, shapes.blocks) else { return }
+    match o.shape.name {
+        "heading" => {
+            d.whole(o, "level", 1, 4)
+            read_text(mut d, o, shapes)
+        },
+        "paragraph" => read_text(mut d, o, shapes),
+        _ => if o.get("rows") is .Some(rows) {
+            for row in d.items(rows, o.example("rows")) ?? [] {
+                for cell in d.items(row, "[\"North\", \"120\"]") ?? [] { d.text_at(cell, "\"North\"") }
+            }
+        },
+    }
+}
+
+/// Reads the whole description the way a caller does.
+priv fn survey(json: str) -> Description fails { Mistake } {
+    let shapes = survey_shapes()
+    let d = Description.parse(json)?
+    let .Some(o) = d.object(d.root(), shapes.document) else { return d }
+    d.text(o, "title")
+    d.flag(o, "draft")
+    if o.get("page") is .Some(v) && d.object(v, shapes.page) is .Some(page) {
+        d.choice(page, "size", ["A4", "Letter", "Better"])
+        d.whole(page, "columns", 1, 3)
+        d.whole(page, "top", 0, 99)
+        d.whole(page, "tip", 0, 99)
+    }
+    if o.get("content") is .Some(v) {
+        for block in d.items(v, o.example("content")) ?? [] { read_block(mut d, block, shapes) }
+    }
+    d
+}
+
+priv fn printed(m: Mistake) -> str { "${m.kind.name()} ${m.at}:${m.line} ${m.message} | ${m.fix}" }
+
+priv fn problems(d: Description) -> str { std.text.join([printed(m) for m in d.mistakes()], "\n") }
+
+priv struct Row { json: str, want: str }
+
+priv fn check_rows(rows: Vec<Row>, before: str, after: str) needs { std.r#test.Asserts } fails { Mistake } {
+    for row in rows { std.r#test.assert_eq_str(row.json, problems(survey("$before${row.json}$after")?), row.want) }
+}
+
+test "each mistake in a block has a place, a message and a fix" {
+    check_rows([
+        Row { json: r#"{"type": "heading", "level": 4, "text": "Findings"}"#, want: "" },
+        Row { json: r#"{"type": "heading", "level": "2", "text": "Findings"}"#, want: r#"wrong_type content[0].level:1 "level" must be a whole number, not text. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "heading", "level": "two", "text": "Findings"}"#, want: r#"wrong_type content[0].level:1 "level" must be a whole number, not text. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": 2.0, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be a whole number in plain digits, not 2.0. | Write "level": 2 instead."# },
+        Row { json: r#"{"type": "heading", "level": 99, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be from 1 to 4, not 99. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": -1, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be from 1 to 4, not -1. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": -0, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be a whole number in plain digits, not -0. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": 1e2, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be a whole number in plain digits, not 1e2. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": 9999999999999999999999999999999999999999999999999999999999999999, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "level" must be from 1 to 4, not 999999999999999999999999999999999999999999999999999999999999…. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": null}"#, want: r#"wrong_type content[0].text:1 "text" must be text in quotes, not null. | Write text in quotes, such as "Findings"."# },
+        Row { json: r#"{"type": "table", "rows": [["North", 95.50]]}"#, want: r#"wrong_type content[0].rows[0][1]:1 This item must be text in quotes, not a number. | Put the number in quotes: "95.50"."# },
+        Row { json: r#"{"type": "table", "rows": [["Süd", 9999999999999999999999999999999999999999999999999999999999999999]]}"#, want: r#"wrong_type content[0].rows[0][1]:1 This item must be text in quotes, not a number. | Put the number in quotes: "999999999999999999999999999999999999999999999999999999999999…"."# },
+        Row { json: r#"{"type": "table", "rows": ["North"]}"#, want: r#"wrong_type content[0].rows[0]:1 This item must be a list in [ ], not text. | Write it like this: ["North", "120"]."# },
+        Row { json: r#"{"type": "heading", "level": 1}"#, want: r#"missing_field content[0]:1 This heading needs the field "text". | Add "text": "Findings" with your own value."# },
+        Row { json: r#"{"type": "heading", "levl": 9, "text": "Findings"}"#, want: "unknown_field content[0].levl:1 This heading has no field \"levl\". | Rename it to \"level\".\nbad_value content[0].levl:1 \"levl\" must be from 1 to 4, not 9. | Write a whole number from 1 to 4, such as \"level\": 1 here." },
+        Row { json: r#"{"type": "heading", "levl": 9, "text": "Findings", "level": 1}"#, want: r#"unknown_field content[0].levl:1 This heading has no field "levl". | Move what it holds to a field that fits. The full shape is {"type": "heading", "level": 1, "text": "Findings"}."# },
+        Row { json: r#"{"type": "heading", "\u006cevel": 9, "text": "Findings"}"#, want: r#"bad_value content[0].level:1 "\u006cevel" must be from 1 to 4, not 9. | Write a whole number from 1 to 4, such as "level": 1 here."# },
+        Row { json: r#"{"type": "heading", "level": 2, "level": 3, "level": 4, "text": "Findings"}"#, want: r#"repeated_field content[0].level:1 This heading has "level" more than once. | Write it once, as "level": 2, or as "level": 3 if you meant the second one."# },
+        Row { json: r#"{"type": "paragraph", "text": {"text": "wet"}, "text": {"text": "wet"}}"#, want: "wrong_type content[0].text:1 \"text\" must be text in quotes, not an object. | Write text in quotes, such as \"The north wall is dry.\".\nrepeated_field content[0].text:1 This paragraph has \"text\" more than once. | Write it once, as \"text\": {\"text\": \"wet\"} here." },
+        Row { json: r#"{"type": "table", "rows": [["North"]], "rows": [["South"]]}"#, want: r#"repeated_field content[0].rows:1 This table has "rows" more than once. | Write it once, and put everything that both hold into it."# },
+        Row { json: r#"{"type": "headng", "level": 7, "text": "Findings"}"#, want: "bad_value content[0].type:1 There is no type \"headng\". | Write \"type\": \"heading\" instead.\nbad_value content[0].level:1 \"level\" must be from 1 to 4, not 7. | Write a whole number from 1 to 4, such as \"level\": 1 here." },
+        Row { json: r#"{"typ": "heading", "level": 7, "text": "Findings"}"#, want: "unknown_field content[0].typ:1 This heading has no field \"typ\". | Rename it to \"type\".\nbad_value content[0].level:1 \"level\" must be from 1 to 4, not 7. | Write a whole number from 1 to 4, such as \"level\": 1 here." },
+        Row { json: r#"{"type": "chart", "level": 7, "level": 8}"#, want: r#"bad_value content[0].type:1 There is no type "chart". | Write "type" as "heading", "paragraph" or "table"."# },
+        Row { json: r#"{"level": 7}"#, want: r#"missing_field content[0]:1 This object needs the field "type". | Add "type" as "heading", "paragraph" or "table"."# },
+        Row { json: r#"{"type": 7}"#, want: r#"wrong_type content[0].type:1 "type" must be text in quotes, not a number. | Write "type" as "heading", "paragraph" or "table"."# },
+        Row { json: r#""Findings""#, want: r#"wrong_type content[0]:1 This item must be an object in { }, not text. | Write it like this: {"type": "heading", "level": 1, "text": "Findings"}. The "type" can be "heading", "paragraph" or "table"."# },
+        Row { json: r#"{"type": "paragraph", "runs": ["The wall is ", 7]}"#, want: "unknown_field content[0].runs:1 This paragraph has no field \"runs\". | Rename it to \"text\".\nwrong_type content[0].runs[1]:1 This item must be text in quotes, not a number. | Put the number in quotes: \"7\"." },
+        Row { json: r#"{"type": "paragraph", "runs": "wet", "text": "dry"}"#, want: r#"unknown_field content[0].runs:1 This paragraph has no field "runs". | Move what it holds into "text", which is already there."# },
+        Row { json: r#"{"type": "paragraph", "text": "dry", "items": ["wet"]}"#, want: r#"unknown_field content[0].items:1 This paragraph has no field "items". | Put the items in a block of their own: {"type": "list", "items": ["Close the gate."]}."# },
+        Row { json: r#"{"type": "paragraph", "text": "dry", "größe": 1}"#, want: r#"unknown_field content[0]["größe"]:1 This paragraph has no field "größe". | Move what it holds to a field that fits. The full shape is {"type": "paragraph", "text": "The north wall is dry."}."# },
+        Row { json: r#"{"type": "paragraph", "text": "dry", "sea level\n\u009b": 1}"#, want: r#"unknown_field content[0]["sea level\n\u009b"]:1 This paragraph has no field "sea level\n\u009b". | Move what it holds to a field that fits. The full shape is {"type": "paragraph", "text": "The north wall is dry."}."# },
+        Row { json: r#"{"type": "paragraph", "text": "dry", "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé": 1}"#, want: r#"unknown_field content[0]["ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…"]:1 This paragraph has no field "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…". | Move what it holds to a field that fits. The full shape is {"type": "paragraph", "text": "The north wall is dry."}."# },
+        Row { json: r#"{"type": "paragraph", "text": [{"text": "wet", "bold": false}]}"#, want: r#"bad_value content[0].text[0].bold:1 "bold" can only be true. | Write "bold": true, or leave "bold" out for text without that style."# },
+        Row { json: r#"{"type": "paragraph", "text": [{"text": "wet", "bold": "true"}]}"#, want: r#"wrong_type content[0].text[0].bold:1 "bold" must be true, not text. | Write "bold": true without quotes."# },
+        Row { json: r#"{"type": "paragraph", "text": [{"text": "wet", "bold": 1}]}"#, want: r#"wrong_type content[0].text[0].bold:1 "bold" must be true, not a number. | Write "bold": true, or leave "bold" out for text without that style."# },
+    ], r#"{"title": "Harbour survey", "content": ["#, "]}")?
+}
+
+test "each mistake in a named field has a place, a message and a fix" {
+    check_rows([
+        Row { json: r#""page": {"size": "a4"}"#, want: r#"bad_value page.size:1 "size" cannot be "a4". | Write "size": "A4" instead."# },
+        Row { json: r#""page": {"size": "etter"}"#, want: r#"bad_value page.size:1 "size" cannot be "etter". | Write "size" as "Letter" or "Better"."# },
+        Row { json: r#""page": {"size": "Bäckerei"}"#, want: r#"bad_value page.size:1 "size" cannot be "Bäckerei". | Write "size" as "A4", "Letter" or "Better"."# },
+        Row { json: r#""page": {"size": 4}"#, want: r#"wrong_type page.size:1 "size" must be text in quotes, not a number. | Write "size" as "A4", "Letter" or "Better"."# },
+        Row { json: r#""page": {"tp": 400}"#, want: r#"unknown_field page.tp:1 This page has no field "tp". | Rename it to "top" or "tip"."# },
+        Row { json: r#""page": ["A4"]"#, want: r#"wrong_type page:1 "page" must be an object in { }, not a list. | Write it like this: {"size": "A4", "columns": 2, "top": 10, "tip": 10}."# },
+        Row { json: r#""draft": "True""#, want: r#"wrong_type draft:1 "draft" must be true or false, not text. | Write "draft": true without quotes."# },
+        Row { json: r#""draft": 1"#, want: r#"wrong_type draft:1 "draft" must be true or false, not a number. | Write "draft": true or "draft": false."# },
+    ], r#"{"title": "Harbour survey", "content": [], "#, "}")?
+}
+
+priv fn refused(data: [u8]) -> str { try { problems(Description.parse(data)?) } catch { m => printed(m) } }
+
+test "a file that is not JSON gives one mistake with its line, column and advice" {
+    let rows = [
+        Row { json: "", want: "not_json :1 Line 1, column 1: expected a value, but found an empty file. | Write the description as an object in { }." },
+        Row { json: "[1,]", want: r#"not_json :1 Line 1, column 4: expected a value, but found "]". | Take out the comma before this bracket."# },
+        Row { json: "{\"a\": 1,\n}", want: r#"not_json :2 Line 2, column 1: expected a field name in double quotes, but found "}". | Take out the comma before this bracket."# },
+        Row { json: "[1,,2]", want: r#"not_json :1 Line 1, column 4: expected a value, but found ",". | Write what is missing before this comma, or take the comma out."# },
+        Row { json: "{'a': 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "'". | Use double quotes instead of single quotes."# },
+        Row { json: "[\"a\", 'b']", want: r#"not_json :1 Line 1, column 7: expected a value, but found "'". | Use double quotes instead of single quotes."# },
+        Row { json: "[1, // wet\n2]", want: r#"not_json :1 Line 1, column 5: expected a value, but found "/". | JSON has no comments. Take the comment out, or make its words part of the document."# },
+        Row { json: "[1 /* wet */]", want: r#"not_json :1 Line 1, column 4: expected a comma or ], but found "/". | JSON has no comments. Take the comment out, or make its words part of the document."# },
+        Row { json: "[\"a\nb\"]", want: r#"not_json :1 Line 1, column 4: expected the rest of the text and a closing quote, but found a line break. | Write \n for a line break inside text. If the text ends on this line, close it with "."# },
+        Row { json: "[\"a\tb\"]", want: r#"not_json :1 Line 1, column 4: expected the rest of the text and a closing quote, but found a tab. | Write \t for a tab inside text."# },
+        Row { json: "[\"wet", want: "not_json :1 Line 1, column 6: expected the rest of the text and a closing quote, but found the end of the file. | The file is cut off. Write the rest of it." },
+        Row { json: "[\"wet\\u00", want: "not_json :1 Line 1, column 10: expected the rest of the text and a closing quote, but found the end of the file. | The file is cut off. Write the rest of it." },
+        Row { json: "```json\n[]\n```", want: r#"not_json :1 Line 1, column 1: expected a value, but found "`". | Take out the Markdown fence lines that start with ```, and keep the JSON between them."# },
+        Row { json: "[]\n```", want: r#"not_json :2 Line 2, column 1: expected the end of the file, but found "`". | Take out the Markdown fence lines that start with ```, and keep the JSON between them."# },
+        Row { json: "[True]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "True". | Write true in small letters."# },
+        Row { json: "[None]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "None". | Leave the field out when it has no value. JSON has no None."# },
+        Row { json: "[NaN]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "NaN". | JSON has no such number. Write a number in plain digits, or put the word in quotes as text."# },
+        Row { json: "[-Infinity]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "-Infinity". | JSON has no such number. Write a number in plain digits, or put the word in quotes as text."# },
+        Row { json: "[wet]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "wet". | Put the text in double quotes: "wet"."# },
+        Row { json: "{wet: 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "wet". | Put the name in double quotes: "wet"."# },
+        Row { json: "[“wet”]", want: r#"not_json :1 Line 1, column 2: expected a value, but found "“". | Use straight double quotes instead of curly ones."# },
+        Row { json: "{“wet”: 1}", want: r#"not_json :1 Line 1, column 2: expected a field name in double quotes, but found "“". | Use straight double quotes instead of curly ones."# },
+        Row { json: "[1 2]", want: r#"not_json :1 Line 1, column 4: expected a comma or ], but found "2". | Write a comma before it."# },
+        Row { json: "[\"the \"wet\" wall\"]", want: r#"not_json :1 Line 1, column 8: expected a comma or ], but found "wet". | Write a comma before it. If it belongs to the text before it, write each " inside that text as \"."# },
+        Row { json: "{\"a\": 1\n \"b\": 2}", want: "not_json :2 Line 2, column 2: expected a comma or }, but found a double quote. | Write a comma before it." },
+        Row { json: "{\"a\" 1}", want: r#"not_json :1 Line 1, column 6: expected a colon, but found "1". | Write a colon between the name and its value."# },
+        Row { json: "[1, 2", want: "not_json :1 Line 1, column 6: expected a comma or ], but found the end of the file. | The file is cut off. Write the rest of it." },
+        Row { json: "{\"a\": 1", want: "not_json :1 Line 1, column 8: expected a comma or }, but found the end of the file. | The file is cut off. Write the rest of it." },
+        Row { json: "{\"a\"", want: "not_json :1 Line 1, column 5: expected a colon, but found the end of the file. | The file is cut off. Write the rest of it." },
+        Row { json: "[tru", want: r#"not_json :1 Line 1, column 5: expected the rest of "tru", but found the end of the file. | The file is cut off. Write the rest of it."# },
+        Row { json: "[] wet", want: r#"not_json :1 Line 1, column 4: expected the end of the file, but found "wet". | Keep one object in the file, and put everything inside it."# },
+        Row { json: "{} {}", want: r#"not_json :1 Line 1, column 4: expected the end of the file, but found "{". | Keep one object in the file, and put everything inside it."# },
+        Row { json: "[\"é\", 01]", want: r#"not_json :1 Line 1, column 7: expected a value, but found "01". | Write the number in plain digits, such as 5 or 0.5, or put it in quotes as text."# },
+        Row { json: "[.5]", want: r#"not_json :1 Line 1, column 2: expected a value, but found ".5". | Write the number in plain digits, such as 5 or 0.5, or put it in quotes as text."# },
+        Row { json: "[\"C:\\walls\"]", want: r#"not_json :1 Line 1, column 5: expected the rest of the text and a closing quote, but found a \ that starts no valid escape. | Write \\ for a backslash inside text."# },
+        Row { json: "[\"\\ud800\"]", want: r#"not_json :1 Line 1, column 3: expected the rest of the text and a closing quote, but found half of a character, \ud800. | Write the character itself, or both halves of its \u pair."# },
+        Row { json: "{\"\\udc00\": 1}", want: r#"not_json :1 Line 1, column 3: expected the rest of the text and a closing quote, but found half of a character, \udc00. | Write the character itself, or both halves of its \u pair."# },
+        Row { json: "[1}", want: r#"not_json :1 Line 1, column 3: expected a comma or ], but found "}". | Close the list with ] first."# },
+        Row { json: "{\"a\": 1]", want: r#"not_json :1 Line 1, column 8: expected a comma or }, but found "]". | Close the object with } first."# },
+        Row { json: "{\"a\": }", want: r#"not_json :1 Line 1, column 7: expected a value, but found "}". | Write a value here."# },
+        Row { json: "[\"a\": 1]", want: r#"not_json :1 Line 1, column 5: expected a comma or ], but found ":". | Put a name and its value in an object in { }."# },
+        Row { json: "[1,\u{a0}1]", want: "not_json :1 Line 1, column 4: expected a value, but found a special space. | Replace it with an ordinary space." },
+        Row { json: "[\"é\",\r\n\"ü\" ö]", want: r#"not_json :2 Line 2, column 5: expected a comma or ], but found "ö". | Write a comma before it. If it belongs to the text before it, write each " inside that text as \"."# },
+    ]
+    for row in rows { std.r#test.assert_eq_str(row.json, refused(row.json), row.want) }
+}
+
+test "only UTF-8 is read, with or without a byte order mark" {
+    assert refused(b"\xEF\xBB\xBF[1]") == ""
+    assert refused(b"\xEF\xBB\xBF[x]").contains("Line 1, column 2:")
+    let utf16 = "not_json :1 Line 1, column 1: expected UTF-8 text, but found UTF-16 text. | Save the file as UTF-8."
+    for data in [b"\xFF\xFE[\x00]\x00".to_vec(), b"\xFE\xFF\x00[\x00]".to_vec(), b"[\x00]\x00".to_vec()] { assert refused(data) == utf16 }
+    assert refused(b"[\"\xC3\xA9\",\n\"\xC3\xA9\xFF\"]") == "not_json :2 Line 2, column 3: expected UTF-8 text, but found a byte that is not UTF-8. | Save the file as UTF-8."
+}
+
+test "all mistakes come in the order of the file, each with its line" {
+    let json = "{\r\n  \"page\": {\r\n    \"size\": \"B5\"\r\n  },\r\n  \"titel\": 7,\r\n  \"content\": [\r\n    {\"type\": \"headng\",\r\n     \"text\": \"Findings\"}\r\n  ]\r\n}"
+    let found = [(m.kind.name(), m.at.clone(), m.line) for m in survey(json)?.mistakes()]
+    assert found == [
+        ("bad_value", "page.size", 3u64), ("unknown_field", "titel", 5u64), ("wrong_type", "titel", 5u64),
+        ("missing_field", "content[0]", 7u64), ("bad_value", "content[0].type", 7u64),
+    ]
+}
+
+test "a caller can peek at values and add its own mistakes" {
+    let d = Description.parse(r#"{"rows": [["Süd", 95.50], "\u0061"], "n\u0061me": "Hafen"}"#)?
+    let .Some(rows) = d.field(d.root(), "rows") else { fail std.Malformed { at: 0 } }
+    let .Some(name) = d.field(d.root(), "name") else { fail std.Malformed { at: 0 } }
+    assert d.field(d.root(), "row") is .None && d.field(rows, "rows") is .None
+    assert d.kind(rows) is .Array && d.raw(rows) == r#"[["Süd", 95.50], "\u0061"]"#
+    let items = d.items(rows, "[]") ?? []
+    assert items.len() == 2 && d.string(items[0]) is .None && d.string(items[1]) == .Some("a")
+    assert d.raw((d.items(items[0], "[]") ?? [])[1]) == "95.50"
+    d.mistake(name, .BadText, "It is short.", "Write more.")
+    d.mistake(items[1], .Markdown, "It has stars.", "Use spans.")
+    assert problems(d) == "markdown rows[1]:1 It has stars. | Use spans.\nbad_text name:1 It is short. | Write more."
+}
+
+test "readers return the values of correct fields and nothing for absent ones" {
+    let shapes = survey_shapes()
+    let d = Description.parse(r#"{"title": "Hafen \u00e9", "draft": false, "page": {"size": "Letter", "columns": 3}, "content": []}"#)?
+    let .Some(o) = d.object(d.root(), shapes.document) else { fail std.Malformed { at: 0 } }
+    assert o.shape.name == "document" && o.example("draft") == "true"
+    assert d.text(o, "title") == .Some("Hafen é") && d.flag(o, "draft") == .Some(false)
+    let .Some(v) = o.get("page") else { fail std.Malformed { at: 0 } }
+    let .Some(page) = d.object(v, shapes.page) else { fail std.Malformed { at: 0 } }
+    assert d.choice(page, "size", ["A4", "Letter"]) == .Some("Letter") && d.whole(page, "columns", 1, 3) == .Some(3)
+    assert page.get("top") is .None && d.whole(page, "top", 0, 99) is .None
+    let span = Description.parse(r#"{"text": "wet", "bold": true}"#)?
+    let .Some(bold) = span.object(span.root(), shapes.span) else { fail std.Malformed { at: 0 } }
+    assert span.only_true(bold, "bold") && !span.only_true(bold, "italic")
+    assert d.mistakes().is_empty() && span.mistakes().is_empty()
+}
+
+test "lists and objects nest 100 deep but not 101" {
+    let deep: u64 = 100
+    let fits = "${"[".repeat(deep)}1${"]".repeat(deep)}"
+    assert refused(fits) == ""
+    assert refused("\n${"[".repeat(deep)}{}${"]".repeat(deep)}") ==
+        "too_large :2 Line 2, column 101: lists and objects are nested more than 100 deep. | Put fewer lists and objects inside each other."
+    assert refused("{\"a\":".repeat(100_000)).starts_with("too_large")
+}
+
+test "a file may be 16 MiB but not larger" {
+    let spaces = " ".repeat(MAX_DESCRIPTION - 2)
+    assert refused("[]$spaces") == ""
+    assert refused("[] $spaces") == "too_large :1 The file is larger than 16 MiB. | Split the document into smaller files."
+}
+
+test "at most 1,000 mistakes are kept and the rest are counted" {
+    let d = Description.parse("[${"7,\n".repeat(1_499)}7]")?
+    for item in d.items(d.root(), "[]") ?? [] { d.text_at(item, "\"North\"") }
+    let kept = d.mistakes()
+    assert kept.len() == 1_000 && d.more() == 500
+    assert kept[999].at == "[999]" && kept[999].line == 1_000
+}
