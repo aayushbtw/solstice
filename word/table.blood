@@ -1,0 +1,88 @@
+namespace solstice
+
+const TABLE_STYLE: str = "SolsticeTable"
+
+priv fn write_gap(mut w: WordWriter, after: u64) fails { Refused } {
+    open_paragraph_with(mut w, ParagraphSettings { spacing: [("w:before", "0"), ("w:after", "$after"), ("w:line", "20"), ("w:lineRule", "exact")] })?
+    close_element(mut w.x)
+}
+
+priv fn write_row(mut w: WordWriter, columns: Vec<solstice.word.Column>, cells: Vec<Vec<solstice.word.Inline>>, is_header: bool) fails { Refused } {
+    open_element(mut w.x, "w:tr", [])?
+    open_element(mut w.x, "w:trPr", [])?
+    leaf(mut w.x, "w:cantSplit", [])?
+    if is_header { leaf(mut w.x, "w:tblHeader", [])? }
+    close_element(mut w.x)
+    for i in 0..cells.len() {
+        open_element(mut w.x, "w:tc", [])?
+        open_element(mut w.x, "w:tcPr", [])?
+        leaf(mut w.x, "w:tcW", [("w:w", "${columns[i].width}"), ("w:type", "dxa")])?
+        close_element(mut w.x)
+        open_paragraph_with(mut w, ParagraphSettings { keep_next: is_header, align: columns[i].align })?
+        write_runs(mut w, cells[i])?
+        close_element(mut w.x)
+        close_element(mut w.x)
+    }
+    close_element(mut w.x)
+}
+
+/// A gap keeps the table apart from the next block. `ends_page` leaves it out, because on a full page it would make an empty one.
+priv fn write_table(mut w: WordWriter, block: solstice.word.TableBlock, ends_page: bool) fails { Refused } {
+    if !block.caption.is_empty() { write_caption(mut w, block.caption, true)? } else if w.pending_page_break { write_gap(mut w, 0)? }
+    let width: u64 = 0
+    for column in block.columns { width += column.width }
+    open_element(mut w.x, "w:tbl", [])?
+    open_element(mut w.x, "w:tblPr", [])?
+    leaf(mut w.x, "w:tblStyle", [("w:val", TABLE_STYLE)])?
+    leaf(mut w.x, "w:tblW", [("w:w", "$width"), ("w:type", "dxa")])?
+    leaf(mut w.x, "w:tblLayout", [("w:type", "autofit")])?
+    leaf(mut w.x, "w:tblLook", [("w:val", "0620"), ("w:firstRow", "1"), ("w:lastRow", "0"), ("w:firstColumn", "0"), ("w:lastColumn", "0"), ("w:noHBand", "1"), ("w:noVBand", "1")])?
+    close_element(mut w.x)
+    open_element(mut w.x, "w:tblGrid", [])?
+    for column in block.columns { leaf(mut w.x, "w:gridCol", [("w:w", "${column.width}")])? }
+    close_element(mut w.x)
+    write_row(mut w, block.columns, block.header, true)?
+    for row in block.rows { write_row(mut w, block.columns, row, false)? }
+    close_element(mut w.x)
+    if !ends_page { write_gap(mut w, 160)? }
+    w.counts.tables += 1
+}
+
+priv fn write_line(mut x: XmlWriter, side: str, eighths: u64, color: str, theme: Vec<(str, str)>) fails { Refused } {
+    let attributes: Vec<(str, str)> = [("w:val", "single"), ("w:sz", "$eighths"), ("w:space", "0"), ("w:color", color.clone())]
+    attributes.append_cloned(theme)
+    leaf(mut x, side, attributes)?
+}
+
+priv fn write_table_style(mut x: XmlWriter, look: Look) fails { Refused } {
+    let accent = hex_of(look.accent)
+    open_element(mut x, "w:style", [("w:type", "table"), ("w:customStyle", "1"), ("w:styleId", TABLE_STYLE)])?
+    leaf(mut x, "w:name", [("w:val", "Solstice Table")])?
+    leaf(mut x, "w:basedOn", [("w:val", "TableNormal")])?
+    leaf(mut x, "w:uiPriority", [("w:val", "99")])?
+    open_element(mut x, "w:pPr", [])?
+    leaf(mut x, "w:spacing", [("w:before", "0"), ("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")])?
+    close_element(mut x)
+    open_element(mut x, "w:tblPr", [])?
+    open_element(mut x, "w:tblBorders", [])?
+    for side in ["w:top", "w:bottom"] { write_line(mut x, side, 8, accent, [("w:themeColor", "accent1")])? }
+    write_line(mut x, "w:insideH", 4, "D9D9D9", [("w:themeColor", "background1"), ("w:themeShade", "D9")])?
+    close_element(mut x)
+    open_element(mut x, "w:tblCellMar", [])?
+    for (side, width) in [("w:top", "60"), ("w:left", "108"), ("w:bottom", "60"), ("w:right", "108")] { leaf(mut x, side, [("w:w", width.clone()), ("w:type", "dxa")])? }
+    close_element(mut x)
+    close_element(mut x)
+    open_element(mut x, "w:tblStylePr", [("w:type", "firstRow")])?
+    open_element(mut x, "w:rPr", [])?
+    for name in ["w:b", "w:bCs"] { leaf(mut x, name, [])? }
+    close_element(mut x)
+    open_element(mut x, "w:tcPr", [])?
+    open_element(mut x, "w:tcBorders", [])?
+    write_line(mut x, "w:bottom", 8, accent, [("w:themeColor", "accent1")])?
+    close_element(mut x)
+    write_light_fill(mut x)?
+    leaf(mut x, "w:vAlign", [("w:val", "bottom")])?
+    close_element(mut x)
+    close_element(mut x)
+    close_element(mut x)
+}

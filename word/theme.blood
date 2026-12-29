@@ -110,6 +110,10 @@ priv fn write_color(mut x: XmlWriter, look: Look, ink: Ink) fails { Refused } {
     leaf(mut x, "w:color", [("w:val", hex_of(color)), ("w:themeColor", slot)])?
 }
 
+priv fn write_light_fill(mut x: XmlWriter) fails { Refused } {
+    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
+}
+
 priv fn open_style(mut x: XmlWriter, kind: str, id: str, name: str) fails { Refused } {
     open_element(mut x, "w:style", [("w:type", kind.clone()), ("w:styleId", id.clone())])?
     leaf(mut x, "w:name", [("w:val", name.clone())])?
@@ -161,6 +165,7 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     close_element(mut x)
     default_styles(mut x)?
     for row in style_rows(look) { write_style(mut x, look, row)? }
+    write_table_style(mut x, look)?
     open_style(mut x, "character", "Hyperlink", "Hyperlink")?
     leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
     leaf(mut x, "w:uiPriority", [("w:val", "99")])?
@@ -177,7 +182,7 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     open_element(mut x, "w:rPr", [])?
     leaf(mut x, "w:rFonts", [("w:ascii", CODE_FONT), ("w:hAnsi", CODE_FONT), ("w:cs", CODE_FONT)])?
     leaf(mut x, "w:noProof", [])?
-    leaf(mut x, "w:shd", [("w:val", "clear"), ("w:color", "auto"), ("w:fill", hex_of(solstice.word.DARKEST_FILL)), ("w:themeFill", "background2")])?
+    write_light_fill(mut x)?
     finish_xml(move x)
 }
 

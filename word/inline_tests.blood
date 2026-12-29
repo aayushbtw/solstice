@@ -35,6 +35,7 @@ priv fn printed(doc: Document) -> str {
         let text = match block.body {
             .Heading(h) => h.text.clone(),
             .Paragraph(p) => p.text.clone(),
+            .Table(_) => [],
         }
         for inline in text { if inline is .Span(span) { out.push(letters(span.text)) } }
     }

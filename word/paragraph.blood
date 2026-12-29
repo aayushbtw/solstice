@@ -1,12 +1,24 @@
 namespace solstice
 
-priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } {
+@derive(Eq)
+priv struct ParagraphSettings { style: Option<str> = .None, keep_next: bool = false, spacing: Vec<(str, str)> = [], align: solstice.word.Align = .Left }
+
+priv fn open_paragraph(mut w: WordWriter, style: Option<str>) fails { Refused } { open_paragraph_with(mut w, ParagraphSettings { style: style.clone() })? }
+
+priv fn open_paragraph_with(mut w: WordWriter, s: ParagraphSettings) fails { Refused } {
     open_element(mut w.x, "w:p", [])?
-    if style is .None && !w.pending_page_break { return }
+    if s == (ParagraphSettings {}) && !w.pending_page_break { return }
     open_element(mut w.x, "w:pPr", [])?
-    if style is .Some(id) { leaf(mut w.x, "w:pStyle", [("w:val", id.clone())])? }
+    if s.style is .Some(id) { leaf(mut w.x, "w:pStyle", [("w:val", id.clone())])? }
+    if s.keep_next { leaf(mut w.x, "w:keepNext", [])? }
     if w.pending_page_break { leaf(mut w.x, "w:pageBreakBefore", [])? }
     w.pending_page_break = false
+    if !s.spacing.is_empty() { leaf(mut w.x, "w:spacing", s.spacing)? }
+    match s.align {
+        .Left => {},
+        .Center => leaf(mut w.x, "w:jc", [("w:val", "center")])?,
+        .Right => leaf(mut w.x, "w:jc", [("w:val", "right")])?,
+    }
     close_element(mut w.x)
 }
 

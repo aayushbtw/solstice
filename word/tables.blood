@@ -1,0 +1,434 @@
+namespace solstice.word
+
+/// The narrowest column, 1 cm in twentieths of a point.
+const LEAST_WIDTH: u64 = 567
+const NO_VALUE: Vec<str> = ["", "-", "–", "—", "n/a"]
+const PUT_ON_COLUMNS: str = "Put it on each column, such as \"columns\": [{\"align\": \"left\", \"width_percent\": 60}, {\"align\": \"right\", \"width_percent\": 40}]."
+
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+/// `width` is in twentieths of a point.
+@derive(Copy, Eq)
+pub struct Column { pub align: Align, pub width: u64 }
+
+/// Each row has one cell for each column. The widths add up to the text width of the page, and a cell without text is an empty list.
+@derive(Eq)
+pub struct TableBlock { pub caption: Vec<Inline>, pub columns: Vec<Column>, pub header: Vec<Vec<Inline>>, pub rows: Vec<Vec<Vec<Inline>>> }
+
+priv fn table_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "table",
+        fields: [
+            field("type", "\"table\"", true), field("header", "[\"Wall\", \"Length (m)\"]", true), field("rows", "[[\"North\", \"120\"]]", true),
+            field("caption", "\"The walls in May\"", false), field("columns", "[{\"align\": \"left\", \"width_percent\": 60}, {\"align\": \"right\", \"width_percent\": 40}]", false),
+        ],
+        hints: all_hints([
+            renamed(["data", "body", "values", "cells", "content", "items", "records"], "rows"),
+            renamed(["head", "headers", "heading", "headings", "header_row", "column_names", "titles"], "header"),
+            renamed(["title", "name", "label", "description"], "caption"), renamed(["cols", "column_settings"], "columns"),
+            advised(["align", "alignment", "alignments", "width", "widths", "column_widths", "col_widths", "width_percent"], PUT_ON_COLUMNS),
+            advised(["style", "theme", "border", "borders", "color", "background", "shading", "striped", "font", "size", "font_size"], LOOKS),
+        ]),
+    }
+}
+
+priv fn column_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "column", fields: [field("align", "\"left\"", false), field("width_percent", "60", false)],
+        hints: all_hints([
+            renamed(["alignment", "text_align", "justify"], "align"), renamed(["width", "percent", "size"], "width_percent"),
+            advised(["name", "header", "heading", "title", "label", "text"], "Write the name of the column in the \"header\" of the table."),
+            advised(["style", "color", "background", "font", "bold", "italic"], LOOKS),
+        ]),
+    }
+}
+
+priv fn caption_rule() -> TextRule { TextRule { noun: "caption", example: "\"The walls in May\"", empty: "Leave out \"caption\", or write its text." } }
+
+priv fn cell_span_hints() -> Vec<solstice.Hint> {
+    let advice = "Put it on the column, not on the text. Write one object for each column, such as \"columns\":"
+    all_hints([
+        advised(["align", "alignment"], "$advice [{}, {\"align\": \"right\"}]."),
+        advised(["width", "width_percent"], "$advice [{\"width_percent\": 60}, {\"width_percent\": 40}]."),
+    ])
+}
+
+priv fn column_name_rule() -> TextRule {
+    TextRule { noun: "column name", example: "\"Item\"", empty: "Write the name of the column, such as \"Item\".", line_breaks: true, span_hints: cell_span_hints() }
+}
+
+priv fn cell_rule() -> TextRule { TextRule { noun: "cell", example: "\"North\"", empty: "Write \"\" for an empty cell.", line_breaks: true, allows_empty: true, span_hints: cell_span_hints() } }
+
+priv fn plain_text(text: Vec<Inline>) -> str {
+    let out = ""
+    for item in text {
+        match item {
+            .Span(span) => out.push(span.text),
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Tally { longest: u64 = 0, has_numbers: bool = false, has_words: bool = false }
+
+priv fn Tally.measure(mut t: Tally, text: str) {
+    let len: u64 = 0
+    for c in text.chars() {
+        if c == '\n' { len = 0 } else if !is_invisible(c) { len += 1 }
+        t.longest = std.num.max(t.longest, len)
+    }
+}
+
+priv fn Tally.add(mut t: Tally, text: str) {
+    t.measure(text)
+    if NO_VALUE.contains(text.trim().lower()) { return }
+    if is_number(text) { t.has_numbers = true } else { t.has_words = true }
+}
+
+priv fn written_name(d: solstice.Description, field: solstice.Value) -> str { solstice.unquoted(d.name(field)) }
+
+priv fn is_repeated(d: solstice.Description, v: solstice.Value, name: str) -> bool { [field for field in d.children(v) if written_name(d, field) == name].len() > 1 }
+
+priv fn is_nested_header(d: solstice.Description, o: solstice.Object, items: Vec<solstice.Value>) -> bool {
+    if items.len() != 1 || !(d.kind(items[0]) is .Array) { return false }
+    let .Some(rows) = o.get("rows") else { return false }
+    if !(d.kind(rows) is .Array) { return false }
+    let .Some(first) = d.children(rows).get_cloned(0) else { return false }
+    let count = d.children(items[0]).len()
+    count > 1 && d.kind(first) is .Array && d.children(first).len() == count
+}
+
+priv fn read_header(mut d: solstice.Description, o: solstice.Object) -> Vec<Vec<Inline>> {
+    let .Some(v) = o.get("header") else { return [] }
+    let such_as = "such as ${o.example("header")}"
+    if !(d.kind(v) is .Array) {
+        let shown: Option<str> = if d.kind(v) is .Str { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
+        d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Write a list with the name of each column, $such_as." })
+        return []
+    }
+    let items = d.children(v)
+    if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no cells.", "Write the name of each column, $such_as.") }
+    if is_nested_header(d, o, items) {
+        let shown = fitting(d.raw(items[0]), MAX_FIXED)
+        d.wrong_type(items[0], "text in quotes", if shown is .Some(json) { "Write \"header\": $json." } else { "Take out the outer [ ] of \"header\", so that each name is an item of its own." })
+        items = d.children(items[0])
+    }
+    let rule = column_name_rule()
+    let names: Vec<Vec<Inline>> = []
+    for item in items {
+        if d.kind(item) is .Null {
+            d.wrong_type(item, "text in quotes", rule.empty)
+            names.push([])
+        } else { names.push(read_inline(mut d, item, rule)) }
+    }
+    names
+}
+
+priv fn row_example(count: u64) -> str {
+    let cells: Vec<str> = ["\"North\""]
+    for _ in 1..(if count == 0 { 2 } else { count }) { cells.push("\"120\"") }
+    fitting("[${std.text.join(cells, ", ")}]", MAX_FIXED) ?? "[\"North\", \"120\"]"
+}
+
+priv fn is_good_row(json: str) -> bool {
+    let .Ok(d) = try solstice.Description.parse(json) else { return false }
+    let tallies: Vec<Tally> = []
+    let root = d.root()
+    read_row(mut d, root, cell_rule(), mut tallies)
+    d.count() == 0
+}
+
+priv fn row_of_fields(d: solstice.Description, v: solstice.Value, places: Map<str, u64>, count: u64) -> Option<str> {
+    if !(d.kind(v) is .Object) || places.len() != count { return .None }
+    let fields = d.children(v)
+    if fields.is_empty() || fields.len() != count { return .None }
+    let cells: Vec<str> = Vec.filled(count, "")
+    for field in fields {
+        let at = places.get_cloned(written_name(d, field))?
+        if cells[at] != "" { return .None }
+        cells[at] = match d.kind(field) {
+            .Null => "\"\"",
+            .Number | .Bool => "\"${d.raw(field)}\"",
+            .Object => "[${d.raw(field)}]",
+            _ => d.raw(field).to_owned(),
+        }
+    }
+    let row = fitting("[${std.text.join(cells, ", ")}]", MAX_FIXED)?
+    if is_good_row(row) { .Some(row) } else { .None }
+}
+
+priv fn cells(count: u64) -> str { solstice.counted(count, "cell", "cells") }
+
+priv fn read_row(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut tallies: Vec<Tally>) -> Vec<Vec<Inline>> {
+    let items = d.children(v)
+    let count = tallies.len()
+    if count > 0 && items.len() != count {
+        let fix = if items.len() < count { "Write one cell for each column. Add \"\" for each empty cell." } else { "Take out the cells that are too many, or add a name for each of them to \"header\"." }
+        d.mistake(v, .BadValue, "This row has ${cells(items.len())}, but \"header\" has ${cells(count)}.", fix)
+    }
+    let row: Vec<Vec<Inline>> = []
+    for i in 0..items.len() {
+        if d.kind(items[i]) is .Null {
+            d.wrong_type(items[i], "text in quotes", rule.empty)
+            continue
+        }
+        let text = read_inline(mut d, items[i], rule)
+        if i < count { tallies[i].add(plain_text(text)) }
+        row.push(text)
+    }
+    row
+}
+
+priv fn read_rows(mut d: solstice.Description, o: solstice.Object, names: Vec<str>, mut tallies: Vec<Tally>) -> Vec<Vec<Vec<Inline>>> {
+    let rows: Vec<Vec<Vec<Inline>>> = []
+    let .Some(v) = o.get("rows") else { return rows }
+    let example = row_example(names.len())
+    let places: Map<str, u64> = Map.new()
+    for i in 0..names.len() { places.insert(names[i].clone(), i) }
+    if !(d.kind(v) is .Array) {
+        let fix = if row_of_fields(d, v, places, names.len()) is .Some(row) { "Write it like this: [$row]." } else { "Write a list of rows, such as [$example]." }
+        d.wrong_type(v, "a list in [ ]", fix)
+        return rows
+    }
+    let items = d.children(v)
+    if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no rows.", "Write at least one row, such as [$example].") }
+    let rule = cell_rule()
+    for item in items {
+        if d.kind(item) is .Array {
+            rows.push(read_row(mut d, item, rule, mut tallies))
+            continue
+        }
+        let fix = if row_of_fields(d, item, places, names.len()) is .Some(row) { "Write it like this: $row." } else { "Write a list with one cell for each column, such as $example." }
+        d.wrong_type(item, "a list in [ ]", fix)
+    }
+    rows
+}
+
+priv struct ColumnSettings { align: Option<Align> = .None, written: str = "", percent: Option<u64> = .None, at: Option<solstice.Value> = .None }
+
+priv fn columns_json(all: Vec<ColumnSettings>, percents: Vec<u64>) -> str {
+    let items: Vec<str> = []
+    for i in 0..all.len() {
+        let parts: Vec<str> = []
+        if all[i].written != "" { parts.push("\"align\": ${all[i].written}") }
+        if !percents.is_empty() { parts.push("\"width_percent\": ${percents[i]}") }
+        items.push("{${std.text.join(parts, ", ")}}")
+    }
+    "[${std.text.join(items, ", ")}]"
+}
+
+priv fn total(numbers: Vec<u64>) -> u64 {
+    let sum: u64 = 0
+    for n in numbers { sum += n }
+    sum
+}
+
+priv fn balanced(all: Vec<ColumnSettings>, least: u64) -> Option<Vec<u64>> {
+    if all.len() * least > 100 { return .None }
+    let given = [n for c in all if c.percent is .Some(n)]
+    let rest = 100 - std.num.min(100, total(given))
+    let missing = all.len() - given.len()
+    let left = missing
+    let percents: Vec<u64> = []
+    for c in all {
+        if c.percent is .Some(n) { percents.push(n) } else {
+            percents.push(std.num.max(least, rest / missing + (if left <= rest % missing { 1 } else { 0 })))
+            left -= 1
+        }
+    }
+    let sum = total(percents)
+    percents = [std.num.max(least, n * 100 / sum) for n in percents]
+    sum = total(percents)
+    while sum > 100 {
+        let widest: u64 = 0
+        for i in 1..percents.len() { if percents[i] > percents[widest] { widest = i } }
+        percents[widest] -= 1
+        sum -= 1
+    }
+    for i in 0..100 - sum { percents[i % percents.len()] += 1 }
+    .Some(percents)
+}
+
+priv fn page_json(page: Page) -> str {
+    let size = match page.size { .A4 => "A4", .Letter => "Letter" }
+    let orientation = match page.orientation { .Portrait => "portrait", .Landscape => "landscape" }
+    let margins = match page.margins { .Normal => "normal", .Narrow => "narrow", .Wide => "wide" }
+    "\"page\": {\"size\": \"$size\", \"orientation\": \"$orientation\", \"margins\": \"$margins\"}"
+}
+
+priv fn roomier(page: Page, fits: Page -> bool) -> Option<Page> {
+    for (orientation, margins) in [(page.orientation, Margins.Narrow), (Orientation.Landscape, page.margins), (Orientation.Landscape, Margins.Narrow)] {
+        let other = Page { size: page.size, orientation, margins }
+        if other != page && fits(other) { return .Some(other) }
+    }
+    .None
+}
+
+priv fn most_columns(page: Page) -> u64 { page.text_width() / LEAST_WIDTH }
+
+priv fn check_count(mut d: solstice.Description, o: solstice.Object, count: u64, page: Page) -> bool {
+    if count <= most_columns(page) { return true }
+    let .Some(v) = o.get("header") else { return true }
+    let here = "This page fits ${most_columns(page)} columns."
+    let fix = if roomier(page, { p => count <= most_columns(p) }) is .Some(other) {
+        "$here Write ${page_json(other)} at the top level, which fits ${most_columns(other)}. Or split the table into several tables."
+    } else { "$here Split the table into several tables, because no other page fits $count." }
+    d.mistake(v, .BadValue, "A table of $count columns does not fit, because each column must be at least 1 cm wide.", fix)
+    false
+}
+
+priv fn least_percent(page: Option<Page>) -> u64 { if page is .Some(p) { (LEAST_WIDTH * 100 + p.text_width() - 1) / p.text_width() } else { 1 } }
+
+priv fn check_percents(mut d: solstice.Description, v: solstice.Value, all: Vec<ColumnSettings>, page: Option<Page>) {
+    let given = [n for c in all if c.percent is .Some(n)]
+    if given.is_empty() { return }
+    let least = least_percent(page)
+    let percents = balanced(all, least)
+    let shown = fitting(columns_json(all, percents ?? []), MAX_FIXED)
+    let fix = if percents is .None {
+        "Leave out \"width_percent\", because ${all.len()} columns of at least $least percent do not add up to 100.${if shown is .Some(json) { " Write it like this: $json." } else { "" }}"
+    } else if shown is .Some(json) { "Write it like this: $json." } else { "Write \"width_percent\" on each column, so that all of them add up to 100." }
+    if given.len() < all.len() {
+        d.mistake(v, .BadValue, "Only ${given.len()} of the ${all.len()} columns ${if given.len() == 1 { "has" } else { "have" }} a \"width_percent\", but all of them need one, or none.", fix)
+        return
+    }
+    if total(given) != 100 {
+        d.mistake(v, .BadValue, "The widths of the columns must add up to 100 percent, not ${total(given)}.", fix)
+        return
+    }
+    let .Some(here) = page else { return }
+    if percents is .None {
+        d.mistake(v, .BadValue, "Some of these columns are narrower than 1 cm.", fix)
+        return
+    }
+    let narrowest = given[0]
+    for n in given { narrowest = std.num.min(narrowest, n) }
+    let other = roomier(here, { p => p.text_width() * narrowest / 100 >= LEAST_WIDTH })
+    for c in all {
+        if c.percent is .Some(n) && n < least && c.at is .Some(at) {
+            let wider = "Write at least $least here, and make a wider column narrower by as much${if shown is .Some(json) { ", such as \"columns\": $json" } else { "" }}."
+            let advice = if other is .Some(p) { " Or write ${page_json(p)} at the top level, which fits ${most_columns(p)} columns and is wide enough for this one. This page fits ${most_columns(here)}." } else { " This page fits ${most_columns(here)} columns." }
+            d.mistake(at, .BadValue, "A column of $n percent is narrower than 1 cm on this page.", "$wider$advice")
+        }
+    }
+}
+
+priv fn meant_align(word: str) -> Option<str> {
+    match word.trim().lower() {
+        "left" | "l" | "start" | ":---" => .Some("left"),
+        "center" | "centre" | "middle" | "c" | ":---:" => .Some("center"),
+        "right" | "r" | "end" | "---:" => .Some("right"),
+        _ => .None,
+    }
+}
+
+priv fn meant_percent(word: str) -> Option<u64> {
+    let number = (try std.text.strip_suffix(word.trim(), "%")).ok()?.trim()
+    if !is_digits(number) { return .None }
+    let percent = (try std.num.parse_u64(number)).ok()?
+    if percent >= 1 && percent <= 100 { .Some(percent) } else { .None }
+}
+
+priv fn columns_example(count: u64) -> str {
+    let items: Vec<str> = ["{\"align\": \"left\"}"]
+    for _ in 1..(if count == 0 { 2 } else { count }) { items.push("{\"align\": \"right\"}") }
+    fitting("[${std.text.join(items, ", ")}]", MAX_FIXED) ?? "[{\"align\": \"left\"}, {\"align\": \"right\"}]"
+}
+
+priv fn words_fix(d: solstice.Description, v: solstice.Value, words: Vec<str>, names: Vec<str>, is_unnamed: bool, page: Option<Page>) -> str {
+    if [w.trim() for w in words] == [n.trim() for n in names] { return "Leave out \"columns\", because these names are already in \"header\"." }
+    let count = if names.is_empty() || words.len() == names.len() { "" } else { " It needs one object for each column, and \"header\" has ${cells(names.len())}." }
+    let aligns = [ColumnSettings { written: "\"$align\"" } for w in words if meant_align(w) is .Some(align)]
+    if aligns.len() == words.len() {
+        return if fitting(columns_json(aligns, []), MAX_FIXED) is .Some(json) { "Write it like this: $json.$count" } else { "Write each item as an object, such as {\"align\": \"left\"}." }
+    }
+    let given = [n for w in words if meant_percent(w) is .Some(n)]
+    if given.len() == words.len() {
+        let sized = [ColumnSettings { percent: .Some(n) } for n in given]
+        let .Some(percents) = balanced(sized, least_percent(page)) else { return "Leave out \"columns\", because ${given.len()} columns of at least ${least_percent(page)} percent do not add up to 100." }
+        let .Some(json) = fitting(columns_json(sized, percents), MAX_FIXED) else { return "Write each item as an object, such as {\"width_percent\": ${given[0]}}." }
+        let why = if percents == given { "" } else { " The numbers are changed, because the widths must add up to 100 percent and no column may be narrower than 1 cm." }
+        return "Write it like this: $json.$why$count"
+    }
+    if is_unnamed && words.all({ w => has_words(w) }) {
+        let shown = fitting("\"header\": ${d.raw(v)}", MAX_FIXED)
+        return "Write the names of the columns in \"header\"${if shown is .Some(json) { ", such as $json" } else { "" }}, and leave out \"columns\"."
+    }
+    "\"columns\" only holds settings, with one object for each column, such as ${columns_example(names.len())}. Leave it out when no column needs settings."
+}
+
+priv fn read_columns(mut d: solstice.Description, v: solstice.Value, names: Vec<str>, is_unnamed: bool, page: Option<Page>) -> Vec<ColumnSettings> {
+    let count = names.len()
+    if !(d.kind(v) is .Array) {
+        d.wrong_type(v, "a list in [ ]", "Leave out \"columns\", or write a list with one object for each column, such as ${columns_example(count)}.")
+        return []
+    }
+    let items = d.children(v)
+    let words = [text for item in items if d.string(item) is .Some(text)]
+    if !items.is_empty() && words.len() == items.len() {
+        d.mistake(v, .WrongType, "${d.subject(v)} holds text, but each item must be an object with the settings of a column.", words_fix(d, v, words, names, is_unnamed, page))
+        return []
+    }
+    let is_right = count == 0 || items.len() == count
+    if !is_right {
+        let fix = if items.len() < count { "Write one object for each column, in the order of \"header\". {} is a column without settings." } else { "Take out the objects that are too many, or add a name for each of them to \"header\"." }
+        d.mistake(v, .BadValue, "${d.subject(v)} has ${solstice.counted(items.len(), "item", "items")}, but \"header\" has ${cells(count)}.", fix)
+    }
+    let shape = column_shape()
+    let all: Vec<ColumnSettings> = []
+    for item in items {
+        let before = d.count()
+        let settings = ColumnSettings {}
+        if d.kind(item) is .Null {
+            d.wrong_type(item, "an object in { }", "Write {} for a column without settings.")
+            is_right = false
+        } else if d.object(item, shape) is .Some(o) {
+            is_right = is_right && d.count() == before
+            settings.percent = d.whole(o, "width_percent", 1, 100)
+            settings.at = o.get("width_percent")
+            is_right = is_right && settings.percent.is_some() == settings.at.is_some()
+            if o.get("align") is .Some(at) { settings.written = d.raw(at).to_owned() }
+            settings.align = pick(mut d, o, "align", [("left", Align.Left), ("center", Align.Center), ("right", Align.Right)])
+        } else { is_right = false }
+        all.push(settings)
+    }
+    if is_right { check_percents(mut d, v, all, page) }
+    all
+}
+
+priv fn column_widths(settings: Vec<ColumnSettings>, tallies: Vec<Tally>, width: u64) -> Vec<u64> {
+    let widths = [n * width / 100 for c in settings if c.percent is .Some(n)]
+    if widths.is_empty() {
+        let weights = [std.num.clamp(t.longest, 4, 30) for t in tallies]
+        let sum = total(weights)
+        let rest = width - LEAST_WIDTH * tallies.len()
+        widths = [LEAST_WIDTH + rest * n / sum for n in weights]
+    }
+    let last = widths.len() - 1
+    widths[last] += width - total(widths)
+    widths
+}
+
+priv fn read_table(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, page: Option<Page>) -> Option<Body> {
+    let start = d.count()
+    let caption = if o.get("caption") is .Some(at) { read_inline(mut d, at, caption_rule()) } else { [] }
+    let header = read_header(mut d, o)
+    // Without knowing which of two headers is meant, no row can be measured against it.
+    let is_twice = is_repeated(d, v, "header")
+    let names = if is_twice { [] } else { [plain_text(name) for name in header] }
+    let tallies: Vec<Tally> = [Tally {} for _ in names]
+    for i in 0..names.len() { tallies[i].measure(names[i]) }
+    let rows = read_rows(mut d, o, names, mut tallies)
+    let sized: Option<Page> = if page is .Some(p) && check_count(mut d, o, names.len(), p) { page } else { .None }
+    let settings: Vec<ColumnSettings> = [ColumnSettings {} for _ in names]
+    if o.get("columns") is .Some(at) && !is_repeated(d, v, "columns") {
+        let is_unnamed = !is_twice && (if o.get("header") is .Some(given) { d.kind(given) is .Null || d.kind(given) is .Array && d.children(given).is_empty() } else { true })
+        settings = read_columns(mut d, at, names, is_unnamed, sized)
+    }
+    if d.count() > start || names.is_empty() { return .None }
+    let widths = column_widths(settings, tallies, (sized?).text_width())
+    let columns = [Column { align: settings[i].align ?? (if tallies[i].has_numbers && !tallies[i].has_words { .Right } else { .Left }), width: widths[i] } for i in 0..widths.len()]
+    .Some(.Table(TableBlock { caption, columns, header, rows }))
+}

@@ -1,0 +1,252 @@
+namespace solstice.word
+
+test "a header names every column, and a mistake in it is reported once" {
+    check_rows([
+        Row { json: r#""rows": [["North"]]"#, want: r#"missing_field content[0] This table needs the field "header". | Add "header": ["Wall", "Length (m)"] with your own value."# },
+        Row { json: r#""header": ["Wall", "Length"]"#, want: r#"missing_field content[0] This table needs the field "rows". | Add "rows": [["North", "120"]] with your own value."# },
+        Row { json: r#""header": [], "rows": [["North", "120"]]"#, want: r#"bad_value content[0].header "header" holds no cells. | Write the name of each column, such as ["Wall", "Length (m)"]."# },
+        Row { json: r#""header": "Wall", "rows": [["North"]]"#, want: r#"wrong_type content[0].header "header" must be a list in [ ], not text. | Put [ ] around it: ["Wall"]."# },
+        Row { json: r#""header": null, "rows": [["North", "120"]]"#, want: r#"wrong_type content[0].header "header" must be a list in [ ], not null. | Write a list with the name of each column, such as ["Wall", "Length (m)"]."# },
+        Row { json: r#""header": ["Wall", ""], "rows": [["North", "120"]]"#, want: r#"bad_text content[0].header[1] This item holds no text. | Write the name of the column, such as "Item"."# },
+        Row { json: r#""header": ["Wall", null], "rows": [["North", "120"]]"#, want: r#"wrong_type content[0].header[1] This item must be text in quotes, not null. | Write the name of the column, such as "Item"."# },
+        Row { json: r#""header": ["Wall", 7], "rows": [["North", "120"]]"#, want: r#"wrong_type content[0].header[1] This item must be text in quotes, not a number. | Put quotes around it: "7"."# },
+        Row { json: r#""header": ["Wall", "Length"], "header": ["Wall"], "rows": [["North", "120"]]"#, want: r#"repeated_field content[0].header This table has "header" more than once. | Write it once. If you need what each of them holds, put it together in that one field."# },
+    ], "$BEFORE{\"type\": \"table\", ", "}]}")?
+}
+
+test "rows, cells and captions say what to write instead" {
+    check_rows([
+        Row { json: r#""header": ["Wall", "Length"], "rows": []"#, want: r#"bad_value content[0].rows "rows" holds no rows. | Write at least one row, such as [["North", "120"]]."# },
+        Row { json: r#""header": ["A", "B", "C"], "rows": []"#, want: r#"bad_value content[0].rows "rows" holds no rows. | Write at least one row, such as [["North", "120", "120"]]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": "North""#, want: r#"wrong_type content[0].rows "rows" must be a list in [ ], not text. | Write a list of rows, such as [["North", "120"]]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": {"Length": 95.50, "Wall": "North"}"#, want: r#"wrong_type content[0].rows "rows" must be a list in [ ], not an object. | Write it like this: [["North", "95.50"]]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North"], ["a", "b", "c"], []]"#, want: r#"bad_value content[0].rows[0] This row has 1 cell, but "header" has 2 cells. | Write one cell for each column. Add "" for each empty cell.
+bad_value content[0].rows[1] This row has 3 cells, but "header" has 2 cells. | Take out the cells that are too many, or add a name for each of them to "header".
+bad_value content[0].rows[2] This row has 0 cells, but "header" has 2 cells. | Write one cell for each column. Add "" for each empty cell."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [{"Length": 95.50, "Wall": null}, {"Wall": "a"}, "North", null]"#, want: r#"wrong_type content[0].rows[0] This item must be a list in [ ], not an object. | Write it like this: ["", "95.50"].
+wrong_type content[0].rows[1] This item must be a list in [ ], not an object. | Write a list with one cell for each column, such as ["North", "120"].
+wrong_type content[0].rows[2] This item must be a list in [ ], not text. | Write a list with one cell for each column, such as ["North", "120"].
+wrong_type content[0].rows[3] This item must be a list in [ ], not null. | Write a list with one cell for each column, such as ["North", "120"]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [[" ", []], [95.50, null], [["a", null], "**b**"]]"#, want: r#"bad_text content[0].rows[0][0] This item holds no text. | Write "" for an empty cell.
+bad_text content[0].rows[0][1] This item holds no text. | Write "" for an empty cell.
+wrong_type content[0].rows[1][0] This item must be text in quotes, not a number. | Put quotes around it: "95.50".
+wrong_type content[0].rows[1][1] This item must be text in quotes, not null. | Write "" for an empty cell.
+wrong_type content[0].rows[2][0][1] This item must be text in quotes, not null. | Write text in quotes in its place, such as "North", or take it out of the list.
+markdown content[0].rows[2][1] This item holds Markdown, which would print with its marks: "**b**". | Write it like this: [{"text": "b", "bold": true}]. To print the marks as they are, write [{"text": "**b**"}]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["- 50.00", "a\nb"]]"#, want: r#""# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "caption": """#, want: r#"bad_text content[0].caption "caption" holds no text. | Leave out "caption", or write its text."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "caption": "a\nb""#, want: r#"bad_text content[0].caption "caption" has a line break, but a caption is one line. | Write a space in its place: "a b"."# },
+    ], "$BEFORE{\"type\": \"table\", ", "}]}")?
+}
+
+test "columns say where names, looks and widths belong" {
+    check_rows([
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{}]"#, want: r#"bad_value content[0].columns "columns" has 1 item, but "header" has 2 cells. | Write one object for each column, in the order of "header". {} is a column without settings."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{}, {}, {}]"#, want: r#"bad_value content[0].columns "columns" has 3 items, but "header" has 2 cells. | Take out the objects that are too many, or add a name for each of them to "header"."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{}, {}]"#, want: r#""# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": 2"#, want: r#"wrong_type content[0].columns "columns" must be a list in [ ], not a number. | Leave out "columns", or write a list with one object for each column, such as [{"align": "left"}, {"align": "right"}]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": ["left", "right"]"#, want: r#"wrong_type content[0].columns "columns" holds text, but each item must be an object with the settings of a column. | Write it like this: [{"align": "left"}, {"align": "right"}]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"align": "right", "width_percent": 60}, {"align": "center"}]"#, want: r#"bad_value content[0].columns Only 1 of the 2 columns has a "width_percent", but all of them need one, or none. | Write it like this: [{"align": "right", "width_percent": 60}, {"align": "center", "width_percent": 40}]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 50}, {"align": "center", "width_percent": 40}]"#, want: r#"bad_value content[0].columns The widths of the columns must add up to 100 percent, not 90. | Write it like this: [{"width_percent": 56}, {"align": "center", "width_percent": 44}]."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 5}, {"align": "center", "width_percent": 95}]"#, want: r#"bad_value content[0].columns[0].width_percent A column of 5 percent is narrower than 1 cm on this page. | Write at least 7 here, and make a wider column narrower by as much, such as "columns": [{"width_percent": 7}, {"align": "center", "width_percent": 93}]. Or write "page": {"size": "A4", "orientation": "landscape", "margins": "normal"} at the top level, which fits 24 columns and is wide enough for this one. This page fits 15."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 2}, {"width_percent": 98}]"#, want: r#"bad_value content[0].columns[0].width_percent A column of 2 percent is narrower than 1 cm on this page. | Write at least 7 here, and make a wider column narrower by as much, such as "columns": [{"width_percent": 7}, {"width_percent": 93}]. This page fits 15 columns."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"width_percent": 0}, {"align": "centre", "width_percent": 95}]"#, want: r#"bad_value content[0].columns[0].width_percent "width_percent" must be from 1 to 100, not 0. | Write a whole number from 1 to 100, such as "width_percent": 60 here.
+bad_value content[0].columns[1].align "align" cannot be "centre". | Write "align": "center" instead."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "border": true, "align": "left", "data": []"#, want: r#"unknown_field content[0].border This table has no field "border". | Leave the looks to the theme. Write "theme" and "accent" at the top level to choose them.
+unknown_field content[0].align This table has no field "align". | Put it on each column, such as "columns": [{"align": "left", "width_percent": 60}, {"align": "right", "width_percent": 40}].
+unknown_field content[0].data This table has no field "data". | Move what it holds into "rows", which is already there."# },
+        Row { json: r#""header": ["Wall", "Length"], "rows": [["North", "120"]], "columns": [{"name": "a", "width": 60}, {"width": 40}]"#, want: r#"unknown_field content[0].columns[0].name This column has no field "name". | Write the name of the column in the "header" of the table.
+unknown_field content[0].columns[0].width This column has no field "width". | Rename it to "width_percent".
+unknown_field content[0].columns[1].width This column has no field "width". | Rename it to "width_percent"."# },
+    ], "$BEFORE{\"type\": \"table\", ", "}]}")?
+}
+
+const TWO: str = "\"header\": [\"Wall\", \"Length\"], \"rows\": [[\"North\", \"120\"]]"
+
+priv fn columns_of(fields: str, page: str) -> Vec<Column> fails { solstice.Mistake, std.NotFound } { table_of(fields, page)?.columns }
+
+priv fn table_of(fields: str, page: str) -> TableBlock fails { solstice.Mistake, std.NotFound } {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"table\", $fields}], \"page\": {$page}}")?
+    let .Some(doc) = read_document(mut d) else { fail std.NotFound {} }
+    if doc.content[0].body is .Table(t) { return t.clone() }
+    fail std.NotFound {}
+}
+
+priv fn shown_columns(fields: str, page: str) -> str fails { solstice.Mistake, std.NotFound } {
+    std.text.join(["${match c.align { .Left => "left", .Center => "center", .Right => "right" }} ${c.width}" for c in columns_of(fields, page)?], ", ")
+}
+
+test "a table keeps its caption, its header and its cells, and an empty cell holds nothing" {
+    let t = table_of(r#""caption": ["In ", {"text": "May", "italic": true}], "header": ["Wall", {"text": "Length"}], "rows": [["North\nend", ""], [["a ", {"text": "b", "bold": true}], "- 50.00"]]"#.replace("{\"text\": \"Length\"}", "[{\"text\": \"Length\"}]"), "")?
+    assert t.caption == [.Span(Span { text: "In " }), .Span(Span { text: "May", italic: true })]
+    assert t.header == [[.Span(Span { text: "Wall" })], [.Span(Span { text: "Length" })]]
+    assert t.rows == [
+        [[.Span(Span { text: "North\nend" })], []],
+        [[.Span(Span { text: "a " }), .Span(Span { text: "b", bold: true })], [.Span(Span { text: "- 50.00" })]],
+    ]
+}
+
+test "a column is right when every filled cell is a number, and align overrides this" {
+    let cases: Vec<(str, str)> = [
+        (r#"["1.200,50 €"], ["CHF 1,200"], ["(1,200)"]"#, "right"), (r#"["5"], [""], ["-"], ["–"], ["—"], ["N/A"], ["n/a"]"#, "right"), (r#"["5"], ["555 0100"]"#, "left"),
+        (r#"[""], ["-"]"#, "left"), (r#"["5\n6"]"#, "left"), (r#"["5"], ["five"]"#, "left"), (r#"[["1,", {"text": "200", "bold": true}]]"#, "right"),
+    ]
+    for (rows, want) in cases {
+        std.r#test.assert_eq_str(rows, shown_columns("\"header\": [\"Length\"], \"rows\": [$rows]", "")?, "$want 9026")
+        std.r#test.assert_eq_str(rows, shown_columns("\"header\": [\"Length\"], \"rows\": [$rows], \"columns\": [{\"align\": \"center\"}]", "")?, "center 9026")
+    }
+}
+
+test "widths follow the longest line or the percents, and always fill the text width" {
+    let cases: Vec<(str, str, str)> = [
+        (TWO, "", "left 4154, right 4872"),
+        (r#""header": ["A", "B"], "rows": [["x", "a line that is far longer than thirty letters"]]"#, "", "left 1495, left 7531"),
+        (r#""header": ["A", "B"], "rows": [["x", "ab\ncd\nef"]]"#, "", "left 4513, left 4513"),
+        ("$TWO, \"columns\": [{\"width_percent\": 67}, {\"width_percent\": 33}]", "", "left 6047, right 2979"),
+        ("$TWO, \"columns\": [{}, {\"align\": \"left\"}]", "\"orientation\": \"landscape\", \"margins\": \"narrow\"", "left 7050, left 8348"),
+    ]
+    for (fields, page, want) in cases { std.r#test.assert_eq_str(fields, shown_columns(fields, page)?, want) }
+    for page in ["", "\"margins\": \"narrow\"", "\"size\": \"Letter\", \"margins\": \"wide\"", "\"size\": \"Letter\", \"orientation\": \"landscape\""] {
+        for count in 1..=10 {
+            let cells = std.text.join(["\"${"x".repeat(i * i)}\"" for i in 1..=count], ", ")
+            let columns = columns_of("\"header\": [$cells], \"rows\": [[$cells]]", page)?
+            let doc = solstice.Description.parse("$BEFORE$PARAGRAPH], \"page\": {$page}}")?
+            let .Some(read) = read_document(mut doc) else { fail std.NotFound {} }
+            assert total([c.width for c in columns]) == read.page.text_width() && columns.all({ c => c.width >= LEAST_WIDTH })
+        }
+    }
+}
+
+priv fn names(count: u64) -> str { "[${std.text.join(["\"C$i\"" for i in 0..count], ", ")}]" }
+
+priv fn wide_problem(count: u64, page: str) -> str fails { solstice.Mistake } {
+    problems("$BEFORE{\"type\": \"table\", \"header\": ${names(count)}, \"rows\": [${names(count)}]}], \"page\": {$page}}")?
+}
+
+test "too many columns give one mistake, and the fix shows the first page that fits them" {
+    let cases: Vec<(u64, str, u64, str, u64)> = [
+        (15, "", 15, "", 0), (16, "", 15, r#""size": "A4", "orientation": "portrait", "margins": "narrow""#, 18), (20, "", 15, r#""size": "A4", "orientation": "landscape", "margins": "normal""#, 24),
+        (26, "", 15, r#""size": "A4", "orientation": "landscape", "margins": "narrow""#, 27), (28, "", 15, "", 0), (19, "\"margins\": \"narrow\"", 18, r#""size": "A4", "orientation": "landscape", "margins": "narrow""#, 27),
+        (25, "\"orientation\": \"landscape\"", 24, r#""size": "A4", "orientation": "landscape", "margins": "narrow""#, 27), (28, "\"orientation\": \"landscape\", \"margins\": \"narrow\"", 27, "", 0),
+        (11, "\"margins\": \"wide\", \"size\": \"Letter\"", 11, "", 0), (12, "\"margins\": \"wide\", \"size\": \"Letter\"", 11, r#""size": "Letter", "orientation": "portrait", "margins": "narrow""#, 19),
+    ]
+    for (count, page, here, other, there) in cases {
+        let message = "bad_value content[0].header A table of $count columns does not fit, because each column must be at least 1 cm wide. | This page fits $here columns."
+        let want = if count <= here { "" } else if other == "" { "$message Split the table into several tables, because no other page fits $count." } else { "$message Write \"page\": {$other} at the top level, which fits $there. Or split the table into several tables." }
+        std.r#test.assert_eq_str("$count on $page", wide_problem(count, page)?, want)
+        if there > 0 { std.r#test.assert_eq_str("$count on $other", wide_problem(count, other)?, "") }
+    }
+}
+
+test "a page with a mistake says nothing about narrow columns" {
+    for page in ["\"page\": {\"orientation\": \"sideways\"}", "\"orientation\": \"landscape\"", "\"page\": {}, \"page\": {\"margins\": \"narrow\"}"] {
+        let found = problems("$BEFORE{\"type\": \"table\", \"header\": ${names(20)}, \"rows\": [${names(20)}]}], $page}")?
+        std.r#test.assert_msg(found != "" && !found.contains("\n") && !found.contains("1 cm"), found)
+    }
+}
+
+priv fn percents_json(percents: Vec<u64>) -> str {
+    "[${std.text.join([if n == 0 { "{\"align\": \"right\"}" } else { "{\"align\": \"center\", \"width_percent\": $n}" } for n in percents], ", ")}]"
+}
+
+test "following the fix for widths gives widths that are accepted, and each align stays" {
+    let cases: Vec<Vec<u64>> = [
+        [60, 0], [0, 0, 1], [100, 0], [99, 0, 0], [50, 40], [33, 33, 33], [100, 100], [1, 1], [1, 99], [3, 3, 94], [90, 90, 1, 1, 1], [40, 40, 0, 0, 0], [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7],
+        [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 86],
+    ]
+    for percents in cases {
+        let start = "$BEFORE{\"type\": \"table\", \"header\": ${names(percents.len())}, \"rows\": [${names(percents.len())}], \"columns\": "
+        let found = problems("$start${percents_json(percents)}}]}")?
+        let json = shown_after(found, "like this: ") ?? shown_after(found, "such as \"columns\": ") ?? "nothing in $found"
+        std.r#test.assert_eq_str(json, problems("$start$json}]}")?, "")
+        assert json.split("center").len() == percents_json(percents).split("center").len() && json.split("right").len() == percents_json(percents).split("right").len()
+    }
+}
+
+test "a table hides no heading" {
+    let found = problems("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": \"Walls\"}, {\"type\": \"table\", $TWO}, {\"type\": \"heading\", \"level\": 3, \"text\": \"Gate\"}]}")?
+    assert found.starts_with("heading_order content[2].level ")
+}
+
+const TEXT_COLUMNS: str = "wrong_type content[0].columns \"columns\" holds text, but each item must be an object with the settings of a column. | "
+const SETTINGS_ONLY: str = "\"columns\" only holds settings, with one object for each column, such as"
+
+test "words in columns never lead to a header that is written over" {
+    let cases: Vec<(str, str, str)> = [
+        (r#"["Item", "Qty"]"#, r#"["Left", "Right"]"#, r#"Write it like this: [{"align": "left"}, {"align": "right"}]."#),
+        (r#"["A", "B", "C", "D"]"#, r#"["L", "start", "Start", ":---"]"#, r#"Write it like this: [{"align": "left"}, {"align": "left"}, {"align": "left"}, {"align": "left"}]."#),
+        (r#"["A", "B", "C", "D", "E"]"#, r#"["center", "Centre", "MIDDLE", "c", ":---:"]"#, r#"Write it like this: [{"align": "center"}, {"align": "center"}, {"align": "center"}, {"align": "center"}, {"align": "center"}]."#),
+        (r#"["A", "B", "C"]"#, r#"["r", "End", "---:"]"#, r#"Write it like this: [{"align": "right"}, {"align": "right"}, {"align": "right"}]."#),
+        (r#"["Item", "Qty"]"#, r#"["left"]"#, r#"Write it like this: [{"align": "left"}]. It needs one object for each column, and "header" has 2 cells."#),
+        (r#"["Item", "Qty"]"#, r#"["30%", "70 %"]"#, r#"Write it like this: [{"width_percent": 30}, {"width_percent": 70}]."#),
+        (r#"["Item", "Qty"]"#, r#"["30%", "30%"]"#, r#"Write it like this: [{"width_percent": 50}, {"width_percent": 50}]. The numbers are changed, because the widths must add up to 100 percent and no column may be narrower than 1 cm."#),
+        (r#"["Item", "Qty"]"#, r#"["Item", "Qty"]"#, r#"Leave out "columns", because these names are already in "header"."#),
+        (r#"["Left", "Right"]"#, r#"["Left", "Right"]"#, r#"Leave out "columns", because these names are already in "header"."#),
+        (r#"["Item", "Qty"]"#, r#"["text", "number"]"#, "$SETTINGS_ONLY [{\"align\": \"left\"}, {\"align\": \"right\"}]. Leave it out when no column needs settings."),
+        (r#"["Item", "Qty", "Cost"]"#, r#"["0%", "left", ""]"#, "$SETTINGS_ONLY [{\"align\": \"left\"}, {\"align\": \"right\"}, {\"align\": \"right\"}]. Leave it out when no column needs settings."),
+    ]
+    for (header, columns, want) in cases {
+        let start = "$BEFORE{\"type\": \"table\", \"header\": $header, \"rows\": [$header], \"columns\": "
+        let found = problems("$start$columns}]}")?
+        std.r#test.assert_eq_str(columns, found, "$TEXT_COLUMNS$want")
+        let is_full = !want.contains("It needs")
+        if is_full && shown_after(found, if found.contains("like this: ") { "like this: " } else { "such as " }) is .Some(json) { std.r#test.assert_eq_str(json, problems("$start$json}]}")?, "") }
+    }
+}
+
+test "words in columns are shown as the header only when there is none" {
+    let fix = r#"Write the names of the columns in "header", such as "header": ["Item", "Qty"], and leave out "columns"."#
+    for (header, is_shown) in [("", true), ("\"header\": [], ", true), ("\"header\": null, ", true), ("\"header\": \"Item\", ", false), ("\"header\": [\"A\", \"B\"], \"header\": [\"C\", \"D\"], ", false), ("\"header\": [], \"header\": [\"C\", \"D\"], ", false)] {
+        let found = problems("$BEFORE{\"type\": \"table\", $header\"rows\": [[\"Bolt\", \"5\"]], \"columns\": [\"Item\", \"Qty\"]}]}")?
+        std.r#test.assert_msg(found.contains("$TEXT_COLUMNS$fix") == is_shown && found.contains("$TEXT_COLUMNS$SETTINGS_ONLY") != is_shown, "$header: $found")
+    }
+}
+
+test "null in columns is a column without settings" {
+    check_rows([
+        Row { json: r#"[null, {"align": "right"}]"#, want: r#"wrong_type content[0].columns[0] This item must be an object in { }, not null. | Write {} for a column without settings."# },
+    ], "$BEFORE{\"type\": \"table\", $TWO, \"columns\": ", "}]}")?
+}
+
+test "alignment and width on a span in a table go to the column" {
+    let fix = "Put it on the column, not on the text. Write one object for each column, such as \"columns\":"
+    for (name, json) in [("align", r#"[{}, {"align": "right"}]"#), ("alignment", r#"[{}, {"align": "right"}]"#), ("width", r#"[{"width_percent": 60}, {"width_percent": 40}]"#), ("width_percent", r#"[{"width_percent": 60}, {"width_percent": 40}]"#)] {
+        for (fields, place, words) in [
+            (r#""header": ["Wall", [SPAN]], "rows": [["North", "120"]]"#, "header[1][0]", "\"text\": \"wet\""), (r#""header": ["Wall", "Length"], "rows": [["North", [SPAN]]]"#, "rows[0][1][0]", "\"text\": \"wet\""),
+            (r#""header": ["Wall", "Length"], "rows": [["North", [SPAN]]]"#, "rows[0][1][0]", "\"bold\": \"wet\""),
+        ] {
+            let found = problems("$BEFORE{\"type\": \"table\", ${fields.replace("SPAN", "{$words, \"$name\": \"right\"}")}}]}")?
+            let want = "unknown_field content[0].$place.$name This span has no field \"$name\". | $fix $json."
+            std.r#test.assert_msg(found.contains(want) && found.split("no field").len() == 2, "$found\n$want")
+        }
+        std.r#test.assert_eq_str(json, problems("$BEFORE{\"type\": \"table\", $TWO, \"columns\": $json}]}")?, "")
+    }
+    let caption = problems("$BEFORE{\"type\": \"table\", $TWO, \"caption\": [{\"text\": \"wet\", \"align\": \"right\"}]}]}")?
+    std.r#test.assert_msg(caption.ends_with(LOOKS), caption)
+}
+
+test "a header inside a second list is one mistake, and no row is blamed for it" {
+    let long = "x".repeat(1_500)
+    check_rows([
+        Row { json: r#""header": [["Item", "Qty"]], "rows": [["Bolt", "5"], ["Nut", "7"]]"#, want: r#"wrong_type content[0].header[0] This item must be text in quotes, not a list. | Write "header": ["Item", "Qty"]."# },
+        Row { json: "\"header\": [[\"$long\", \"$long\"]], \"rows\": [[\"Bolt\", \"5\"]]", want: r#"wrong_type content[0].header[0] This item must be text in quotes, not a list. | Take out the outer [ ] of "header", so that each name is an item of its own."# },
+        Row { json: r#""header": [["Item", " Qty"]], "rows": [["Bolt"], [["Nut", "s"]]]"#, want: "" },
+        Row { json: r#""header": [["Item"]], "rows": [["Bolt"]]"#, want: "" },
+    ], "$BEFORE{\"type\": \"table\", ", "}]}")?
+}
+
+const GENERAL_ROW: str = "Write a list with one cell for each column, such as [\"North\", \"120\"]."
+
+test "a row written as an object gets a fix that is accepted, or the general one" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"Length": {"text": "95", "bold": true}, "Wall": "North"}"#, r#"Write it like this: ["North", [{"text": "95", "bold": true}]]."#),
+        (r#"{"Wall": ["a ", {"text": "b", "bold": true}], "Length": null}"#, r#"Write it like this: [["a ", {"text": "b", "bold": true}], ""]."#),
+        (r#"{"Wall": {"glow": true}, "Length": "95"}"#, GENERAL_ROW), (r#"{"Wall": "**b**", "Length": "95"}"#, GENERAL_ROW),
+        (r#"{"Wall": [], "Length": "95"}"#, GENERAL_ROW), (r#"{"Wall": [null], "Length": "95"}"#, GENERAL_ROW),
+    ]
+    for (row, want) in cases {
+        let start = "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\", \"Length\"], \"rows\": ["
+        std.r#test.assert_eq_str(row, problems("$start$row]}]}")?, "wrong_type content[0].rows[0] This item must be a list in [ ], not an object. | $want")
+        if shown_after(want, "like this: ") is .Some(json) { std.r#test.assert_eq_str(json, problems("$start$json]}]}")?, "") }
+    }
+}

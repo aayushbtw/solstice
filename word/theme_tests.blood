@@ -52,7 +52,7 @@ test "the styles have Word's names and ids, and headings stay with the next para
         "paragraph Title|Title|Normal|Normal|10||next", "paragraph Subtitle|Subtitle|Normal|Normal|11||next",
         "paragraph Heading1|heading 1|Normal|Normal|9|0|next lines", "paragraph Heading2|heading 2|Normal|Normal|9|1|next lines",
         "paragraph Heading3|heading 3|Normal|Normal|9|2|next lines", "paragraph Heading4|heading 4|Normal|Normal|9|3|next lines",
-        "paragraph Caption|caption|Normal|Normal|35||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
+        "paragraph Caption|caption|Normal|Normal|35||", "table SolsticeTable|Solstice Table|TableNormal||99||", "character Hyperlink|Hyperlink|DefaultParagraphFont||99||",
         "character HTMLCode|HTML Code|DefaultParagraphFont||99||",
     ]
     for theme in THEMES {

@@ -186,7 +186,7 @@ priv fn json_at(text: str, at: u64) -> Option<view str> {
     .Some(text[at..end])
 }
 
-priv fn unquoted(json: str) -> str { std.json.decode(json) ?? "" }
+fn unquoted(json: str) -> str { std.json.decode(json) ?? "" }
 
 /// The value exactly as written, such as `95.50`.
 pub fn Description.raw(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).at.to_u64()) ?? "" }
@@ -211,7 +211,7 @@ pub fn Description.children(d: Description, v: Value) -> Vec<Value> {
 }
 
 /// The name of a field as written, in quotes.
-priv fn Description.name(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).name.to_u64()) ?? "" }
+fn Description.name(d: Description, v: Value) -> view str { json_at(d.source, d.node(v).name.to_u64()) ?? "" }
 
 /// The value of the first field with this name. Reports nothing.
 priv fn Description.field(d: Description, v: Value, name: str) -> Option<Value> {
