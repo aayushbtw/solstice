@@ -159,6 +159,8 @@ test "content that Word fills or shows in its own way is skipped and named" {
     let cases: Vec<(str, str, str)> = [
         ("subdocument", "<w:subDoc/>", "Solstice does not search subdocuments."),
         ("outside a run", "<w:t>red</w:t>", stray.clone()), ("holds an element", "<w:r><w:t>red<n:odd/></w:t></w:r>", stray.clone()),
+        ("field code", "<w:r><w:instrText> XE red </w:instrText></w:r>", "Solstice does not search field codes."),
+        ("simple field", "<w:fldSimple w:instr=\"REF red\"/>", "Solstice does not search field codes."),
         ("bound", bound(r("red")).clone(), "Solstice does not search content controls whose text Word loads from another part."),
         ("equation", math.clone(), "Solstice does not search equations."), ("equations", "<m:oMathPara>$math</m:oMathPara>", "Solstice does not search equations."),
         ("drawing", "<w:r><w:drawing><a:p><a:r><a:t>red</a:t></a:r></a:p></w:drawing></w:r>", "Solstice does not search text inside drawings, other than text boxes."),
@@ -203,6 +205,7 @@ test "a run that loses all its text goes, unless something still needs it" {
         ("with a tab", p("<w:r><w:tab/><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:tab/></w:r>"), 1),
         ("with an unknown element", p("<w:r><w:t>red</w:t><n:t/></w:r>"), "red", "", p("<w:r><n:t/></w:r>"), 1),
         ("in a content control", control(old), "redgate", "", control("<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t/></w:r>"), 1),
+        ("deeper in a content control", control("<w:ins><w:r><w:t>red</w:t></w:r></w:ins>"), "red", "", control("<w:ins><w:r></w:r></w:ins>"), 1),
         ("empty before", p("<w:r><w:t/></w:r>${r("red")}"), "red", "", p("<w:r><w:t/></w:r>"), 1),
     ])?
     let _ = assert_edit("text with an element in it", p("<w:r><w:t>red<n:odd/></w:t><w:t>red</w:t></w:r>"), "red", "", p("<w:r><w:t>red<n:odd/></w:t></w:r>"), 1)?

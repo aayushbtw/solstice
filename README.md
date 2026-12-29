@@ -32,7 +32,7 @@ Solstice also replaces text in `.docx` files with `edit --replace`:
 
 `edit --replace` searches the body, headers, footers, footnotes, endnotes, tables, links, content controls, and text boxes. Matching is exact and case-sensitive.
 
-- Only the characters that differ between `OLD` and `NEW` change, so formatting around them stays. New text takes the formatting of the first replaced character. Inserted text takes the formatting of the character before it.
+- Only the characters that differ between `OLD` and `NEW` change, so formatting around them stays. New text takes the formatting of the first replaced character. Inserted text takes the formatting of the character before it, or of the character after it at the start of a match.
 - A match can cross formatting changes and tracked deletions. It cannot cross a paragraph end, tab, line break, field edge, footnote mark, or picture.
 - When a text box is stored twice, Solstice edits both copies and counts it once.
 - Solstice edits the result of a field, such as a table of contents, but Word may compute it again. Deleted tracked text stays in the file, and Solstice does not record edits as tracked changes.

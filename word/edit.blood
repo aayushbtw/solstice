@@ -20,6 +20,8 @@ enum Role {
     /// No match crosses its edges.
     Barrier
     Field
+    Code
+    SimpleField
     Scope
     Drawn
     Art
@@ -39,6 +41,8 @@ fn word_role(local: str) -> Role {
         "sdtPr" => .Properties,
         "del" | "moveFrom" => .Deleted,
         "fldChar" => .Field,
+        "instrText" => .Code,
+        "fldSimple" => .SimpleField,
         "subDoc" => .Subdocument,
         "txbxContent" | "footnote" | "endnote" => .Scope,
         "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" | "proofErr" | "lastRenderedPageBreak" | "commentReference" => .Hidden,
@@ -142,6 +146,20 @@ fn Scope.field(mut s: Scope, kind: str) {
     }
 }
 
+/// Whether the current element is in a content control of the same paragraph.
+fn Walk.in_control(w: Walk) -> bool {
+    let i = w.levels.len()
+    while i > 0 {
+        i -= 1
+        match w.levels[i].role {
+            .Content => return true,
+            .Through | .Control => {},
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn Walk.open(mut w: Walk, r: solstice.Reader) {
     let tag = r.tag()
     let up = w.levels.len()
@@ -168,7 +186,7 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
             w.break_here()
             w.scopes[w.scopes.len() - 1].paragraphs += 1
         },
-        .Run => w.open_runs.push(OpenRun { plain: !r.inside(1, .Word, "sdtContent") }),
+        .Run => w.open_runs.push(OpenRun { plain: !w.in_control() }),
         .Text => w.text = "",
         .Through | .Control | .Content => {},
         .Scope => {
@@ -183,11 +201,15 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
             w.break_here()
             w.note(.Art, tag.attr(.None, "string"))
         },
+        .SimpleField => {
+            w.break_here()
+            w.note(.Field, tag.attr(.Word, "instr"))
+        },
         .Subdocument => {
             w.break_here()
             w.note(.Subdocument, tag.local)
         },
-        .Barrier | .Drawn | .Stray => w.break_here(),
+        .Barrier | .Code | .Drawn | .Stray => w.break_here(),
     }
     let keeps = up > 0 && w.levels[up - 1].keeps
     for a in tag.attributes {
@@ -203,6 +225,7 @@ fn Walk.read(mut w: Walk, r: solstice.Reader, text: str) {
     }
     match w.levels[w.levels.len() - 1].role {
         .Text => w.text.push(text),
+        .Code => w.note(.Field, text),
         .Drawn => w.note(.Drawn, text),
         .Stray => w.note(.Stray, text),
         _ => {},
@@ -261,7 +284,7 @@ fn Walk.close(mut w: Walk, r: solstice.Reader) {
             w.break_here()
             w.scopes.truncate(w.scopes.len() - 1)
         },
-        .Barrier | .Field | .Drawn | .Art | .Subdocument | .Stray => w.break_here(),
+        .Barrier | .Field | .Code | .SimpleField | .Drawn | .Art | .Subdocument | .Stray => w.break_here(),
         .Through | .Control | .Content | .Hidden | .Properties | .Deleted | .Equation | .Bound => {},
     }
 }
