@@ -58,7 +58,7 @@ priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
 
 priv fn is_break(b: u8) -> bool { b == '\n' || b == '\r' }
 
-priv fn is_control(c: u32) -> bool { c < ' ' && c != '\t' && c != '\n' && c != '\r' || c >= 0x7F && c < 0xA0 }
+priv fn is_control(c: u32) -> bool { c < ' ' && c != '\t' && c != '\n' && c != '\r' || c >= 0x7F && c < 0xA0 || c == 0x2028 || c == 0x2029 }
 
 priv fn has_controls(text: str) -> bool {
     for c in text.chars() {
@@ -73,8 +73,8 @@ priv fn without_controls(text: str) -> str {
     let out = ""
     for c in text.chars() {
         if is_control(c) {
-            out.push("\\x")
-            std.text.push_hex_u64(mut out, c.to_u64(), 2)
+            out.push(if c > 0xFF { "\\u" } else { "\\x" })
+            std.text.push_hex_u64(mut out, c.to_u64(), if c > 0xFF { 4 } else { 2 })
         } else {
             std.text.push_char(mut out, c)
         }
@@ -82,21 +82,42 @@ priv fn without_controls(text: str) -> str {
     out
 }
 
+/// Whether the letters at `at` make the code of a control character with a `\` in front.
+priv fn is_code_at(text: str, at: u64) -> bool {
+    if holds_at(text, at, "x7f") || holds_at(text, at, "u2028") || holds_at(text, at, "u2029") { return true }
+    let is_low = ["x0", "x1", "x8", "x9"].any({ start => holds_at(text, at, start) })
+    is_low && at + 2 < text.len() && (std.text.is_ascii_digit(text.byte(at + 2)) || text.byte(at + 2) >= 'a' && text.byte(at + 2) <= 'f')
+}
+
 /// A control character counts, because it prints with a `\` in front.
 priv fn is_mark_at(text: str, at: u64) -> bool {
     let b = text.byte(at)
-    is_break(b) || is_control(std.text.decode_char(text, at).c) || b > ' ' && b < 0x7F && !std.text.is_ascii_alnum(b) || holds_at(text, at, "�")
+    is_break(b) || is_control(std.text.decode_char(text, at).c) || b > ' ' && b < 0x7F && !std.text.is_ascii_alnum(b) || holds_at(text, at, "�") || is_code_at(text, at)
 }
 
-priv fn is_tag_at(text: str, at: u64, next: str) -> bool {
-    if holds_at(text, at, "<!--") { return true }
-    if at + 3 > text.len() || std.text.ascii_lower(text.byte(at + 1)) != 'b' || std.text.ascii_lower(text.byte(at + 2)) != 'r' { return false }
-    if at + 3 == text.len() { return next == " " }
-    let after = text.byte(at + 3)
-    after == '>' || after == '/' || is_blank(after) || is_break(after)
+/// Without its `>` too, because `<div` alone starts HTML at the start of a line.
+priv fn is_tag_at(text: str, at: u64) -> bool {
+    if at + 1 == text.len() { return false }
+    let after = text.byte(at + 1)
+    std.text.is_ascii_alpha(after) || after == '/' || after == '!' || after == '?'
+}
+
+/// Whether HTML would print another character for the `&` at `at`, as for `&lt;` and `&#60;`.
+priv fn is_entity_at(text: str, at: u64) -> bool {
+    let start = if holds_at(text, at, "&#") { at + 2 } else { at + 1 }
+    let end = start
+    while end < text.len() && std.text.is_ascii_alnum(text.byte(end)) { end += 1 }
+    end > start && holds_at(text, end, ";")
+}
+
+/// Whether the blanks at the start of a line would make it code. The space before the comment counts too.
+priv fn is_indented(text: str, is_last: bool) -> bool {
+    let end = blanks_end(text)
+    text[..end].contains("\t") || end >= 4 || end == 3 && is_last && end == text.len()
 }
 
 priv fn line_mark(text: str, is_last: bool) -> Option<u64> {
+    if is_indented(text, is_last) || text.starts_with("\\") && is_indented(text[1..], is_last) { return .Some(0) }
     let start = blanks_end(text)
     if start == text.len() { return .None }
     let first = text.byte(start)
@@ -130,7 +151,8 @@ priv fn needs_escape(text: str, i: u64, a: Around, in_cell: bool) -> bool {
         '`' => true,
         '|' => in_cell,
         '\\' => if is_end { is_mark_at(a.next, 0) } else { is_mark_at(text, i + 1) },
-        '<' => is_tag_at(text, i, a.next),
+        '<' => is_tag_at(text, i),
+        '&' => is_entity_at(text, i),
         '[' => a.in_link || !is_end && text.byte(i + 1) == '^',
         ']' => a.in_link,
         // A link whose text starts with `^` would read as a note mark.
@@ -190,7 +212,7 @@ priv fn Line.finish(move l: Line) -> str {
 
 priv fn is_plain_address(address: str) -> bool {
     for c in address.chars() {
-        if std.text.is_whitespace(c) || c < ' ' || c >= 0x7F && c < 0xA0 || c == '(' || c == ')' || c == '<' || c == '>' || c == '\\' { return false }
+        if std.text.is_whitespace(c) || is_control(c) || c == '(' || c == ')' || c == '<' || c == '>' || c == '\\' { return false }
     }
     address != ""
 }
@@ -275,19 +297,41 @@ priv fn with_comment(text: str, parts: Vec<str>) -> str {
     if text == "" { comment_line(comment) } else { "$text ${comment_line(comment)}" }
 }
 
-/// A comment for a table cell, where a `|` would end the cell.
-priv fn cell_comment(comment: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(comment.len())
+/// Puts a `\` before each `mark` and doubles the ones that stand there already.
+priv fn with_slashes(text: str, mark: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
     let slashes: u64 = 0
-    for i in 0..comment.len() {
-        let b = comment.byte(i)
-        if b == '|' {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == mark {
             for _ in 0..slashes + 1 { out.push_byte('\\') }
         }
         slashes = if b == '\\' { slashes + 1 } else { 0 }
         out.push_byte(b)
     }
     std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// A comment for a table cell, where a `|` would end the cell.
+priv fn cell_comment(comment: str) -> str { with_slashes(comment, '|') }
+
+/// Text of the file in quotes that it cannot end.
+priv fn in_quotes(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\\' { end -= 1 }
+    "\"${with_slashes(text, '"')}${text[end..]}\""
+}
+
+/// A name from the file, such as an author. It gets quotes when it could read as more than a name.
+priv fn as_name(name: str) -> str {
+    let line = in_one_line(name)
+    if line.ends_with(":") || ["\"", ",", ": ", ":\t"].any({ mark => line.contains(mark) }) { in_quotes(name) } else { name.clone() }
+}
+
+/// A text in a list with `; ` between its items. Text that starts and ends with quotes gets its own, so that these cannot be taken for them.
+priv fn as_item(text: str) -> str {
+    let line = "${in_one_line(text)} "
+    if line.contains("; ") || line.contains(";\t") || text.starts_with("\"") && text.ends_with("\"") { in_quotes(text) } else { text.clone() }
 }
 
 priv fn odd_characters(text: str) -> Vec<str> {
@@ -297,15 +341,15 @@ priv fn odd_characters(text: str) -> Vec<str> {
     found
 }
 
-priv fn beside(text: str, link: str, with: str) -> str { if with == "" { "\"$text\"" } else { "\"$text\" $link \"$with\"" } }
+priv fn beside(text: str, link: str, with: str) -> str { if with == "" { in_quotes(text) } else { "${in_quotes(text)} $link ${in_quotes(with)}" } }
 
 priv fn look_name(l: NamedLook) -> str {
     match l.kind {
-        .Struck => "struck through \"${l.text}\"",
-        .Hidden => "hidden \"${l.text}\"",
+        .Struck => "struck through ${in_quotes(l.text)}",
+        .Hidden => "hidden ${in_quotes(l.text)}",
         .Raised => "raised ${beside(l.text, "after", l.with)}",
         .Lowered => "lowered ${beside(l.text, "after", l.with)}",
-        .SymbolFont => "\"${l.text}\" in symbol font ${l.with}",
+        .SymbolFont => "${in_quotes(l.text)} in symbol font ${as_name(l.with)}",
         .Reading => "reading ${beside(l.with, "over", l.text)}",
     }
 }
@@ -313,11 +357,11 @@ priv fn look_name(l: NamedLook) -> str {
 priv fn add_names(content: Vec<Inline>, mut symbols: Vec<str>, mut fields: Vec<str>) {
     for item in content {
         match item {
-            .Symbol { font, code } => symbols.push("symbol $font $code"),
+            .Symbol { font, code } => symbols.push("symbol ${as_name("$font $code")}"),
             .Link { inside, .. } => add_names(inside, mut symbols, mut fields),
             .Field { code, inside } => {
                 let text = plain_text(inside)
-                fields.push(if text == "" { "field $code" } else { "field $code \"$text\"" })
+                fields.push(if text == "" { "field ${as_name(code)}" } else { "field ${as_name(code)} ${in_quotes(text)}" })
                 add_names(inside, mut symbols, mut fields)
             },
             .Text(_) | .NoteMark { .. } | .Picture { .. } => {},
@@ -326,7 +370,7 @@ priv fn add_names(content: Vec<Inline>, mut symbols: Vec<str>, mut fields: Vec<s
 }
 
 priv fn remarks(p: Paragraph, tokens: Vec<Token>) -> Vec<str> {
-    let parts: Vec<str> = if p.label == "" { [] } else { ["label \"${p.label}\""] }
+    let parts: Vec<str> = if p.label == "" { [] } else { ["label ${in_quotes(p.label)}"] }
     let plain = ""
     for t in tokens {
         match t {
@@ -591,7 +635,7 @@ priv fn fraction(digits: str, from: u64) -> str { if from < digits.len() { ".${d
 
 priv fn on_place(what: str, on: Option<Place>) -> str { if on is .Some(p) { "$what ${p.name()}" } else { what.clone() } }
 
-priv fn signed(what: str, author: str, date: str) -> str { commas([if author == "" { what.clone() } else { "$what by $author" }, date.clone()]) }
+priv fn signed(what: str, author: str, date: str) -> str { commas([if author == "" { what.clone() } else { "$what by ${as_name(author)}" }, as_name(date)]) }
 
 priv fn with_text(start: str, text: str) -> str { if text == "" { start.clone() } else { "$start: $text" } }
 
@@ -618,7 +662,7 @@ priv fn block_line(b: Block) -> str {
         .Paragraph(paragraph) => paragraph_line(b.at, paragraph, ""),
         .Note { mark, paragraph, .. } => paragraph_line(b.at, paragraph, "[^${mark.name()}]: "),
         .Comment { on, author, date, about, text, replies, is_resolved } => {
-            let start = commas([signed(on_place("comment${if on is .Some(_) { " on" } else { "" }}", on), author, date), if about == "" { "" } else { "on \"$about\"" }, if is_resolved { "resolved" } else { "" }])
+            let start = commas([signed(on_place("comment${if on is .Some(_) { " on" } else { "" }}", on), author, date), if about == "" { "" } else { "on ${in_quotes(about)}" }, if is_resolved { "resolved" } else { "" }])
             let lines: Vec<str> = [comment_line(with_text(start, text))]
             for r in replies { lines.push(comment_line(with_text(signed("reply", r.author, r.date), r.text))) }
             std.text.join(lines, "\n")
@@ -633,22 +677,22 @@ priv fn block_line(b: Block) -> str {
         },
         .Sheet { name, range, is_hidden, shown, .. } => comment_line(commas(["sheet ${place_name(name)}", if range is .Some(a) { a.name() } else { "empty" }, if is_hidden { "hidden" } else { "" }, rows_shown(shown)])),
         .Row(_) => "",
-        .Slide { number, is_hidden, section } => comment_line(commas(["slide$number", if is_hidden { "hidden" } else { "" }, if section == "" { "" } else { "section \"$section\"" }])),
+        .Slide { number, is_hidden, section } => comment_line(commas(["slide$number", if is_hidden { "hidden" } else { "" }, if section == "" { "" } else { "section ${in_quotes(section)}" }])),
         .TextBox(on) => comment_line(on_thing("text box", on)),
         .Header { pages, is_shown } => comment_line(commas(["page header", pages.clone(), if is_shown { "" } else { "not shown" }])),
         .Footer { pages, is_shown } => comment_line(commas(["page footer", pages.clone(), if is_shown { "" } else { "not shown" }])),
         .SlideNotes(on) => comment_line("notes of ${on.name()}"),
         .Picture { on, alt, part } => with_comment(printed_tokens([.Image { alt: alt.clone(), part: part.clone() }], false), [on_thing("picture", on), std.text.join(odd_characters("$alt$part"), ", ")]),
-        .Chart { on, kind, title, part, .. } => comment_line(commas([on_thing("chart", on), kind.clone(), if title == "" { "" } else { "\"$title\"" }, from_part(part)])),
+        .Chart { on, kind, title, part, .. } => comment_line(commas([on_thing("chart", on), kind.clone(), if title == "" { "" } else { in_quotes(title) }, from_part(part)])),
         .Diagram { on, part } => comment_line(commas([on_thing("diagram", on), from_part(part)])),
         .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), true), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
-        .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { item.range.clone() } else { "${item.range} ${item.value}" } for item in items], "; ")}"),
+        .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { as_item(item.range) } else { "${as_item(item.range)} ${as_item(item.value)}" } for item in items], "; ")}"),
     }
 }
 
 priv fn on_thing(what: str, on: Option<Place>) -> str { if on is .Some(_) { on_place("$what on", on) } else { what.clone() } }
 
-priv fn from_part(part: str) -> str { if part == "" { "" } else { "from $part" } }
+priv fn from_part(part: str) -> str { if part == "" { "" } else { "from ${as_name(part)}" } }
 
 priv fn counted(count: u64, one: str, many: str) -> str { if count == 1 { "1 $one" } else { "$count $many" } }
 
@@ -662,13 +706,13 @@ priv fn format_title(f: Format) -> str {
 
 /// The lines before the blocks.
 pub fn ReadReport.markdown(r: ReadReport) -> str {
-    let lines: Vec<str> = [comment_line(with_text("solstice read ${r.file}", commas([if r.format is .Some(f) { format_title(f) } else { "" }, r.extent.clone()])))]
+    let lines: Vec<str> = [comment_line(with_text("solstice read ${as_name(r.file)}", commas([if r.format is .Some(f) { format_title(f) } else { "" }, r.extent.clone()])))]
     let holds = [counted(h.count, h.one, h.many) for h in r.holds if h.count > 0]
     if !holds.is_empty() { lines.push(comment_line("the file holds: ${std.text.join(holds, ", ")}")) }
     for p in r.problems { lines.push(comment_line(p.line())) }
     for u in r.not_checked {
-        let what = commas([u.element.clone(), if u.count == 0 { "" } else { counted(u.count, "time", "times") }, if u.characters == 0 { "" } else { counted(u.characters, "character", "characters") }])
-        lines.push(comment_line("not checked: ${std.text.join([t.clone() for t in [u.part.clone(), what, u.reason.clone()] if t != ""], ": ")}"))
+        let what = commas([as_name(u.element), if u.count == 0 { "" } else { counted(u.count, "time", "times") }, if u.characters == 0 { "" } else { counted(u.characters, "character", "characters") }])
+        lines.push(comment_line("not checked: ${std.text.join([t.clone() for t in [as_name(u.part), what, u.reason.clone()] if t != ""], ": ")}"))
     }
     text_of_lines(lines)
 }

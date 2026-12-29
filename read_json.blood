@@ -31,8 +31,19 @@ priv fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ", ")}]" }
 
 priv fn json_texts(texts: Vec<str>) -> str { json_list([std.json.encode(t) for t in texts]) }
 
-/// Writes the characters that look like ordinary ones as codes. JSON holds them only inside strings.
-priv fn with_codes(json: str) -> str { json.replace("\u{A0}", "\\u00a0").replace("\u{2011}", "\\u2011").replace("\u{AD}", "\\u00ad") }
+/// Writes control characters and the characters that look like ordinary ones as codes. JSON holds them only inside strings.
+priv fn with_codes(json: str) -> str {
+    let out = ""
+    for c in json.chars() {
+        if is_control(c) || c == 0xA0 || c == 0x2011 || c == 0xAD {
+            out.push("\\u")
+            std.text.push_hex_u64(mut out, c.to_u64(), 4)
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
 
 priv fn plain_text(content: Vec<Inline>) -> str {
     let out = ""

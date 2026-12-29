@@ -15,7 +15,7 @@ const SURVEY_JSON: str = """
 
 const NASTY: Vec<str> = [
     "", " ", "a", "é", "1", "<!-- p9 -->", "<!--", "<!-", "-->", "<br>", "<br", "<", "`", "[", "]", "](x)", "[a](b)", "![a](b)", "[^1]", "[^1]: ", "[^", "^1]", ":", "(x)", "!", "\\", "\\\\", "�", "# ", "#", "- ", "-", "1.", "1) ", "> ", "|", "| a |", "~~~", "--!>",
-    "\n", "\t", "\u{A0}",
+    "\n", "\t", "\u{A0}", "    ", "<div ", "</b>", "&lt;", "&", "lt;", "\"", "\\x1b", "x1b",
 ]
 
 fn check_json(p: Passage, want: str) needs { std.test.Asserts } { std.r#test.assert_eq_str(want, p.json(), want) }
@@ -94,6 +94,13 @@ test "a row of a sheet is as in the design" {
     check_json(alone(block_at("Costs!2", .Row(.Values([(1, a_text("Bolt")), (2, a_number("1234.5")), (4, due)])))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"Bolt\", \"B\": 1234.5, \"D\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}}}")
 }
 
+test "JSON holds text that could be a mark as it is, and control characters as codes" {
+    check_json(alone(paragraph_at("p1", "\t<b>&lt; \"a\" \\x1b")), "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"\\t<b>&lt; \\\"a\\\" \\\\x1b\"}")
+    check_json(alone(paragraph_at("p1", "\u{1B}\u{7F}\u{80}\u{9F}\u{2028}\u{2029}é😀")), "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"\\u001b\\u007f\\u0080\\u009f\\u2028\\u2029é😀\"}")
+    check_body(.Comment { author: "Ana, resolved", about: "x\", \"resolved\": true", text: "\u{85}" }, "{\"type\": \"comment\", \"author\": \"Ana, resolved\", \"about\": \"x\\\", \\\"resolved\\\": true\", \"text\": \"\\u0085\", \"edit\": false}")?
+    assert ReadReport { file: "a\u{9B}", extent: "", not_checked: [Unread { part: "b\u{9B}", reason: "R" }] }.json([]).contains("\u{9B}") == false
+}
+
 test "JSON keeps control characters as exact text" {
     let json = std.json.Value.parse(alone(paragraph_at("p1", "a\u{1B}[31m\u{7F}\u{9B}")).json())?
     assert json_text(json) == "a\u{1B}[31m\u{7F}\u{9B}"
@@ -154,13 +161,24 @@ fn note_end(text: str, at: u64) -> Option<u64> {
     if end > from && holds(text, end, "]") && !holds(text, end + 1, "(") { .Some(end + 1) } else { .None }
 }
 
-fn read_back(text: str) -> Read fails { std.NotFound } {
+/// Whether blanks at `at`, with the space before a comment, make a line code.
+fn makes_code(text: str, at: u64) -> bool {
+    let end = at
+    while holds(text, end, " ") || holds(text, end, "\t") { end += 1 }
+    end >= at + 4 || text[at..end].contains("\t")
+}
+
+fn is_code(text: str, at: u64) -> bool { holds(text, at, "x1b") }
+
+fn read_back(text: str, starts_line: bool) -> Read fails { std.NotFound } {
     let r = Read {}
     let open: Vec<(u64, bool)> = []
     let i: u64 = 0
+    if starts_line && holds(text, 0, "\\") && makes_code(text, 1) { i = 1 }
     while i < text.len() {
         let b = text.byte(i)
         let is_escape = b == '\\' && i + 1 < text.len() && (text.byte(i + 1) > ' ' && text.byte(i + 1) < 0x7F && !std.text.is_ascii_alnum(text.byte(i + 1)) || holds(text, i + 1, "�"))
+        assert !(b == '\\' && is_code(text, i + 1))
         if is_escape {
             let size: u64 = if text.byte(i + 1) == 0xEF { 3 } else { 1 }
             r.text.push_str(text[i + 1..i + 1 + size])
@@ -225,9 +243,9 @@ fn check_same(body: Body, marks: str) needs { std.test.Asserts } fails { std.Not
     let json = std.json.Value.parse(passage.json())?
     let kind = json.get("type")?.as_str() ?? ""
     let (mark, from) = start_mark(line[..line.len() - 1].clone())
-    let read = read_back(line[from..line.len() - 1].clone())?
+    let read = read_back(line[from..line.len() - 1].clone(), kind != "heading")?
     let after = if kind == "paragraph" || kind == "heading" { "paragraph" } else { start_mark(line[from..line.len() - 1].clone()).0 }
-    std.r#test.assert_msg(line.len() == (std.text.find(line, "\n") ?? 0) + 1 && mark == kind && after == "paragraph" && read.marks == "${marks}c" && std.text.from_utf8_lossy(read.text) == json_text(json), line)
+    std.r#test.assert_msg(line.len() == (std.text.find(line, "\n") ?? 0) + 1 && mark == kind && (kind == "heading" || !makes_code(line, from)) && after == "paragraph" && read.marks == "${marks}c" && std.text.from_utf8_lossy(read.text) == json_text(json), line)
 }
 
 fn note_one() -> Inline { .NoteMark { mark: Mark { number: 1 }, at: sure_place("footnotes.p1") } }
@@ -268,7 +286,7 @@ test "no text can leave its cell" {
                 let cell = printed[1][at..end].clone()
                 at = end + 1
                 let want = if json.get_view(name) is .Some(blocks) { std.text.join([json_text(blocks.at(i)?) for i in 0..blocks.len()], "\n") } else { "" }
-                let got = if cell == " " { "" } else { std.text.from_utf8_lossy(read_back(cell[1..cell.len() - 1].clone())?.text) }
+                let got = if cell == " " { "" } else { std.text.from_utf8_lossy(read_back(cell[1..cell.len() - 1].clone(), false)?.text) }
                 std.r#test.assert_msg(got == want, "$name of ${printed[1]}")
             }
             assert at == printed[1].len()
