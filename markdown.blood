@@ -2,7 +2,7 @@ namespace solstice
 
 priv enum Token { Words { text: str }, LinkStart, LinkEnd { to: str }, NoteSign { name: str }, Image { alt: str, part: str }, SymbolSign }
 
-priv struct Setting { starts_line: bool = false, next: str = " " }
+priv struct Setting { starts_line: bool = false, is_item: bool = false, next: str = " " }
 
 priv struct Around { next: str, is_before_link: bool = false, in_link: bool = false, starts_link: bool = false, escape: Option<u64> = .None }
 
@@ -116,6 +116,13 @@ priv fn is_indented(text: str, is_last: bool) -> bool {
     text[..end].contains("\t") || end >= 4 || end == 3 && is_last && end == text.len()
 }
 
+/// Whether `text` would give a list item a box to tick.
+priv fn is_box(text: str, is_last: bool) -> bool {
+    let start = blanks_end(text)
+    let is_there = ["[ ]", "[x]", "[X]"].any({ box => holds_at(text, start, box) })
+    is_there && !is_indented(text, is_last) && if start + 3 == text.len() { is_last } else { is_blank(text.byte(start + 3)) }
+}
+
 priv fn line_mark(text: str, is_last: bool) -> Option<u64> {
     if is_indented(text, is_last) || text.starts_with("\\") && is_indented(text[1..], is_last) { return .Some(0) }
     let start = blanks_end(text)
@@ -163,11 +170,10 @@ priv fn needs_escape(text: str, i: u64, a: Around, in_cell: bool) -> bool {
     }
 }
 
-/// Ends the innermost open `[`, unless what follows makes a link. Then every open `[` could start it.
+/// Ends the innermost open `[`. Before a `(` the `]` gets the `\`, because the `[` of a link can stand in an earlier paragraph.
 priv fn Line.close_bracket(mut l: Line, next: u8) {
     if next == '(' {
-        l.escapes.append_copy(l.open)
-        l.open.clear()
+        l.escapes.push(l.out.len())
         return
     }
     let last = l.open.len()
@@ -256,7 +262,7 @@ priv fn Line.print(mut line: Line, tokens: Vec<Token>, s: Setting) {
                 line.write(text, Around {
                     next: if is_last { s.next.clone() } else { first_mark(tokens[i + 1]) },
                     is_before_link: !is_last && tokens[i + 1] is .LinkStart, in_link: depth > 0, starts_link: i > 0 && tokens[i - 1] is .LinkStart,
-                    escape: if is_first { line_mark(text, is_last) } else if changes_note(tokens, i, text, s.starts_line) { .Some(0) } else { .None },
+                    escape: if is_first && s.is_item && is_box(text, is_last) { .Some(blanks_end(text)) } else if is_first { line_mark(text, is_last) } else if changes_note(tokens, i, text, s.starts_line) { .Some(0) } else { .None },
                 })
             },
             .LinkStart => {
@@ -278,9 +284,9 @@ priv fn Line.print(mut line: Line, tokens: Vec<Token>, s: Setting) {
     }
 }
 
-priv fn printed_tokens(tokens: Vec<Token>, starts_line: bool) -> str {
+priv fn printed_tokens(tokens: Vec<Token>, s: Setting) -> str {
     let line = Line.new(false)
-    line.print(tokens, Setting { starts_line })
+    line.print(tokens, s)
     line.finish()
 }
 
@@ -322,16 +328,27 @@ priv fn in_quotes(text: str) -> str {
     "\"${with_slashes(text, '"')}${text[end..]}\""
 }
 
+/// Whether a `mark` ends a word.
+priv fn ends_word(text: str, mark: u32) -> bool {
+    let is_after = false
+    for c in text.chars() {
+        if is_after && std.text.is_whitespace(c) { return true }
+        is_after = c == mark
+    }
+    is_after
+}
+
 /// A name from the file, such as an author. It gets quotes when it could read as more than a name.
 priv fn as_name(name: str) -> str {
-    let line = in_one_line(name)
-    if line.ends_with(":") || ["\"", ",", ": ", ":\t"].any({ mark => line.contains(mark) }) { in_quotes(name) } else { name.clone() }
+    if name.contains("\"") || name.contains(",") || ends_word(name, ':') { in_quotes(name) } else { name.clone() }
 }
+
+/// A date from the file, which can hold any text.
+priv fn as_date(date: str) -> str { if date == "" || std.text.is_ascii_digit(date.byte(0)) { as_name(date) } else { in_quotes(date) } }
 
 /// A text in a list with `; ` between its items. Text that starts and ends with quotes gets its own, so that these cannot be taken for them.
 priv fn as_item(text: str) -> str {
-    let line = "${in_one_line(text)} "
-    if line.contains("; ") || line.contains(";\t") || text.starts_with("\"") && text.ends_with("\"") { in_quotes(text) } else { text.clone() }
+    if ends_word(text, ';') || text.starts_with("\"") && text.ends_with("\"") { in_quotes(text) } else { text.clone() }
 }
 
 priv fn odd_characters(text: str) -> Vec<str> {
@@ -401,7 +418,7 @@ priv fn paragraph_line(at: Option<Place>, p: Paragraph, note: str) -> str {
     }
     let tokens = tokens_of(p.content)
     parts.append_move(remarks(p, tokens))
-    "$start${with_comment(printed_tokens(tokens, !(p.kind is .Heading(_)) || note != ""), parts)}"
+    "$start${with_comment(printed_tokens(tokens, Setting { starts_line: !(p.kind is .Heading(_)) || note != "", is_item: p.kind is .ListItem(_) && note == "" }), parts)}"
 }
 
 priv struct OpenTable { is_open: bool = false, is_sheet: bool = false, has_header: bool = false, columns: Vec<u64> = [] }
@@ -635,7 +652,7 @@ priv fn fraction(digits: str, from: u64) -> str { if from < digits.len() { ".${d
 
 priv fn on_place(what: str, on: Option<Place>) -> str { if on is .Some(p) { "$what ${p.name()}" } else { what.clone() } }
 
-priv fn signed(what: str, author: str, date: str) -> str { commas([if author == "" { what.clone() } else { "$what by ${as_name(author)}" }, as_name(date)]) }
+priv fn signed(what: str, author: str, date: str) -> str { commas([if author == "" { what.clone() } else { "$what by ${as_name(author)}" }, as_date(date)]) }
 
 priv fn with_text(start: str, text: str) -> str { if text == "" { start.clone() } else { "$start: $text" } }
 
@@ -682,10 +699,10 @@ priv fn block_line(b: Block) -> str {
         .Header { pages, is_shown } => comment_line(commas(["page header", pages.clone(), if is_shown { "" } else { "not shown" }])),
         .Footer { pages, is_shown } => comment_line(commas(["page footer", pages.clone(), if is_shown { "" } else { "not shown" }])),
         .SlideNotes(on) => comment_line("notes of ${on.name()}"),
-        .Picture { on, alt, part } => with_comment(printed_tokens([.Image { alt: alt.clone(), part: part.clone() }], false), [on_thing("picture", on), std.text.join(odd_characters("$alt$part"), ", ")]),
+        .Picture { on, alt, part } => with_comment(printed_tokens([.Image { alt: alt.clone(), part: part.clone() }], Setting {}), [on_thing("picture", on), std.text.join(odd_characters("$alt$part"), ", ")]),
         .Chart { on, kind, title, part, .. } => comment_line(commas([on_thing("chart", on), kind.clone(), if title == "" { "" } else { in_quotes(title) }, from_part(part)])),
         .Diagram { on, part } => comment_line(commas([on_thing("diagram", on), from_part(part)])),
-        .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), true), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
+        .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), Setting { starts_line: true }), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
         .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { as_item(item.range) } else { "${as_item(item.range)} ${as_item(item.value)}" } for item in items], "; ")}"),
     }
 }

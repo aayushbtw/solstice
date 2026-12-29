@@ -178,8 +178,8 @@ test "a slide prints as in the design" {
 
 test "only text that would be a mark gets a backslash" {
     for (text, want) in [
-        ("<!-- p9 -->", "\\<!-- p9 -->"), ("a<br>b", "a\\<br>b"), ("<BR/>", "\\<BR/>"), ("<br />", "\\<br />"), ("<br\tx>", "\\<br\tx>"), ("<br", "\\<br"), ("`a`", "\\`a\\`"), ("a [^1]", "a \\[^1]"), ("[a](b)", "\\[a](b)"),
-        ("[a [b] c](d)", "\\[a [b] c](d)"), ("[a [b](c)", "\\[a \\[b](c)"), ("![a](b)", "!\\[a](b)"), ("�", "\\�"), ("a\nb\r\nc\rd", "a<br>b<br>c<br>d"),
+        ("<!-- p9 -->", "\\<!-- p9 -->"), ("a<br>b", "a\\<br>b"), ("<BR/>", "\\<BR/>"), ("<br />", "\\<br />"), ("<br\tx>", "\\<br\tx>"), ("<br", "\\<br"), ("`a`", "\\`a\\`"), ("a [^1]", "a \\[^1]"), ("[a](b)", "[a\\](b)"), ("a](b)", "a\\](b)"),
+        ("[a [b] c](d)", "[a [b] c\\](d)"), ("[a [b](c)", "[a [b\\](c)"), ("![a](b)", "![a\\](b)"), ("[a](b)]: c", "\\[a\\](b)]: c"), ("�", "\\�"), ("a\nb\r\nc\rd", "a<br>b<br>c<br>d"),
         ("C:\\Users", "C:\\Users"), ("\\", "\\"), ("\\(", "\\\\("), ("\\\\", "\\\\\\"), ("\\�", "\\\\\\�"), ("\\\n", "\\\\<br>"), ("\\<!--", "\\\\\\<!--"), ("\\1.", "\\1."),
         ("# a", "\\# a"), ("###### a", "\\###### a"), ("####### a", "####### a"), ("#", "\\#"), ("#\ta", "\\#\ta"), ("  - a", "  \\- a"), ("\t* a", "\\\t* a"), ("+ a", "\\+ a"), ("-", "\\-"), ("1. a", "1\\. a"), ("123456789) a", "123456789\\) a"),
         ("1234567890. a", "1234567890. a"), ("1.", "1\\."), ("> a", "\\> a"), (">a", "\\>a"), ("| a |", "\\| a |"), ("~~~", "\\~~~"), ("[a]: b", "\\[a]: b"), ("a [b]: c", "a [b]: c"), ("[a] b", "[a] b"),
@@ -239,10 +239,10 @@ test "text of the file cannot leave its quotes" {
 
 test "a name that reads as more than a name gets quotes" {
     for (name, want) in [
-        ("Ana, resolved", "\"Ana, resolved\""), ("Ana: Yes", "\"Ana: Yes\""), ("Ana:\nYes", "\"Ana: Yes\""), ("Ana:", "\"Ana:\""), ("Ana; b", "Ana; b"), ("\"Ana\"", "\"\\\"Ana\\\"\""), ("Ana Lee", "Ana Lee"), ("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"),
+        ("Ana, resolved", "\"Ana, resolved\""), ("Ana: Yes", "\"Ana: Yes\""), ("Ana:\nYes", "\"Ana: Yes\""), ("Ana:", "\"Ana:\""), ("Ana:\u{A0}Yes", "\"Ana:\u{A0}Yes\""), ("Ana; b", "Ana; b"), ("\"Ana\"", "\"\\\"Ana\\\"\""), ("Ana Lee", "Ana Lee"), ("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"),
     ] {
         for (body, line) in [
-            (Body.Comment { author: name.clone(), date: name.clone(), text: "a", replies: [Reply { author: name.clone(), text: "b" }] }, "comment by $want, $want: a -->\n<!-- reply by $want: b"),
+            (Body.Comment { author: name.clone(), text: "a", replies: [Reply { author: name.clone(), text: "b" }] }, "comment by $want: a -->\n<!-- reply by $want: b"),
             (.Change { kind: .Insertion, author: name.clone() }, "change by $want: inserted"), (.Diagram { part: name.clone() }, "diagram, from $want"),
         ] {
             check_line(markdown_of([alone(Block { body: body.clone() })]), "<!-- $line -->\n")
@@ -251,9 +251,26 @@ test "a name that reads as more than a name gets quotes" {
     }
     check_line(line_with([field_of("HYPERLINK \"x\"", [])]), "<!-- p1, field \"HYPERLINK \\\"x\\\"\" -->")
     check_line(line_with([.Symbol { font: "A, hidden", code: "F0FC" }]), "� <!-- p1, symbol \"A, hidden F0FC\" -->")
-    for (value, want) in [("=IF(A1,\"x\",\"y\")", "=IF(A1,\"x\",\"y\")"), ("0.00;-0.00", "0.00;-0.00"), ("=\"a; B5 =1\"", "\"=\\\"a; B5 =1\\\"\""), ("0;\n", "\"0; \""), (";;;", "\";;;\""), ("\"a\"", "\"\\\"a\\\"\"")] {
+    for (value, want) in [("=IF(A1,\"x\",\"y\")", "=IF(A1,\"x\",\"y\")"), ("0.00;-0.00", "0.00;-0.00"), ("=\"a; B5 =1\"", "\"=\\\"a; B5 =1\\\"\""), ("0;\n", "\"0; \""), ("=1;\u{A0}B7 =2", "\"=1;\u{A0}B7 =2\""), (";;;", "\";;;\""), ("\"a\"", "\"\\\"a\\\"\"")] {
         check_line(markdown_of([alone(Block { body: .List { kind: .Formulas, on: sure_place("Costs"), items: [ListItem { range: "B4", value: value.clone() }, ListItem { range: "B5" }] } })]), "<!-- formulas: B4 $want; B5 -->\n")
     }
+}
+
+test "a date cannot say more than a date" {
+    for (date, want) in [("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"), ("resolved", "\"resolved\""), ("2026, resolved", "\"2026, resolved\"")] {
+        check_line(markdown_of([alone(Block { body: .Comment { author: "Ana", date: date.clone(), text: "a" } })]), "<!-- comment by Ana, $want: a -->\n")
+    }
+}
+
+test "a list item gets no box to tick" {
+    for (text, want) in [("[x] a", "\\[x] a"), ("[X]\ta", "\\[X]\ta"), (" [ ] a", " \\[ ] a"), ("[x]", "\\[x]"), ("[x]a", "[x]a"), ("a [x] b", "a [x] b")] {
+        check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), "- $want <!-- p1 -->")
+    }
+    check_line(line_with([.Text("[ ] Yes")]), "[ ] Yes <!-- p1 -->")
+}
+
+test "no link forms across two paragraphs" {
+    check_line(markdown_of([alone(paragraph_at("p1", "See [the form")), alone(paragraph_at("p2", "here](x)"))]), "See [the form <!-- p1 -->\nhere\\](x) <!-- p2 -->\n")
 }
 
 test "a mark can start in one text and end in the next" {
@@ -264,7 +281,7 @@ test "a mark can start in one text and end in the next" {
     check_line(line_with([.Text("1"), .Text("."), .Text(" a")]), "1\\. a <!-- p1 -->")
     check_line(line_with([.Text("a!"), link.clone()]), "a\\![a](b) <!-- p1 -->")
     check_line(line_with([.Text("a\\"), link.clone()]), "a\\\\[a](b) <!-- p1 -->")
-    check_line(line_with([.Text("[see "), link.clone(), .Text(" now](c)")]), "\\[see [a](b) now](c) <!-- p1 -->")
+    check_line(line_with([.Text("[see "), link.clone(), .Text(" now](c)")]), "[see [a](b) now\\](c) <!-- p1 -->")
     check_line(line_with([.Text("-"), link.clone()]), "-[a](b) <!-- p1 -->")
     check_line(line_with([note.clone(), .Text(": a")]), "[^1]\\: a <!-- p1 -->")
     check_line(line_with([.Text(" "), note.clone(), .Text(": a")]), " [^1]\\: a <!-- p1 -->")
@@ -304,7 +321,7 @@ test "the comment of a paragraph names what the text does not show" {
 test "a cell keeps its paragraphs, tables and remarks on one line" {
     check_line(cell_of([paragraph_at("p1", "# a | b"), paragraph_at("p2", "- c"), paragraph_at("p3", "")]), "| # a \\| b<br>- c<br> |")
     check_line(cell_of([paragraph_at("p1", "a\\"), paragraph_at("p2", "b\\")]), "| a\\\\<br>b\\ |")
-    check_line(cell_of([paragraph_at("p1", "["), paragraph_at("p2", "](a)")]), "| \\[<br>](a) |")
+    check_line(cell_of([paragraph_at("p1", "["), paragraph_at("p2", "](a)")]), "| [<br>\\](a) |")
     check_line(cell_of([paragraph_at("p1", "\\|")]), "| \\\\\\| |")
     check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .Heading(2), looks: [NamedLook { kind: .Struck, text: "a|\\|" }], ..words("a") })), paragraph_at("p2", "b")]), "| a <!-- heading 2, struck through \"a\\|\\\\\\|\" --><br>b |")
     check_line(cell_of([block_at("p1", .Paragraph(Paragraph { kind: .ListItem(1), label: "1.", ..words("a") }))]), "| a <!-- label \"1.\" --> |")
@@ -462,7 +479,7 @@ test "text after a table does not become a row" {
 
 test "a very long paragraph of open brackets prints" {
     let brackets = std.text.repeat("[", 1_000_000)
-    assert line_with([.Text(brackets.clone()), .Text("](a)")]).len() == 2_000_004 + " <!-- p1 -->".len()
+    assert line_with([.Text(brackets.clone()), .Text("](a)")]).len() == 1_000_005 + " <!-- p1 -->".len()
     assert line_with([.Text(brackets), .Text("]")]).len() == 1_000_001 + " <!-- p1 -->".len()
     let pieces: Vec<Inline> = [.Text("ab") for _ in 0..200_000]
     assert line_with([.Field { code: "IF", inside: pieces }]).len() == 800_000 + " <!-- p1, field IF \"\" -->".len()
