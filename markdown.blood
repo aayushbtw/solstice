@@ -58,9 +58,34 @@ priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
 
 priv fn is_break(b: u8) -> bool { b == '\n' || b == '\r' }
 
+priv fn is_control(c: u32) -> bool { c < ' ' && c != '\t' && c != '\n' && c != '\r' || c >= 0x7F && c < 0xA0 }
+
+priv fn has_controls(text: str) -> bool {
+    for c in text.chars() {
+        if is_control(c) { return true }
+    }
+    false
+}
+
+/// Prints control characters as codes such as `\x1b`, so that no text of the file can steer a terminal.
+priv fn without_controls(text: str) -> str {
+    if !has_controls(text) { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        if is_control(c) {
+            out.push("\\x")
+            std.text.push_hex_u64(mut out, c.to_u64(), 2)
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// A control character counts, because it prints with a `\` in front.
 priv fn is_mark_at(text: str, at: u64) -> bool {
     let b = text.byte(at)
-    is_break(b) || b > ' ' && b < 0x7F && !std.text.is_ascii_alnum(b) || holds_at(text, at, "�")
+    is_break(b) || is_control(std.text.decode_char(text, at).c) || b > ' ' && b < 0x7F && !std.text.is_ascii_alnum(b) || holds_at(text, at, "�")
 }
 
 priv fn is_tag_at(text: str, at: u64, next: str) -> bool {
@@ -68,7 +93,7 @@ priv fn is_tag_at(text: str, at: u64, next: str) -> bool {
     if at + 3 > text.len() || std.text.ascii_lower(text.byte(at + 1)) != 'b' || std.text.ascii_lower(text.byte(at + 2)) != 'r' { return false }
     if at + 3 == text.len() { return next == " " }
     let after = text.byte(at + 3)
-    after == '>' || after == '/' || std.text.is_ascii_space(after)
+    after == '>' || after == '/' || is_blank(after) || is_break(after)
 }
 
 priv fn line_mark(text: str, is_last: bool) -> Option<u64> {
@@ -239,8 +264,8 @@ priv fn printed_tokens(tokens: Vec<Token>, starts_line: bool) -> str {
 
 priv fn text_tokens(text: str) -> Vec<Token> { if text == "" { [] } else { [.Words(text.clone())] } }
 
-/// `text` as a comment. Text of the file cannot end it, also not with the `--!>` that HTML allows.
-pub fn comment_line(text: str) -> str { "<!-- ${in_one_line(text).replace("-->", "--\\>").replace("--!>", "--\\!>")} -->" }
+/// `text` as a comment. Text of the file cannot end it, also not with the `--!>` that HTML allows, and cannot start another.
+pub fn comment_line(text: str) -> str { "<!-- ${without_controls(in_one_line(text)).replace("<!--", "\\<!--").replace("-->", "--\\>").replace("--!>", "--\\!>")} -->" }
 
 priv fn commas(parts: Vec<str>) -> str { std.text.join([p.clone() for p in parts if p != ""], ", ") }
 
@@ -267,7 +292,9 @@ priv fn cell_comment(comment: str) -> str {
 
 priv fn odd_characters(text: str) -> Vec<str> {
     let names = [("\u{A0}", "no-break spaces"), ("\u{2011}", "no-break hyphens"), ("\u{AD}", "soft hyphens")]
-    [n.1.clone() for n in names if text.contains(n.0)]
+    let found = [n.1.clone() for n in names if text.contains(n.0)]
+    if has_controls(text) { found.push("control characters") }
+    found
 }
 
 priv fn beside(text: str, link: str, with: str) -> str { if with == "" { "\"$text\"" } else { "\"$text\" $link \"$with\"" } }
@@ -363,6 +390,7 @@ pub fn Markdown.size(m: Markdown) -> u64 { m.size + m.gap().len() }
 priv fn Markdown.gap(m: Markdown) -> str { if m.table.has_header && could_be_row(m.waiting) { "\n" } else { "" } }
 
 /// Stops the program when a row has a cell in a column that its table does not have, or cells out of order.
+/// It also stops when a row comes after a block that is not a row, table, sheet or chart.
 pub fn Markdown.add(mut m: Markdown, p: Passage) {
     m.put(p.block)
     if p.after.is_empty() { return }
@@ -377,7 +405,7 @@ pub fn Markdown.finish(move m: Markdown) -> str {
     std.mem.take(mut m.out)
 }
 
-priv fn Markdown.print(mut m: Markdown, line: str) { m.size += add_lines(mut m.out, "$line\n") }
+priv fn Markdown.print(mut m: Markdown, line: str) { m.size += add_lines(mut m.out, "${without_controls(line)}\n") }
 
 priv fn Markdown.wait(mut m: Markdown, text: str) { m.size += add_lines(mut m.waiting, text) }
 
@@ -572,7 +600,7 @@ priv fn rows_shown(shown: Option<(u64, u64)>) -> str {
     if rows.0 == rows.1 { "row ${rows.0}" } else { "rows ${rows.0} to ${rows.1}" }
 }
 
-priv fn change_text(kind: ChangeKind, text: str, before: str) -> str {
+priv fn change_text(kind: ChangeKind, text: str, before: str, is_paragraph_end: bool) -> str {
     let verb = match kind {
         .Insertion => "inserted",
         .Deletion => "deleted",
@@ -580,8 +608,8 @@ priv fn change_text(kind: ChangeKind, text: str, before: str) -> str {
         .Formatting => "changed the formatting",
     }
     let link = if kind is .Formatting { " of" } else { "" }
+    if is_paragraph_end { return "$verb$link the end of the paragraph${if kind is .Deletion { ", so Word joins it with the next one" } else { "" }}" }
     if text == "" { return verb }
-    if text == "\n" { return "$verb$link the end of the paragraph${if kind is .Deletion { ", so Word joins it with the next one" } else { "" }}" }
     "$verb$link ${beside(text, "before", before)}"
 }
 
@@ -595,9 +623,9 @@ priv fn block_line(b: Block) -> str {
             for r in replies { lines.push(comment_line(with_text(signed("reply", r.author, r.date), r.text))) }
             std.text.join(lines, "\n")
         },
-        .Change { on, kind, author, date, text, before } => {
+        .Change { on, kind, author, date, text, before, is_paragraph_end } => {
             let start = signed(on_place("change${if on is .Some(_) { " in" } else { "" }}", on), author, date)
-            comment_line("$start: ${change_text(kind, text, before)}")
+            comment_line("$start: ${change_text(kind, text, before, is_paragraph_end)}")
         },
         .Table { rows, merged, shown, .. } => {
             let extent = if shown is .Some(_) { "${rows_shown(shown)} of $rows" } else if rows == 1 { "all 1 row" } else { "all $rows rows" }

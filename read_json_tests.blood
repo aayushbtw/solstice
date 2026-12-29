@@ -89,10 +89,21 @@ test "a row of a sheet keeps the type and the digits of each value" {
     check_json(alone(block_at("Costs!2", .Row(.Values(cells)))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"007\", \"B\": 1234.50, \"C\": 0.30000000000000004, \"D\": true, \"E\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}, \"F\": {\"time\": \"10:30:00\", \"stored\": \"0.4375\"}, \"G\": {\"duration\": \"37:30:00\", \"stored\": \"1.5625\", \"formula\": \"=A1\"}, \"H\": {\"error\": \"#N/A\"}, \"I\": {\"rich_value\": \"#VALUE!\"}, \"J\": {\"value\": 5, \"formula\": \"=B1\"}, \"K\": {\"value\": \"\", \"formula\": \"=B2\"}, \"L\": {\"formula\": \"=B3\"}, \"M\": \"\"}}")
 }
 
+test "a row of a sheet is as in the design" {
+    let due = SheetCell { value: .Some(.Date { text: "2026-01-05", stored: "46027" }) }
+    check_json(alone(block_at("Costs!2", .Row(.Values([(1, a_text("Bolt")), (2, a_number("1234.5")), (4, due)])))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"Bolt\", \"B\": 1234.5, \"D\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}}}")
+}
+
+test "JSON keeps control characters as exact text" {
+    let json = std.json.Value.parse(alone(paragraph_at("p1", "a\u{1B}[31m\u{7F}\u{9B}")).json())?
+    assert json_text(json) == "a\u{1B}[31m\u{7F}\u{9B}"
+}
+
 test "every other block has its type and fields" {
     check_body(.Note { mark: Mark { is_endnote: true, number: 2 }, on: on_p2(), paragraph: words("a") }, "{\"type\": \"endnote\", \"on\": \"p2\", \"mark\": \"e2\", \"text\": \"a\"}")?
     check_body(.Comment { text: "a", is_resolved: true, replies: [Reply { author: "Ben", text: "b" }] }, "{\"type\": \"comment\", \"text\": \"a\", \"replies\": [{\"author\": \"Ben\", \"text\": \"b\"}], \"resolved\": true, \"edit\": false}")?
     for (kind, name) in [(ChangeKind.Insertion, "insertion"), (.Deletion, "deletion"), (.Move, "move"), (.Formatting, "formatting")] { check_body(.Change { kind, text: "\n" }, "{\"type\": \"change\", \"kind\": \"$name\", \"text\": \"\\n\", \"edit\": false}")? }
+    check_body(.Change { kind: .Deletion, is_paragraph_end: true }, "{\"type\": \"change\", \"kind\": \"deletion\", \"paragraph_end\": true, \"edit\": false}")?
     check_body(.Table { rows: 9, columns: 2, shown: .Some((2, 3)) }, "{\"type\": \"table\", \"rows\": 9, \"columns\": 2}")?
     check_body(.Sheet { name: "Old prices", range: .Some(an_area("A1:B1")), is_hidden: true, columns: [1] }, "{\"type\": \"sheet\", \"name\": \"Old prices\", \"range\": \"A1:B1\", \"hidden\": true}")?
     check_body(.Sheet { name: "Costs" }, "{\"type\": \"sheet\", \"name\": \"Costs\"}")?

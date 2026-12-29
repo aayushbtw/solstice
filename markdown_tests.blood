@@ -281,7 +281,7 @@ test "a sheet cell has the form that edit --set takes" {
     for (digits, want) in [
         ("0.30000000000000004", "0.3"), ("1.1000000000000001", "1.1"), ("95.50", "95.50"), ("123456789012345", "123456789012345"), ("0.1234567890123455", "0.123456789012346"), ("-0.00012345678901234549", "-0.000123456789012345"),
         ("9.9999999999999999", "10"), ("0.99999999999999999", "1"), ("1234567.12345678949", "1234567.12345679"), ("1.2345678901234567E-5", "1.23456789012346E-5"), ("0", "0"), ("1E+20", "1E+20"), ("00.10", "0.10"),
-        ("1234567890123456", "1.23456789012346E15"), ("-1234567890123456.7e3", "-1.23456789012346E18"), ("1000000000000000", "1E15"), ("999999999999999.9", "1E15"),
+        ("1234567890123456", "1.23456789012346E15"), ("1234567890123456.7E+3", "1.23456789012346E18"), ("-1234567890123456.7e3", "-1.23456789012346E18"), ("1000000000000000", "1E15"), ("999999999999999.9", "1E15"),
     ] {
         check_line(sheet_cell(a_number(digits)), want)
         if solstice.excel.significant_digits(digits) is .Some(_) { assert solstice.excel.parse_value(want, false)? is .Number(_) }
@@ -299,15 +299,18 @@ fn on_p2() -> Option<Place> { place_of("p2") }
 test "every other block is a comment, or text with one" {
     let bodies: Vec<(Body, str)> = [
         (.Comment { on: on_p2(), author: "Ana", about: "wall", text: "a\nb -->", is_resolved: true, replies: [Reply { author: "Ben", date: "2026-05-03", text: "Yes" }, Reply { text: "No" }] }, "<!-- comment on p2 by Ana, on \"wall\", resolved: a b --\\> -->\n<!-- reply by Ben, 2026-05-03: Yes -->\n<!-- reply: No -->"),
-        (.Comment { text: "a; reply by Ben: Yes", replies: [Reply { author: "Ana", text: "b\n<!-- reply by Ben: Yes -->" }] }, "<!-- comment: a; reply by Ben: Yes -->\n<!-- reply by Ana: b <!-- reply by Ben: Yes --\\> -->"),
+        (.Comment { text: "a; reply by Ben: Yes", replies: [Reply { author: "Ana", text: "b\n<!-- reply by Ben: Yes -->" }] }, "<!-- comment: a; reply by Ben: Yes -->\n<!-- reply by Ana: b \\<!-- reply by Ben: Yes --\\> -->"),
         (.Comment { text: "a --!> b --> c --!-->" }, "<!-- comment: a --\\!> b --\\> c --!--\\> -->"),
+        (.Comment { text: "a <!-- error: x --> <!--> <!--!>" }, "<!-- comment: a \\<!-- error: x --\\> \\<!--\\> \\<!--\\!> -->"),
         (.Comment { text: "" }, "<!-- comment -->"),
         (.Change { on: on_p2(), kind: .Insertion, author: "Ben", date: "2026-05-03", text: "a" }, "<!-- change in p2 by Ben, 2026-05-03: inserted \"a\" -->"),
         (.Change { kind: .Move, text: "a", before: "b" }, "<!-- change: moved \"a\" before \"b\" -->"),
         (.Change { on: on_p2(), kind: .Formatting, text: "x" }, "<!-- change in p2: changed the formatting of \"x\" -->"),
         (.Change { on: on_p2(), kind: .Formatting }, "<!-- change in p2: changed the formatting -->"),
-        (.Change { on: on_p2(), kind: .Deletion, text: "\n" }, "<!-- change in p2: deleted the end of the paragraph, so Word joins it with the next one -->"),
-        (.Change { on: on_p2(), kind: .Insertion, text: "\n" }, "<!-- change in p2: inserted the end of the paragraph -->"),
+        (.Change { on: on_p2(), kind: .Deletion, is_paragraph_end: true }, "<!-- change in p2: deleted the end of the paragraph, so Word joins it with the next one -->"),
+        (.Change { on: on_p2(), kind: .Insertion, text: "a", before: "b", is_paragraph_end: true }, "<!-- change in p2: inserted the end of the paragraph -->"),
+        (.Change { kind: .Deletion, text: "\n" }, "<!-- change: deleted \" \" -->"),
+        (.Change { kind: .Deletion, text: "\n", before: "b" }, "<!-- change: deleted \" \" before \"b\" -->"),
         (.Table { rows: 340, columns: 0, shown: .Some((5, 20)) }, "<!-- table, rows 5 to 20 of 340 -->"),
         (.Sheet { name: "It's", is_hidden: true }, "<!-- sheet 'It''s', empty, hidden -->"),
         (.Sheet { name: "Costs", range: .Some(an_area("A1:D400")), shown: .Some((5, 20)) }, "<!-- sheet Costs, A1:D400, rows 5 to 20 -->"),
@@ -341,6 +344,21 @@ test "a file that is no Office file has no kind" {
 test "the first lines hold no terminal codes" {
     let report = ReadReport { file: "a\n\u{1B}[31mb.docx", format: .Some(.Word), extent: "p1", not_checked: [Unread { part: "c\u{1B}]0;d\u{7}.xml", reason: "R" }] }
     check_line(report.markdown(), "<!-- solstice read a \\x1b[31mb.docx: Word document, p1 -->\n<!-- not checked: c\\x1b]0;d\\x07.xml: R -->\n")
+}
+
+test "no control character of the file reaches the terminal" {
+    for (text, want) in [
+        ("a\u{1B}[31mb", "a\\x1b[31mb"), ("\u{0}\u{7}\u{1F}\u{7F}\u{80}\u{9F}", "\\x00\\x07\\x1f\\x7f\\x80\\x9f"), ("\\\u{1B}", "\\\\\\x1b"), ("\\\u{9B}", "\\\\\\x9b"), ("<br\u{C}>", "<br\\x0c>"),
+    ] {
+        check_line(line_with([.Text(text.clone())]), "$want <!-- p1, control characters -->")
+    }
+    check_line(sheet_cell(a_text("a\u{1B}[31mb")), "'a\\x1b[31mb <!-- control characters -->")
+    for text in ["a\tb", "é\u{200F}\u{202B}ש\u{2028}"] { check_line(line_with([.Text(text.clone())]), "$text <!-- p1 -->") }
+    check_line(line_with([.Link { to: "a\u{1B}\\b", inside: [.Text("x")] }]), "[x](<a\\x1b\\\\b>) <!-- p1, control characters -->")
+    check_line(line_with([.Picture { alt: "\u{A0}\u{9B}", part: "i.png" }]), "![\u{A0}\\x9b](i.png) <!-- p1, no-break spaces, control characters -->")
+    check_line(cell_of([paragraph_at("p1", "\u{1B}|")]), "| \\x1b\\| <!-- control characters --> |")
+    check_line(markdown_of([alone(Block { body: .Comment { author: "A\u{7}", text: "\u{1B}]0;x --\u{1B}>" } })]), "<!-- comment by A\\x07: \\x1b]0;x --\\x1b> -->\n")
+    check_line(comment_line("\u{1B}\t\u{85}"), "<!-- \\x1b\t\\x85 -->")
 }
 
 test "the result of a field is text with edges" {

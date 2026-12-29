@@ -227,7 +227,7 @@ pub struct Paragraph {
 }
 
 /// A block with what belongs to it: notes, comments, tracked changes, text boxes with their paragraphs, or the lists of a sheet row.
-/// A cut never separates them.
+/// A cut never separates them. Each row of a top-level table, sheet or chart is a passage of its own, never in the `after` of its table.
 pub struct Passage { pub block: Block, pub after: Vec<Block> = [] }
 
 /// `is_searched` is whether `edit --replace` finds its text.
@@ -248,8 +248,8 @@ pub enum Body {
     /// A note with several paragraphs is several blocks with the same mark.
     Note { mark: Mark, on: Option<Place> = .None, paragraph: Paragraph }
     Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
-    /// A `text` of "\n" is the mark that ends a paragraph.
-    Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "" }
+    /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds.
+    Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false }
     /// Its rows follow as blocks. `shown` is the first and the last row that follow after a cut.
     Table { rows: u64, columns: u64, merged: Vec<solstice.excel.Area> = [], shown: Option<(u64, u64)> = .None }
     /// Its rows follow as blocks. `columns` are the numbers of the columns that hold something.
