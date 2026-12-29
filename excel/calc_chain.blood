@@ -1,0 +1,33 @@
+namespace solstice.excel
+
+/// The calculation chain without the entries of `gone`, each a sheetId and a cell. An entry without `i` is on the sheet of the entry before it.
+fn prune_chain(opened: solstice.Opened, gone: Vec<(u64, Cell)>) -> Option<solstice.Change> fails { solstice.Fault, solstice.Refused } {
+    let .Some(part) = opened.package.related(opened.main, "calcChain")? else { return .None }
+    let .Some(index) = opened.package.find(part) else { return .None }
+    let doomed: std.BTreeSet<(u64, Cell)> = std.BTreeSet.new()
+    for entry in gone { doomed.insert(entry) }
+    let r = solstice.Reader.new(part, opened.package.read_xml(index)?)?
+    let patch = solstice.Patch.new()
+    let sheet: Option<u64> = .None
+    let told: Option<u64> = .None
+    let kept: u64 = 0
+    let cut = false
+    while !(r.next()? is .End) {
+        let .Some(el) = r.element() else { continue }
+        if !(el.tag.named(.Excel, "c") && r.depth() == 2) { continue }
+        let own = number_of(el.tag, "i")
+        if own is .Some(_) { sheet = own }
+        let cell = parse_cell(el.tag.attr(.None, "r"))
+        // Without a sheet the entry could be any of them. Excel adds an entry back when it is missing.
+        if cell is .Some(c) && (if sheet is .Some(id) { doomed.contains((id, c)) } else { gone.any({ g => g.1 == c }) }) {
+            patch.replace(solstice.Span { start: el.open.start, end: el.close.end }, "")
+            cut = true
+            continue
+        }
+        kept += 1
+        if sheet is .Some(id) && own is .None && told != sheet { patch.set_attr(el, "i", "$id")? }
+        told = sheet
+    }
+    if !cut { return .None }
+    .Some(solstice.Change { part, data: if kept == 0 { .None } else { patch.apply(r)? } })
+}

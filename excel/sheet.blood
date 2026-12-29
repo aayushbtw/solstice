@@ -1,0 +1,261 @@
+namespace solstice.excel
+
+/// Where a target cell is, or where it goes. `before` is the offset of what comes after a new cell or row, and None at the end of its parent.
+struct Site {
+    cell: Cell
+    found: Option<solstice.Element> = .None
+    extension: Option<u64> = .None
+    formula: bool = false
+    /// The `si` of the shared formula that starts here.
+    shares: Option<str> = .None
+    row: Option<u64> = .None
+    before: Option<u64> = .None
+}
+
+@derive(Copy)
+struct Column { min: u64, max: u64, style: u64 }
+
+/// What one pass over a worksheet finds out about the targets. `trouble` says why Solstice cannot edit the sheet.
+struct Scan {
+    sites: Vec<Site>
+    rows: Vec<solstice.Element> = []
+    blocks: Vec<Block> = []
+    columns: Vec<Column> = []
+    dimension: Option<solstice.Element> = .None
+    data: Option<solstice.Element> = .None
+    formulas: u64 = 0
+    shared: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    trouble: str = ""
+    row: u64 = 0
+    col: u64 = 0
+    first: u64 = 0
+    next: u64 = 0
+    here: Option<u64> = .None
+}
+
+/// `targets` are in order, without repeats.
+fn Scan.read(mut r: solstice.Reader, targets: Vec<Cell>) -> Scan fails { solstice.Fault } {
+    let s = Scan { sites: [Site { cell } for cell in targets] }
+    while s.trouble == "" {
+        match r.next()? {
+            .End => {
+                if s.data is .None { s.trouble = "It has no sheetData element." }
+                break
+            },
+            .Open => s.open(r),
+            .Close => s.close(r),
+            .Text { text } => if s.here is .Some(i) && r.tag().named(.Excel, "f") && r.tag().attr(.None, "t") == "shared" && text.trim() != "" { s.sites[i].shares = .Some(r.tag().attr(.None, "si").to_owned()) },
+        }
+    }
+    s
+}
+
+/// Gives each target before `cell` its place.
+fn Scan.pass(mut s: Scan, cell: Cell, at: u64) {
+    while s.next < s.sites.len() && s.sites[s.next].cell < cell {
+        s.sites[s.next].before = .Some(at)
+        s.next += 1
+    }
+}
+
+fn Scan.open_row(mut s: Scan, tag: solstice.Tag, at: u64) {
+    let .Some(row) = number_of(tag, "r") else {
+        s.trouble = "A row after row ${s.row} has no row number."
+        return
+    }
+    if row <= s.row || row > MAX_ROW {
+        s.trouble = "Row $row comes after row ${s.row}."
+        return
+    }
+    s.pass(Cell { row, col: 0 }, at)
+    s.row = row
+    s.col = 0
+    s.first = s.next
+}
+
+fn Scan.open_cell(mut s: Scan, tag: solstice.Tag, at: u64) {
+    let name = tag.attr(.None, "r")
+    let .Some(cell) = parse_cell(name) else {
+        s.trouble = "A cell in row ${s.row} has no cell reference."
+        return
+    }
+    if cell.row != s.row || cell.col <= s.col || !cell.fits() {
+        s.trouble = "The cell $name is out of place in row ${s.row}."
+        return
+    }
+    s.pass(cell, at)
+    s.col = cell.col
+    if s.next < s.sites.len() && s.sites[s.next].cell == cell {
+        s.here = .Some(s.next)
+        s.next += 1
+    }
+}
+
+fn Scan.block(mut s: Scan, kind: Guard, area: Option<Area>) {
+    if area is .Some(a) && s.sites.any({ x => a.holds(x.cell) }) { s.blocks.push(Block { kind, area: a }) }
+}
+
+fn Scan.open_formula(mut s: Scan, tag: solstice.Tag) {
+    s.formulas += 1
+    let kind = tag.attr(.None, "t")
+    let area = tag.attr(.None, "ref")
+    let si = tag.attr(.None, "si")
+    if kind == "shared" { s.shared.insert(si.to_owned(), (s.shared.get_cloned(si) ?? 0) + 1) }
+    if s.here is .Some(i) {
+        s.sites[i].formula = true
+        if kind == "shared" && area != "" { s.sites[i].shares = .Some(si.to_owned()) }
+    }
+    if kind != "array" && kind != "dataTable" { return }
+    let own = Area { top: s.row, left: s.col, bottom: s.row, right: s.col }
+    s.block(if kind == "array" { .Array } else { .DataTable }, .Some(parse_area(area) ?? own))
+}
+
+fn Scan.open(mut s: Scan, r: solstice.Reader) {
+    let tag = r.tag()
+    if r.inside(1, .Excel, "sheetData") && !tag.named(.Excel, "row") || r.inside(1, .Excel, "row") && !tag.named(.Excel, "c") && !tag.named(.Excel, "extLst") {
+        s.trouble = "It holds <${tag.local}> between its rows or cells."
+        return
+    }
+    if !(tag.space is .Excel) { return }
+    let at = r.span().start
+    match tag.local {
+        "sheetData" => if r.depth() == 2 && s.data is .Some(_) { s.trouble = "It has more than one sheetData element." },
+        "row" => if r.inside(1, .Excel, "sheetData") { s.open_row(tag, at) },
+        "c" => if r.inside(1, .Excel, "row") { s.open_cell(tag, at) },
+        "f" => if r.inside(1, .Excel, "c") { s.open_formula(tag) },
+        "extLst" => if r.inside(1, .Excel, "row") {
+            s.pass(Cell { row: s.row + 1, col: 0 }, at)
+        } else if s.here is .Some(i) && r.inside(1, .Excel, "c") { s.sites[i].extension = .Some(at) },
+        "col" => if r.inside(1, .Excel, "cols") {
+            s.columns.push(Column { min: number_of(tag, "min") ?? 0, max: number_of(tag, "max") ?? 0, style: number_of(tag, "style") ?? 0 })
+        },
+        "mergeCell" => s.block(.Merged, parse_area(tag.attr(.None, "ref"))),
+        _ => {},
+    }
+}
+
+fn Scan.close(mut s: Scan, r: solstice.Reader) {
+    let tag = r.tag()
+    if !(tag.space is .Excel) { return }
+    match tag.local {
+        "c" => if s.here is .Some(i) && r.inside(1, .Excel, "row") {
+            s.sites[i].found = r.element()
+            s.here = .None
+        },
+        "row" => if r.inside(1, .Excel, "sheetData") {
+            while s.next < s.sites.len() && s.sites[s.next].cell.row == s.row { s.next += 1 }
+            if s.next == s.first { return }
+            for i in s.first..s.next { s.sites[i].row = .Some(s.rows.len()) }
+            if r.element() is .Some(el) { s.rows.push(el) }
+        },
+        "sheetData" => if r.depth() == 2 { s.data = r.element() },
+        "dimension" => if r.depth() == 2 { s.dimension = r.element() },
+        _ => {},
+    }
+}
+
+/// The style that the cell has, or that Excel would give a new cell there.
+fn Scan.style(s: Scan, site: Site) -> u64 {
+    if site.found is .Some(el) { return number_of(el.tag, "s") ?? 0 }
+    if site.row is .Some(i) && is_true(s.rows[i].tag.attr(.None, "customFormat")) { return number_of(s.rows[i].tag, "s") ?? 0 }
+    for c in s.columns {
+        if site.cell.col >= c.min && site.cell.col <= c.max { return c.style }
+    }
+    0
+}
+
+fn new_cell(cell: Cell, value: Value, style: u64, prefix: str) -> str fails { solstice.Refused } {
+    let name = solstice.qualified(prefix, "c")
+    let look = if style == 0 { "" } else { " s=\"$style\"" }
+    let kind = if value.kind() == "" { "" } else { " t=\"${value.kind()}\"" }
+    "<$name r=\"${cell.name()}\"$look$kind>${value.xml(prefix)?}</$name>"
+}
+
+/// Gives a cell that exists its new value.
+fn rewrite_cell(mut patch: solstice.Patch, site: Site, el: solstice.Element, value: Value, style: u64) fails { solstice.Refused } {
+    let kind = value.kind()
+    if kind == "" { patch.remove_attr(el, "t") } else { patch.set_attr(el, "t", kind)? }
+    for name in ["cm", "vm"] { patch.remove_attr(el, name) }
+    if style != (number_of(el.tag, "s") ?? 0) { patch.set_attr(el, "s", "$style")? }
+    let inner = value.xml(el.tag.prefix)?
+    if site.extension is .Some(end) {
+        patch.replace(solstice.Span { start: el.open.end, end }, inner)
+    } else if inner != "" || el.open.end < el.close.start { patch.set_inner(el, inner) }
+}
+
+/// `spans` lists column ranges such as `1:3 5:7`. One range replaces them when a new column is in none of them.
+fn widen_spans(mut patch: solstice.Patch, row: solstice.Element, cols: Vec<u64>) fails { solstice.Refused } {
+    let ranges: Vec<(u64, u64)> = []
+    for word in std.text.split_whitespace(row.tag.attr(.None, "spans")) {
+        let ends = word.split(":")
+        if ends.len() != 2 { return }
+        ranges.push((std.num.parse_u64(ends[0]) ?? 0, std.num.parse_u64(ends[1]) ?? 0))
+    }
+    if ranges.is_empty() || !cols.any({ c => !ranges.any({ x => c >= x.0 && c <= x.1 }) }) { return }
+    let (low, high) = (ranges[0].0, ranges[0].1)
+    for x in ranges {
+        low = std.num.min(low, x.0)
+        high = std.num.max(high, x.1)
+    }
+    for c in cols {
+        low = std.num.min(low, c)
+        high = std.num.max(high, c)
+    }
+    patch.set_attr(row, "spans", "$low:$high")?
+}
+
+fn put(mut patch: solstice.Patch, before: Option<u64>, parent: solstice.Element, xml: str) {
+    if before is .Some(at) { patch.insert(at, xml) } else { patch.append(parent, xml) }
+}
+
+/// The edits that give each site its value and its style, in the order of the sites.
+fn Scan.patch(s: Scan, values: Vec<Value>, styles: Vec<u64>) -> solstice.Patch fails { solstice.Refused } {
+    let patch = solstice.Patch.new()
+    let .Some(data) = s.data else { return patch }
+    let extent: Option<Area> = if s.dimension is .Some(el) { parse_area(el.tag.attr(.None, "ref")) } else { .None }
+    let used = extent
+    let i: u64 = 0
+    while i < s.sites.len() {
+        let row = s.sites[i].cell.row
+        let start = i
+        let cells = ""
+        let cols: Vec<u64> = []
+        while i < s.sites.len() && s.sites[i].cell.row == row {
+            let site = s.sites[i].clone()
+            let value = values[i].clone()
+            let style = styles[i]
+            i += 1
+            if site.found is .Some(el) {
+                rewrite_cell(mut patch, site, el, value, style)?
+                continue
+            }
+            if value is .Empty { continue }
+            cols.push(site.cell.col)
+            if used is .Some(area) { used = .Some(area.with(site.cell)) }
+            if site.row is .Some(at) {
+                put(mut patch, site.before, s.rows[at], new_cell(site.cell, value, style, s.rows[at].tag.prefix)?)
+            } else { cells.push(new_cell(site.cell, value, style, data.tag.prefix)?) }
+        }
+        if cols.is_empty() { continue }
+        if s.sites[start].row is .Some(at) {
+            widen_spans(mut patch, s.rows[at], cols)?
+        } else {
+            let name = solstice.qualified(data.tag.prefix, "row")
+            put(mut patch, s.sites[start].before, data, "<$name r=\"$row\">$cells</$name>")
+        }
+    }
+    if s.dimension is .Some(el) && used is .Some(area) && used != extent { patch.set_attr(el, "ref", area.name())? }
+    patch
+}
+
+fn has_formula(part: str, move data: Vec<u8>) -> bool fails { solstice.Fault } {
+    let r = solstice.Reader.new(part, move data)?
+    while true {
+        match r.next()? {
+            .End => break,
+            .Open => if r.tag().named(.Excel, "f") && r.inside(1, .Excel, "c") { return true },
+            .Close | .Text { .. } => {},
+        }
+    }
+    false
+}

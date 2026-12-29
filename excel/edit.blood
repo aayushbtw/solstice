@@ -1,8 +1,149 @@
 namespace solstice.excel
 
-pub fn edit(_opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+/// One request that names a cell and holds a value. `number` counts from 1.
+struct Order { number: u64, sheet: u64, cell: Cell, value: Value }
+
+/// What the edits did to the workbook so far.
+struct Work { changes: Vec<solstice.Change> = [], gone: Vec<(u64, Cell)> = [], formulas: bool = false, styles: Option<Styles> = .None }
+
+fn refuse(mut report: solstice.EditReport, number: u64, r: Refusal) { report.problems.push(solstice.edit_problem(r.kind, .Some(number), r.message, r.fix)) }
+
+fn refuse_part(mut report: solstice.EditReport, part: str, why: str) {
+    let problem = solstice.edit_problem("unsupported_part", .None, "Solstice cannot edit $part. $why", "Open the workbook in Excel and save it again, then repeat the edit.")
+    problem.part = part.clone()
+    report.problems.push(problem)
+}
+
+fn read_orders(book: Book, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<Order> {
+    let out: Vec<Order> = []
     for i in 0..requests.len() {
-        report.problems.push(solstice.edit_problem("not_supported", .Some(i + 1), "Solstice cannot edit Excel workbooks yet.", "Make this change in Excel."))
+        let target = try book.resolve(requests[i].target)
+        let value = try parse_value(requests[i].value, book.date1904)
+        if target is .Err(r) { refuse(mut report, i + 1, r) }
+        if value is .Err(r) { refuse(mut report, i + 1, r) }
+        if target is .Ok(place) && value is .Ok(v) { out.push(Order { number: i + 1, sheet: place.0, cell: place.1, value: v }) }
     }
-    []
+    out
+}
+
+fn check_date(styles: Option<Styles>, style: u64, place: str) fails { Refusal } {
+    let look: Look = if styles is .Some(s) { s.look(style) } else { .Missing }
+    match look {
+        .Date | .General => {},
+        .Missing => fail Refusal { kind: "number_format", message: "The workbook has no style for $place that Solstice can read, so a date could show as a number.", fix: "Open the workbook in Excel and save it again, then repeat the edit." },
+        .Other { name } => fail Refusal { kind: "number_format", message: "$place has the number format $name, so a date would not show as one.", fix: "Give the cell a date format in Excel first, or put ' in front to write the date as text." },
+    }
+}
+
+/// Checks the orders for one worksheet and, when nothing was refused so far, makes its new content.
+fn edit_sheet(opened: solstice.Opened, sheet: Sheet, orders: Vec<Order>, mut work: Work, mut report: solstice.EditReport) fails { solstice.Fault, solstice.Refused } {
+    let last: std.BTreeMap<Cell, Value> = std.BTreeMap.new()
+    for o in orders { last.insert(o.cell, o.value.clone()) }
+    let index = opened.package.find(sheet.part) ?? 0
+    let r = solstice.Reader.new(sheet.part, opened.package.read_xml(index)?)?
+    let scan = Scan.read(mut r, last.keys_cloned())?
+    let guards = Guards.read(opened.package, sheet.part)?
+    for o in orders {
+        let place = "${o.cell.name()} on the sheet \"${sheet.name}\""
+        try {
+            if scan.trouble != "" {
+                fail Refusal { kind: "unsupported_sheet", message: "Solstice cannot edit the sheet \"${sheet.name}\". ${scan.trouble}", fix: "Open the workbook in Excel and save it again, then repeat the edit." }
+            }
+            let site = scan.sites[scan.sites.find_index({ s => s.cell == o.cell }) ?? 0].clone()
+            guards.check(scan, site, o.value, place)?
+            if o.value is .Date { .. } { check_date(work.styles, scan.style(site), place)? }
+            report.edits[o.number - 1].parts.push(solstice.PartCount { part: sheet.part.clone(), count: 1 })
+        } catch { Refusal { kind, message, fix } => refuse(mut report, o.number, Refusal { kind, message, fix }) }
+    }
+    if !report.problems.is_empty() { return }
+    let values: Vec<Value> = []
+    let looks: Vec<u64> = []
+    for site in scan.sites {
+        let value = last.get_cloned(site.cell) ?? .Empty
+        let style = scan.style(site)
+        if value is .Date { .. } && work.styles is .Some(_) { style = work.date_style(style) }
+        values.push(value)
+        looks.push(style)
+        if !site.formula { continue }
+        scan.formulas -= 1
+        if sheet.id is .Some(id) { work.gone.push((id, site.cell)) }
+    }
+    if scan.formulas > 0 { work.formulas = true }
+    if scan.patch(values, looks)?.apply(r)? is .Some(data) { work.changes.push(solstice.Change { part: sheet.part.clone(), data: .Some(data) }) }
+}
+
+fn Work.date_style(mut w: Work, style: u64) -> u64 {
+    let .Some(styles) = std.mem.take(mut w.styles) else { return style }
+    let out = styles.date_style(style)
+    w.styles = .Some(styles)
+    out
+}
+
+/// Whether a worksheet that no order names holds a formula.
+fn formula_elsewhere(opened: solstice.Opened, edited: Vec<str>) -> bool fails { solstice.Fault } {
+    for root in opened.roots {
+        if !(root.space is .Excel) || root.local != "worksheet" || edited.contains(opened.package.name(root.index)) { continue }
+        if has_formula(opened.package.name(root.index), opened.package.read_xml(root.index)?)? { return true }
+    }
+    false
+}
+
+fn note(mut report: solstice.EditReport, part: str, reason: str) {
+    report.not_checked.push(solstice.NotChecked { check: "recalculation", part: part.clone(), reason: reason.clone() })
+}
+
+/// Says which stored results may no longer match the new values.
+fn add_notes(opened: solstice.Opened, formulas: bool, mut report: solstice.EditReport) {
+    if formulas { note(mut report, opened.main, "Stored formula results may be out of date until Excel or another program recalculates the workbook.") }
+    for (local, reason) in [
+        ("chartSpace", "The workbook has charts, and the values stored in them may be out of date until Excel redraws them."),
+        ("pivotTableDefinition", "The workbook has pivot tables, which may be out of date until they are refreshed in Excel."),
+    ] {
+        if opened.roots.find_index({ r => r.local == local }) is .Some(i) { note(mut report, opened.package.name(opened.roots[i].index), reason) }
+    }
+}
+
+pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
+    let book = Book.read(opened)?
+    let orders = read_orders(book, requests, mut report)
+    let work = Work {}
+    if orders.any({ o => o.value is .Date { .. } }) { work.styles = Styles.read(opened)? }
+    let edited: Vec<str> = []
+    for o in orders {
+        let sheet = book.sheets[o.sheet].clone()
+        if edited.contains(sheet.part) { continue }
+        edited.push(sheet.part.clone())
+        let own = [x.clone() for x in orders if book.sheets[x.sheet].part == sheet.part]
+        try { edit_sheet(opened, sheet, own, mut work, mut report)? } catch {
+            solstice.Refused { why } => refuse_part(mut report, sheet.part, why),
+            _ => ?,
+        }
+    }
+    let part = opened.main.clone()
+    if report.problems.is_empty() && !work.changes.is_empty() {
+        let formulas = work.formulas || formula_elsewhere(opened, edited)?
+        try {
+            if work.styles is .Some(styles) {
+                part = styles.part.clone()
+                if styles.change()? is .Some(change) { work.changes.push(change) }
+            }
+            part = opened.package.related(opened.main, "calcChain")? ?? ""
+            if prune_chain(opened, work.gone)? is .Some(change) { work.changes.push(change) }
+            part = opened.main.clone()
+            if formulas { work.changes.push(solstice.Change { part: opened.main.clone(), data: recalculate(opened)? }) }
+        } catch {
+            solstice.Refused { why } => refuse_part(mut report, part, why),
+            _ => ?,
+        }
+        if report.problems.is_empty() { add_notes(opened, formulas, mut report) }
+    }
+    if !report.problems.is_empty() {
+        report.problems.sort_by { a, b => (a.edit ?? std.u64.MAX).cmp(b.edit ?? std.u64.MAX) }
+        return []
+    }
+    for o in orders {
+        let later = [x.number for x in orders if x.number > o.number && x.cell == o.cell && book.sheets[x.sheet].part == book.sheets[o.sheet].part]
+        report.edits[o.number - 1].wrote = if later.is_empty() { o.value.report() } else { "nothing, because edit ${later[later.len() - 1]} sets the same cell" }
+    }
+    work.changes
 }
