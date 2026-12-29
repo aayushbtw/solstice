@@ -204,6 +204,25 @@ pub fn Package.related(p: Package, source: str, kind: str) -> Option<str> fails 
     p.related_all(source, kind)?.get_cloned(0)
 }
 
+/// The Target of each relationship of this kind in the .rels part at `index`, as written and external ones included.
+pub fn Package.raw_targets(p: Package, index: u64, kind: str) -> Vec<str> fails { Fault } {
+    let targets: Vec<str> = []
+    let reader = Reader.new(p.name(index), p.read_xml(index)?)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                let tag = reader.tag()
+                if tag.named(.Relationships, "Relationship") && tag.attr(.None, "Type").ends_with("/relationships/$kind") {
+                    targets.push(tag.attr(.None, "Target").to_owned())
+                }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    targets
+}
+
 /// Gives a part new content. Its name, position, compression method and attributes stay.
 priv fn replace_part(mut p: Package, index: u64, data: [u8]) fails { Fault } {
     let old = p.archive.entries()[index].clone()

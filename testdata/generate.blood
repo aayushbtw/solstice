@@ -144,6 +144,25 @@ fn app(properties: str) -> Part {
     }
 }
 
+fn custom_property(name: str, value: str) -> str {
+    "<property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"2\" name=\"$name\"><vt:lpwstr>$value</vt:lpwstr></property>"
+}
+
+fn custom(properties: str) -> Part {
+    Part {
+        path: "docProps/custom.xml",
+        text: "$XML<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">$properties</Properties>",
+    }
+}
+
+fn settings(inner: str) -> Part {
+    Part { path: "word/settings.xml", text: "$XML<w:settings xmlns:w=\"$W\" xmlns:r=\"$OFFICE_RELS\">$inner</w:settings>" }
+}
+
+fn template_rels(target: str) -> Part {
+    rels("word/_rels/settings.xml.rels", "<Relationship Id=\"rId1\" Type=\"$OFFICE_RELS/attachedTemplate\" Target=\"$target\" TargetMode=\"External\"/>")
+}
+
 /// An Excel workbook embedded in the document, with these core and extended properties.
 fn workbook(core_properties: str, app_properties: str) -> Part {
     let sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -190,6 +209,8 @@ fn content_type(path: str) -> str {
     match path {
         "docProps/core.xml" => "application/vnd.openxmlformats-package.core-properties+xml",
         "docProps/app.xml" => "application/vnd.openxmlformats-officedocument.extended-properties+xml",
+        "docProps/custom.xml" => "application/vnd.openxmlformats-officedocument.custom-properties+xml",
+        "word/settings.xml" | "word/glossary/settings.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
         "word/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
         "word/styles.xml" | "word/glossary/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
         "word/comments.xml" | "word/glossary/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
@@ -350,6 +371,25 @@ fn leftovers() -> Vec<Case> {
                 Problem { check: "leftovers", kind: "author_name", part: "docProps/app.xml", detail: "Sam Sample" },
                 Problem { check: "leftovers", kind: "company_name", part: "docProps/app.xml", detail: "Example Harbour Ltd" },
             ],
+        },
+        Case {
+            check: "leftovers", name: "custom_author_name",
+            why: "The name is in a custom property that Outlook adds when a document is sent for review, not in the properties that name the author.",
+            parts: [
+                package_rels(rel("rId3", "custom-properties", "docProps/custom.xml")),
+                custom(custom_property("_AuthorEmailDisplayName", "Sam Sample")),
+            ],
+            problems: [Problem { check: "leftovers", kind: "author_name", part: "docProps/custom.xml", detail: "Sam Sample" }],
+        },
+        Case {
+            check: "leftovers", name: "template_path",
+            why: "The document text is clean, but the settings link to a template by a path that holds a user name.",
+            parts: [
+                document_rels(rel("rId2", "settings", "settings.xml")),
+                settings("<w:attachedTemplate r:id=\"rId1\"/>"),
+                template_rels("file:///C:\\Users\\sam.sample\\Templates\\Picnic.dotx"),
+            ],
+            problems: [Problem { check: "leftovers", kind: "template_path", part: "word/settings.xml", detail: "file:///C:\\Users\\sam.sample\\Templates\\Picnic.dotx" }],
         },
         Case {
             check: "leftovers", name: "embedded_workbook",

@@ -41,8 +41,9 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `leftovers` | `tracked_formatting` | `w:rPrChange`, `w:pPrChange` or other `w:...Change` element, or `w:cellMerge` | Text of the run or paragraph, or empty for other elements |
 | `leftovers` | `comment` | `w:comment` element, at the paragraph that refers to it, or in the comments part if none does | Comment text |
 | `leftovers` | `hidden_text` | Hidden run that has text | Text of the run |
-| `leftovers` | `author_name` | Filled-in `dc:creator`, `cp:lastModifiedBy` or `Manager` property of the document or an embedded Office file, or name in the people part that no tracked change or comment still has | Name |
+| `leftovers` | `author_name` | Filled-in `dc:creator`, `cp:lastModifiedBy`, `Manager`, `_AuthorEmail`, or `_AuthorEmailDisplayName` property of the document or an embedded Office file, or name in the people part that no tracked change or comment still has | Name or email |
 | `leftovers` | `company_name` | Filled-in `Company` property of the document or an embedded Office file | Name |
+| `leftovers` | `template_path` | Link from a settings part to a template that is more than a bare file name | Target as written |
 | `opens` | `bad_zip` | File | Empty |
 | `opens` | `missing_part` | File | Empty |
 | `opens` | `bad_xml` | File | Empty |

@@ -1,6 +1,6 @@
 # CLI reference
 
-Every command accepts `--json` for machine-readable output. Anything Solstice skips is listed under `not_checked` rather than passing silently.
+Every command accepts `--json` for machine-readable output. What a command skips is listed under `not_checked`, except what that command's section says is not listed.
 
 ## `check`
 
@@ -11,7 +11,10 @@ Every command accepts `--json` for machine-readable output. Anything Solstice sk
 Runs two checks on `.docx` files:
 
 - `opens` catches broken zip archives, missing required parts, malformed XML, and oversized or deeply nested content.
-- `leftovers` catches tracked changes, comments, hidden text, author names, and company names across the body, headers, footers, footnotes, endnotes, comments, styles, numbering, building blocks, document properties, and the list of people who once made changes or comments, including unlinked parts. It also catches author and company names in the document properties of embedded Office files, such as the Excel workbook behind a chart. When a file stores the same content twice for older programs, it reports only the first copy, and names the part under `not_checked` when a later copy holds more tracked changes, comments, or hidden text than the first. `not_checked` also names every embedded file, because its content is not checked, and says whether its properties were read. It also names `w:altChunk` imports, table styles that hide text, building blocks outside a `glossary` folder, and building blocks such as cover pages, whose ordinary text is not reported.
+- `leftovers` checks for review leftovers, hidden content, and identifying metadata.
+  - Solstice catches tracked changes, comments, hidden text, author names, company names, and attached template paths across the body, headers, footers, footnotes, endnotes, comments, styles, numbering, building blocks, settings parts, document properties, and the list of people who once made changes or comments, including unlinked parts. Author names include Outlook's `_AuthorEmail` and `_AuthorEmailDisplayName` custom properties. For an embedded Office file, such as the Excel workbook behind a chart, only the names in its document properties are checked, including those two Outlook properties, not its other properties or its content. A link to an attached template in any settings part is reported as `template_path` when it is more than a bare file name, because it can hold a user or server name. When a file stores the same content twice for older programs, Solstice reports only the first copy.
+  - `not_checked` names the part when a later copy of duplicated content holds more tracked changes, comments, or hidden text than the first. It names every embedded file, because its content is not checked, and says whether its properties were read. Other entries are `w:altChunk` imports, table styles that hide text, building blocks outside a `glossary` folder, and building blocks such as cover pages, whose ordinary text is not reported. `not_checked` also names thumbnail pictures, which can show an older version of the first page, as well as other custom document properties and document variables that have a value. For those properties and variables, Solstice lists up to five names each and never their values.
+  - Solstice does not look at anything else, and does not list it under `not_checked`. Examples are the title, subject, description, keywords, category, and hyperlink base properties, alt text, link URLs, field codes, other pictures, charts, diagrams, custom XML data, macros, digital signatures, printer settings, and the paths of subdocuments, linked files, and mail merge data sources.
 
 Exit codes:
 
@@ -23,7 +26,7 @@ JSON fields:
 
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `checks`: checks that ran. A clean result says nothing about checks not listed here.
-- `problems`: items with `check`, `kind`, `detail`, `severity`, `message`, `fix`, and optional `part` and `paragraph`. `severity` is `warning` for author and company names and `error` for everything else. See [../testdata/README.md](../testdata/README.md) for kinds and paragraph counting.
+- `problems`: items with `check`, `kind`, `detail`, `severity`, `message`, `fix`, and optional `part` and `paragraph`. `severity` is `warning` for author names, company names, and template paths, and `error` for everything else. See [../testdata/README.md](../testdata/README.md) for kinds and paragraph counting.
 - `not_checked`: checks or parts Solstice did not look at (`check`, optional `part`, `reason`). These do not change the exit status.
 
 ## `edit`

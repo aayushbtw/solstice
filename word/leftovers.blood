@@ -13,7 +13,9 @@ enum Kind {
     Comment { id: str, part: str, referenced: bool }
     Hidden { direct: bool }
     Property { kind: str, element: str, place: str, inner: str }
+    CustomName { name: str, inner: str }
     Person
+    TemplatePath { rels: str }
 }
 
 struct Found { kind: Kind, paragraph: Option<u64> = .None, detail: str = "" }
@@ -289,6 +291,8 @@ fn Story.finish(move s: Story) -> Vec<Found> {
 
 fn quoted(text: str) -> str { std.text.fmt_quoted(text) }
 
+fn quoted_path(path: str) -> str { quoted(path).replace("\\\\", "\\") }
+
 fn problem(part: str, f: Found) -> solstice.Problem {
     let review = "In Word, accept or reject it on the Review tab"
     let severity = "error"
@@ -354,11 +358,32 @@ fn problem(part: str, f: Found) -> solstice.Problem {
                 )
             }
         },
+        .CustomName { name, inner } => {
+            severity = "warning"
+            if inner == "" {
+                (
+                    "author_name", "The custom document properties name ${quoted(f.detail)} in $name.",
+                    "If the name must not be shared, delete the property $name in Word under File > Info > Properties > Advanced Properties > Custom, or remove its property element from $part.",
+                )
+            } else {
+                (
+                    "author_name", "The custom document properties of this embedded file name ${quoted(f.detail)} in $name.",
+                    "If the name must not be shared, remove the property element of $name from $inner inside $part.",
+                )
+            }
+        },
         .Person => {
             severity = "warning"
             (
                 "author_name", "The list of people who once changed or commented on the document names ${quoted(f.detail)}.",
                 "If the name must not be shared, remove the w15:person element with w15:author ${quoted(f.detail)} from $part.",
+            )
+        },
+        .TemplatePath { rels } => {
+            severity = "warning"
+            (
+                "template_path", "The document names its template as ${quoted_path(f.detail)}, a path that can hold a user or server name.",
+                "If the path must not be shared, attach the Normal template in Word under Developer > Document Template, or remove w:attachedTemplate from $part and its relationship from $rels.",
             )
         },
     }
@@ -378,8 +403,8 @@ fn property_of(r: solstice.Reader, inner: str) -> Option<Kind> {
     .Some(.Property { kind, element, place, inner: inner.clone() })
 }
 
-fn read_properties(part: str, move data: Vec<u8>, inner: str) -> Vec<Found> fails { solstice.Fault } {
-    let found: Vec<Found> = []
+/// Adds to `found`, which keeps the names before a fault.
+fn read_properties(part: str, move data: Vec<u8>, inner: str, mut found: Vec<Found>) fails { solstice.Fault } {
     let reader = solstice.Reader.new(part, move data)?
     let text = ""
     while true {
@@ -390,7 +415,75 @@ fn read_properties(part: str, move data: Vec<u8>, inner: str) -> Vec<Found> fail
             .Close => if text.trim() != "" && property_of(reader, inner) is .Some(kind) { found.push(Found { kind, detail: text.clone() }) },
         }
     }
-    found
+}
+
+/// Adds the people that custom properties name to `found`, which keeps them after a fault. Returns the names of all other custom properties that have a value.
+fn read_custom(part: str, move data: Vec<u8>, inner: str, mut found: Vec<Found>) -> Vec<str> fails { solstice.Fault } {
+    let others: Vec<str> = []
+    let reader = solstice.Reader.new(part, move data)?
+    let value = ""
+    while true {
+        let event = reader.next()?
+        if event is .End { break }
+        let is_property = reader.tag().named(.CustomProperties, "property")
+        match event {
+            .Open => if is_property { value = "" },
+            .Text { text } => value.push(text),
+            .Close => if is_property && value.trim() != "" {
+                let name = reader.tag().attr(.None, "name").to_owned()
+                if name == "_AuthorEmail" || name == "_AuthorEmailDisplayName" {
+                    found.push(Found { kind: .CustomName { name, inner: inner.clone() }, detail: value.trim() })
+                } else {
+                    others.push(name)
+                }
+            },
+            .End => {},
+        }
+    }
+    others
+}
+
+/// The names of the document variables in a settings part that have a value.
+fn read_variables(part: str, move data: Vec<u8>) -> Vec<str> fails { solstice.Fault } {
+    let names: Vec<str> = []
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                let tag = reader.tag()
+                if tag.named(.Word, "docVar") && tag.attr(.Word, "val").trim() != "" {
+                    names.push(tag.attr(.Word, "name").to_owned())
+                }
+            },
+            .Close | .Text { .. } => {},
+        }
+    }
+    names
+}
+
+/// Whether a template target is more than a bare file name, also when its separators are percent-encoded.
+fn is_path(target: str) -> bool {
+    let plain = ""
+    std.enc.push_percent_decode_lossy(mut plain, target)
+    plain.contains("/") || plain.contains("\\") || plain.contains(":")
+}
+
+/// The templates of a settings part that are more than a bare file name.
+fn template_paths(package: solstice.Package, part: str) -> Vec<Found> fails { solstice.Fault } {
+    let .Some(i) = package.find(solstice.rels_of(part)) else { return [] }
+    let rels = package.name(i)
+    [
+        Found { kind: .TemplatePath { rels: rels.clone() }, detail: target.clone() } for target in package.raw_targets(i, "attachedTemplate")?
+        if is_path(target)
+    ]
+}
+
+fn add_unchecked(mut not_checked: Vec<solstice.NotChecked>, part: str, what: str, names: Vec<str>) {
+    if names.is_empty() { return }
+    let list = std.text.join([quoted(names[i]) for i in 0..std.num.min(names.len(), 5)], ", ")
+    if names.len() > 5 { list.push(" and ${names.len() - 5} more") }
+    not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason: "Solstice does not check $what: $list." })
 }
 
 /// The people in a people part who are not in `known` yet, which then holds them too.
@@ -482,24 +575,28 @@ fn charge(package: solstice.Package, index: u64, mut left: u64) -> bool {
     fits
 }
 
-/// The names in the properties of an embedded Office file, or None when they were not read.
-fn read_embedded(data: Vec<u8>, mut left: u64) -> Option<Vec<Found>> fails { solstice.Fault } {
+/// Adds the names in the properties of an embedded Office file to `found`, which keeps them after a fault. Returns whether all properties were read.
+fn read_embedded(data: Vec<u8>, mut left: u64, mut found: Vec<Found>) -> bool fails { solstice.Fault } {
     // Opening a zip with a ZIP64 locator can unpack whole parts, which `left` would not count.
-    if std.bytes.rfind(data, b"PK\x06\x07") is .Some(_) { return .None }
+    if std.bytes.rfind(data, b"PK\x06\x07") is .Some(_) { return false }
     let package = solstice.Package.open(data)?
-    let .Some(rels) = package.find("_rels/.rels") else { return .None }
-    let found: Vec<Found> = []
+    let .Some(rels) = package.find("_rels/.rels") else { return false }
     let any = false
-    for kind in ["metadata/core-properties", "extended-properties", "extendedProperties"] {
-        if !charge(package, rels, mut left) { return .None }
+    for kind in ["metadata/core-properties", "extended-properties", "extendedProperties", "custom-properties", "customProperties"] {
+        if !charge(package, rels, mut left) { return false }
         let .Some(target) = package.related("", kind)? else { continue }
         let .Some(i) = package.find(target) else { continue }
-        if !charge(package, i, mut left) { return .None }
+        if !charge(package, i, mut left) { return false }
         let inner = package.name(i)
-        found.append_move(read_properties(inner, package.read_xml(i)?, inner)?)
+        let properties = package.read_xml(i)?
+        if kind.starts_with("custom") {
+            let _ = read_custom(inner, move properties, inner, mut found)?
+        } else {
+            read_properties(inner, move properties, inner, mut found)?
+        }
         any = true
     }
-    if any { .Some(found) } else { .None }
+    any
 }
 
 fn embedded_names(package: solstice.Package, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> {
@@ -508,21 +605,34 @@ fn embedded_names(package: solstice.Package, mut not_checked: Vec<solstice.NotCh
     for i in 0..package.len() {
         let part = package.name(i)
         if !part.contains("/embeddings/") { continue }
-        let names: Option<Vec<Found>> = if left == 0 { .None } else {
-            try { read_embedded(package.read_xml(i)?, mut left)? } catch { solstice.Fault { .. } => .None }
-        }
-        let reason = if names is .Some(_) {
-            "Solstice reads only the document properties of this embedded file, not its content."
+        let names: Vec<Found> = []
+        let read_all = left > 0 && try { read_embedded(package.read_xml(i)?, mut left, mut names)? } catch { solstice.Fault { .. } => false }
+        let reason = if read_all {
+            "Solstice reads only the names in the document properties of this embedded file, not its other properties or its content."
+        } else if !names.is_empty() {
+            "Solstice could not read all of the document properties of this embedded file, and it does not read its content."
         } else {
             "Solstice did not check what is inside this embedded file."
         }
         not_checked.push(solstice.NotChecked { check: "leftovers", part: part.clone(), reason })
-        for found in names ?? [] { problems.push(problem(part, found)) }
+        for found in names { problems.push(problem(part, found)) }
     }
     problems
 }
 
-/// Tracked changes, comments, hidden text and the names of people and companies in every part that can hold them, linked or not.
+/// Names each thumbnail picture as not checked, also one that nothing links to.
+fn add_thumbnails(package: solstice.Package, mut not_checked: Vec<solstice.NotChecked>) fails { solstice.Fault } {
+    let linked: std.BTreeSet<str> = std.BTreeSet.new()
+    for target in package.related_all("", "metadata/thumbnail")? { linked.insert(solstice.same_name(target)) }
+    for i in 0..package.len() {
+        let part = package.name(i)
+        let name = solstice.same_name(part)
+        if !linked.contains(name) && !name.starts_with("docprops/thumbnail") { continue }
+        not_checked.push(solstice.NotChecked { check: "leftovers", part, reason: "Solstice does not look at this thumbnail picture, which can show an older version of the first page." })
+    }
+}
+
+/// Tracked changes, comments, hidden text, template paths and the names of people and companies in every part that can hold them, linked or not.
 pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>) -> Vec<solstice.Problem> fails { solstice.Fault } {
     let package = doc.package
     let embedded = embedded_names(package, mut not_checked)
@@ -546,15 +656,31 @@ pub fn leftovers(doc: solstice.Opened, mut not_checked: Vec<solstice.NotChecked>
     let problems = leftovers_in(package, doc.main, own, mut known, mut not_checked)?
     problems.append_move(leftovers_in(package, glossary_main, glossary, mut known, mut not_checked)?)
 
-    for (space, local) in [(solstice.Space.CoreProperties, "coreProperties"), (.ExtendedProperties, "Properties"), (.Word15, "people")] {
+    for (space, local) in [
+        (solstice.Space.CoreProperties, "coreProperties"), (.ExtendedProperties, "Properties"), (.Word15, "people"),
+        (.CustomProperties, "Properties"), (.Word, "settings"),
+    ] {
         for root in doc.roots {
             if root.space != space || root.local != local { continue }
             let part = package.name(root.index)
             let data = package.read_xml(root.index)?
-            let names = if local == "people" { read_people(part, move data, mut known)? } else { read_properties(part, move data, "")? }
-            for found in names { problems.push(problem(part, found)) }
+            let all: Vec<Found> = []
+            match space {
+                .Word15 => all = read_people(part, move data, mut known)?,
+                .CustomProperties => {
+                    let others = read_custom(part, move data, "", mut all)?
+                    add_unchecked(mut not_checked, part, "these custom properties", others)
+                },
+                .Word => {
+                    add_unchecked(mut not_checked, part, "the document variables in this part", read_variables(part, move data)?)
+                    all = template_paths(package, part)?
+                },
+                _ => read_properties(part, move data, "", mut all)?,
+            }
+            for found in all { problems.push(problem(part, found)) }
         }
     }
+    add_thumbnails(package, mut not_checked)?
     problems.append_move(embedded)
     problems
 }
