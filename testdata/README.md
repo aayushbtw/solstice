@@ -26,7 +26,7 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 - `why` says what makes the file tricky.
 - `exit` is `0` for a clean file, `1` for a file with problems, and `2` for a file that cannot be read.
 - `problems` lists every problem in the file, for all checks and not only for the check that names the folder. The order has no meaning.
-- `part` is the path inside the zip. It is absent for `bad_zip`.
+- `part` is the path inside the zip. For a name in the properties of an embedded file, it is the path of that file. It is absent for `bad_zip`.
 - `paragraph` counts every `w:p` element in the part from 1, in document order, including those in tables. It is absent when the problem is not in a paragraph, and for a comment that nothing refers to.
 - `mc:AlternateContent` stores one text box twice, in `mc:Choice` and in `mc:Fallback`. A problem in it is listed once, at its place in the `mc:Choice` copy. `paragraph` still counts every `w:p` element, including those in `mc:Fallback`.
 - `detail` is the text, name, or target at fault, with its spaces kept. It is empty for `empty_heading` and for every kind under `opens`.
@@ -41,8 +41,8 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 | `leftovers` | `tracked_formatting` | `w:rPrChange`, `w:pPrChange` or other `w:...Change` element, or `w:cellMerge` | Text of the run or paragraph, or empty for other elements |
 | `leftovers` | `comment` | `w:comment` element, at the paragraph that refers to it, or in the comments part if none does | Comment text |
 | `leftovers` | `hidden_text` | Hidden run that has text | Text of the run |
-| `leftovers` | `author_name` | Filled-in `dc:creator`, `cp:lastModifiedBy` or `Manager` property, or name in the people part that no tracked change or comment still has | Name |
-| `leftovers` | `company_name` | Filled-in `Company` property | Name |
+| `leftovers` | `author_name` | Filled-in `dc:creator`, `cp:lastModifiedBy` or `Manager` property of the document or an embedded Office file, or name in the people part that no tracked change or comment still has | Name |
+| `leftovers` | `company_name` | Filled-in `Company` property of the document or an embedded Office file | Name |
 | `opens` | `bad_zip` | File | Empty |
 | `opens` | `missing_part` | File | Empty |
 | `opens` | `bad_xml` | File | Empty |

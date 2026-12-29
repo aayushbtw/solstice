@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "why": "The document's own properties name nobody. The names are in the properties of the Excel workbook inside it.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "word/embeddings/sheet1.xlsx",
+      "detail": "Sam Sample"
+    },
+    {
+      "check": "leftovers",
+      "kind": "company_name",
+      "part": "word/embeddings/sheet1.xlsx",
+      "detail": "Example Harbour Ltd"
+    }
+  ]
+}

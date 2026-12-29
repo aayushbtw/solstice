@@ -24,8 +24,8 @@ const XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
     problems: Vec<Problem>,
 }
 
-/// One zip entry.
-pub struct Part { pub path: str, pub text: str }
+/// One zip entry. It holds a zip of `inner` when that is not empty, and `text` otherwise.
+pub struct Part { pub path: str, pub text: str = "", pub inner: Vec<Part> = [] }
 
 pub enum Damage {
     None
@@ -124,8 +124,10 @@ fn document_rels(extra: str) -> Part {
     rels(DOCUMENT_RELS, "${rel("rId1", "styles", "styles.xml")}$extra")
 }
 
-fn package_rels(extra: str) -> Part {
-    rels("_rels/.rels", "${rel("rId1", "officeDocument", DOCUMENT)}<Relationship Id=\"rId2\" Type=\"$PACKAGE/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>$extra")
+fn package_rels(extra: str) -> Part { package_rels_to(DOCUMENT, extra) }
+
+fn package_rels_to(main: str, extra: str) -> Part {
+    rels("_rels/.rels", "${rel("rId1", "officeDocument", main)}<Relationship Id=\"rId2\" Type=\"$PACKAGE/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>$extra")
 }
 
 fn core(properties: str) -> Part {
@@ -140,6 +142,20 @@ fn app(properties: str) -> Part {
         path: "docProps/app.xml",
         text: "$XML<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Microsoft Office Word</Application>$properties</Properties>",
     }
+}
+
+/// An Excel workbook embedded in the document, with these core and extended properties.
+fn workbook(core_properties: str, app_properties: str) -> Part {
+    let sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    let parts: Vec<Part> = [
+        package_rels_to("xl/workbook.xml", rel("rId3", "extended-properties", "docProps/app.xml")),
+        core(core_properties),
+        app(app_properties),
+        Part { path: "xl/workbook.xml", text: "$XML<workbook xmlns=\"$sheet\" xmlns:r=\"$OFFICE_RELS\"><sheets><sheet name=\"Boats\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>" },
+        rels("xl/_rels/workbook.xml.rels", rel("rId1", "worksheet", "worksheets/sheet1.xml")),
+        Part { path: "xl/worksheets/sheet1.xml", text: "$XML<worksheet xmlns=\"$sheet\"><sheetData><row r=\"1\"><c r=\"A1\"><v>6</v></c></row></sheetData></worksheet>" },
+    ]
+    Part { path: "word/embeddings/sheet1.xlsx", inner: with_types(parts) }
 }
 
 fn person(name: str) -> str { "<w15:person w15:author=\"$name\"><w15:presenceInfo w15:providerId=\"None\" w15:userId=\"$name\"/></w15:person>" }
@@ -182,6 +198,9 @@ fn content_type(path: str) -> str {
         "word/header1.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
         "word/footnotes.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
         "word/fontTable.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
+        "word/embeddings/sheet1.xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xl/workbook.xml" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+        "xl/worksheets/sheet1.xml" => "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
         _ => "",
     }
 }
@@ -198,6 +217,12 @@ fn content_types(parts: Vec<Part>) -> Part {
         path: "[Content_Types].xml",
         text: "$XML<Types xmlns=\"$PACKAGE/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>$overrides</Types>",
     }
+}
+
+fn with_types(move parts: Vec<Part>) -> Vec<Part> {
+    let all: Vec<Part> = [content_types(parts)]
+    all.append_move(parts)
+    all
 }
 
 fn base() -> Vec<Part> {
@@ -324,6 +349,18 @@ fn leftovers() -> Vec<Case> {
             problems: [
                 Problem { check: "leftovers", kind: "author_name", part: "docProps/app.xml", detail: "Sam Sample" },
                 Problem { check: "leftovers", kind: "company_name", part: "docProps/app.xml", detail: "Example Harbour Ltd" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "embedded_workbook",
+            why: "The document's own properties name nobody. The names are in the properties of the Excel workbook inside it.",
+            parts: [
+                document_rels(rel("rId2", "package", "embeddings/sheet1.xlsx")),
+                workbook("<dc:creator>Sam Sample</dc:creator>", "<Company>Example Harbour Ltd</Company>"),
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "author_name", part: "word/embeddings/sheet1.xlsx", detail: "Sam Sample" },
+                Problem { check: "leftovers", kind: "company_name", part: "word/embeddings/sheet1.xlsx", detail: "Example Harbour Ltd" },
             ],
         },
         Case {
@@ -620,16 +657,20 @@ pub fn cases() -> Vec<Case> {
     all
 }
 
+fn zipped(parts: Vec<Part>) -> zip.Archive fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for part in parts {
+        let data = if part.inner.is_empty() { std.bytes.of_str(part.text) } else { zipped(part.inner)?.to_bytes() }
+        archive.put(part.path, data, .Deflated)?
+    }
+    archive
+}
+
 fn docx(c: Case) -> Vec<u8> fails { zip.Error } {
     if c.damage is .PlainText { return std.bytes.of_str("This is a plain text file, not a Word file.\n") }
     let parts = [part.clone() for part in base() if !c.parts.any({ p => p.path == part.path })]
     for part in c.parts { parts.push(part.clone()) }
-    let archive = zip.Archive.new()
-    let types = content_types(parts)
-    archive.put(types.path, std.bytes.of_str(types.text), .Deflated)?
-    for part in parts {
-        archive.put(part.path, std.bytes.of_str(part.text), .Deflated)?
-    }
+    let archive = zipped(with_types(parts))?
     if c.damage is .Without { path } { let _ = archive.remove(path) }
     let bytes = archive.to_bytes()
     if c.damage is .CutZip { bytes.truncate(bytes.len() / 2) }
