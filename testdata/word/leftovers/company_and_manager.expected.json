@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "why": "The names are in the extended properties, a different part from the one that names the author.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "author_name",
+      "part": "docProps/app.xml",
+      "detail": "Sam Sample"
+    },
+    {
+      "check": "leftovers",
+      "kind": "company_name",
+      "part": "docProps/app.xml",
+      "detail": "Example Harbour Ltd"
+    }
+  ]
+}

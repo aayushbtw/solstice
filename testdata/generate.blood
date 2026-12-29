@@ -24,8 +24,8 @@ const XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
     problems: Vec<Problem>,
 }
 
-/// One zip entry.
-pub struct Part { pub path: str, pub text: str }
+/// One zip entry. It holds a zip of `inner` when that is not empty, and `text` otherwise.
+pub struct Part { pub path: str, pub text: str = "", pub inner: Vec<Part> = [] }
 
 pub enum Damage {
     None
@@ -124,6 +124,12 @@ fn document_rels(extra: str) -> Part {
     rels(DOCUMENT_RELS, "${rel("rId1", "styles", "styles.xml")}$extra")
 }
 
+fn package_rels(extra: str) -> Part { package_rels_to(DOCUMENT, extra) }
+
+fn package_rels_to(main: str, extra: str) -> Part {
+    rels("_rels/.rels", "${rel("rId1", "officeDocument", main)}<Relationship Id=\"rId2\" Type=\"$PACKAGE/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>$extra")
+}
+
 fn core(properties: str) -> Part {
     Part {
         path: "docProps/core.xml",
@@ -131,11 +137,46 @@ fn core(properties: str) -> Part {
     }
 }
 
+fn app(properties: str) -> Part {
+    Part {
+        path: "docProps/app.xml",
+        text: "$XML<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Microsoft Office Word</Application>$properties</Properties>",
+    }
+}
+
+/// An Excel workbook embedded in the document, with these core and extended properties.
+fn workbook(core_properties: str, app_properties: str) -> Part {
+    let sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    let parts: Vec<Part> = [
+        package_rels_to("xl/workbook.xml", rel("rId3", "extended-properties", "docProps/app.xml")),
+        core(core_properties),
+        app(app_properties),
+        Part { path: "xl/workbook.xml", text: "$XML<workbook xmlns=\"$sheet\" xmlns:r=\"$OFFICE_RELS\"><sheets><sheet name=\"Boats\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>" },
+        rels("xl/_rels/workbook.xml.rels", rel("rId1", "worksheet", "worksheets/sheet1.xml")),
+        Part { path: "xl/worksheets/sheet1.xml", text: "$XML<worksheet xmlns=\"$sheet\"><sheetData><row r=\"1\"><c r=\"A1\"><v>6</v></c></row></sheetData></worksheet>" },
+    ]
+    Part { path: "word/embeddings/sheet1.xlsx", inner: with_types(parts) }
+}
+
+fn person(name: str) -> str { "<w15:person w15:author=\"$name\"><w15:presenceInfo w15:providerId=\"None\" w15:userId=\"$name\"/></w15:person>" }
+
+fn people(inner: str) -> Part {
+    Part { path: "word/people.xml", text: "$XML<w15:people xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">$inner</w15:people>" }
+}
+
 fn comments(text: str) -> Part {
     Part {
         path: "word/comments.xml",
         text: "$XML<w:comments xmlns:w=\"$W\"><w:comment ${by(0)} w:initials=\"PE\">${plain(text)}</w:comment></w:comments>",
     }
+}
+
+fn block(gallery: str, body: str) -> str {
+    "<w:docPart><w:docPartPr><w:name w:val=\"Boat notice\"/><w:category><w:name w:val=\"General\"/><w:gallery w:val=\"$gallery\"/></w:category></w:docPartPr><w:docPartBody>$body</w:docPartBody></w:docPart>"
+}
+
+fn glossary(blocks: str) -> Part {
+    Part { path: "word/glossary/document.xml", text: "$XML<w:glossaryDocument xmlns:w=\"$W\"><w:docParts>$blocks</w:docParts></w:glossaryDocument>" }
 }
 
 fn fonts(inner: str) -> Part {
@@ -148,12 +189,18 @@ fn fonts(inner: str) -> Part {
 fn content_type(path: str) -> str {
     match path {
         "docProps/core.xml" => "application/vnd.openxmlformats-package.core-properties+xml",
+        "docProps/app.xml" => "application/vnd.openxmlformats-officedocument.extended-properties+xml",
         "word/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        "word/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
-        "word/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+        "word/styles.xml" | "word/glossary/styles.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        "word/comments.xml" | "word/glossary/comments.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+        "word/glossary/document.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+        "word/people.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml",
         "word/header1.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
         "word/footnotes.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
         "word/fontTable.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
+        "word/embeddings/sheet1.xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xl/workbook.xml" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+        "xl/worksheets/sheet1.xml" => "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
         _ => "",
     }
 }
@@ -172,9 +219,15 @@ fn content_types(parts: Vec<Part>) -> Part {
     }
 }
 
+fn with_types(move parts: Vec<Part>) -> Vec<Part> {
+    let all: Vec<Part> = [content_types(parts)]
+    all.append_move(parts)
+    all
+}
+
 fn base() -> Vec<Part> {
     [
-        rels("_rels/.rels", "${rel("rId1", "officeDocument", DOCUMENT)}<Relationship Id=\"rId2\" Type=\"$PACKAGE/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>"),
+        package_rels(""),
         core(""),
         document(""),
         document_rels(""),
@@ -191,6 +244,7 @@ fn repeat(text: str, times: u64) -> str {
 fn leftovers() -> Vec<Case> {
     let vanish = "<w:rPr><w:vanish/></w:rPr>"
     let range = "${by(10)} w:name=\"move1\""
+    let noted = "<w:commentRangeStart w:id=\"0\"/>${run("", "Lunch is soup.")}<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>"
     let edited = document("${para("", "${run("", "Bring ")}<w:ins ${by(1)}>${run("", "two ")}${run("<w:i/>", "warm")}</w:ins>${run("", " blankets")}${deleted(2, " and a kite")}${run("", ".")}")}")
     [
         Case {
@@ -234,7 +288,7 @@ fn leftovers() -> Vec<Case> {
             check: "leftovers", name: "comment",
             why: "The comment text is in its own part, and the body holds only a reference to it.",
             parts: [
-                document(para("", "<w:commentRangeStart w:id=\"0\"/>${run("", "Lunch is soup.")}<w:commentRangeEnd w:id=\"0\"/><w:r><w:commentReference w:id=\"0\"/></w:r>")),
+                document(para("", noted)),
                 document_rels(rel("rId2", "comments", "comments.xml")),
                 comments("Is there a second choice?"),
             ],
@@ -286,6 +340,43 @@ fn leftovers() -> Vec<Case> {
             ],
         },
         Case {
+            check: "leftovers", name: "company_and_manager",
+            why: "The names are in the extended properties, a different part from the one that names the author.",
+            parts: [
+                package_rels(rel("rId3", "extended-properties", "docProps/app.xml")),
+                app("<Manager>Sam Sample</Manager><Company>Example Harbour Ltd</Company>"),
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "author_name", part: "docProps/app.xml", detail: "Sam Sample" },
+                Problem { check: "leftovers", kind: "company_name", part: "docProps/app.xml", detail: "Example Harbour Ltd" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "embedded_workbook",
+            why: "The document's own properties name nobody. The names are in the properties of the Excel workbook inside it.",
+            parts: [
+                document_rels(rel("rId2", "package", "embeddings/sheet1.xlsx")),
+                workbook("<dc:creator>Sam Sample</dc:creator>", "<Company>Example Harbour Ltd</Company>"),
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "author_name", part: "word/embeddings/sheet1.xlsx", detail: "Sam Sample" },
+                Problem { check: "leftovers", kind: "company_name", part: "word/embeddings/sheet1.xlsx", detail: "Example Harbour Ltd" },
+            ],
+        },
+        Case {
+            check: "leftovers", name: "people_list",
+            why: "The list of people names two, but only one of them still has a change in the document, so the other name is left over.",
+            parts: [
+                document(para("", "${run("", "Bring ")}${inserted(1, "a lamp")}${run("", ".")}")),
+                document_rels("<Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/office/2011/relationships/people\" Target=\"people.xml\"/>"),
+                people("${person("Pat Example")}${person("Sam Sample")}"),
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "tracked_insertion", paragraph: .Some(3), detail: "a lamp" },
+                Problem { check: "leftovers", kind: "author_name", part: "word/people.xml", detail: "Sam Sample" },
+            ],
+        },
+        Case {
             check: "leftovers", name: "deletion_in_header",
             why: "The body is clean and the tracked deletion is in the page header.",
             parts: [
@@ -304,6 +395,26 @@ fn leftovers() -> Vec<Case> {
                 Part { path: "word/footnotes.xml", text: "$XML<w:footnotes xmlns:w=\"$W\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id=\"1\">${para("", "<w:r><w:footnoteRef/></w:r>${run("", " Wear boots.")}${deleted(1, " Or sandals.")}")}</w:footnote></w:footnotes>" },
             ],
             problems: [Problem { check: "leftovers", kind: "tracked_deletion", part: "word/footnotes.xml", paragraph: .Some(3), detail: " Or sandals." }],
+        },
+        Case {
+            check: "leftovers", name: "building_block",
+            why: "A building block is stored in a second document inside the file, whose comment and style have the same ids as others in the main document: only its own style hides text.",
+            parts: [
+                document("${para("", noted)}${styled("StaffNote", "Everyone helps.")}"),
+                styles(style("paragraph", "StaffNote", based_on("Normal"))),
+                document_rels("${rel("rId2", "comments", "comments.xml")}${rel("rId3", "glossaryDocument", "glossary/document.xml")}"),
+                comments("Is there a second choice?"),
+                glossary(block("docParts", "${para("", "${run("", "The boat leaves at ")}${inserted(1, "six")}")}${para("", noted)}${styled("StaffNote", "Count the oars.")}")),
+                rels("word/glossary/_rels/document.xml.rels", "${rel("rId1", "styles", "styles.xml")}${rel("rId2", "comments", "comments.xml")}"),
+                Part { path: "word/glossary/styles.xml", text: styles(style("paragraph", "StaffNote", "${based_on("Normal")}$vanish")).text },
+                Part { path: "word/glossary/comments.xml", text: comments("Ask the captain first.").text },
+            ],
+            problems: [
+                Problem { check: "leftovers", kind: "comment", paragraph: .Some(3), detail: "Is there a second choice?" },
+                Problem { check: "leftovers", kind: "tracked_insertion", part: "word/glossary/document.xml", paragraph: .Some(1), detail: "six" },
+                Problem { check: "leftovers", kind: "comment", part: "word/glossary/document.xml", paragraph: .Some(2), detail: "Ask the captain first." },
+                Problem { check: "leftovers", kind: "hidden_text", part: "word/glossary/document.xml", paragraph: .Some(3), detail: "Count the oars." },
+            ],
         },
         Case {
             check: "leftovers", name: "vanish_off",
@@ -546,16 +657,20 @@ pub fn cases() -> Vec<Case> {
     all
 }
 
+fn zipped(parts: Vec<Part>) -> zip.Archive fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for part in parts {
+        let data = if part.inner.is_empty() { std.bytes.of_str(part.text) } else { zipped(part.inner)?.to_bytes() }
+        archive.put(part.path, data, .Deflated)?
+    }
+    archive
+}
+
 fn docx(c: Case) -> Vec<u8> fails { zip.Error } {
     if c.damage is .PlainText { return std.bytes.of_str("This is a plain text file, not a Word file.\n") }
     let parts = [part.clone() for part in base() if !c.parts.any({ p => p.path == part.path })]
     for part in c.parts { parts.push(part.clone()) }
-    let archive = zip.Archive.new()
-    let types = content_types(parts)
-    archive.put(types.path, std.bytes.of_str(types.text), .Deflated)?
-    for part in parts {
-        archive.put(part.path, std.bytes.of_str(part.text), .Deflated)?
-    }
+    let archive = zipped(with_types(parts))?
     if c.damage is .Without { path } { let _ = archive.remove(path) }
     let bytes = archive.to_bytes()
     if c.damage is .CutZip { bytes.truncate(bytes.len() / 2) }
