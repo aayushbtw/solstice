@@ -189,6 +189,12 @@ test "a level that a list changes also belongs to its style" {
     }
 }
 
+test "a style takes its list from one style and its level from another" {
+    let style: fn(str, str, str) -> str = { id, base, numbering => "<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:pPr><w:numPr>${values(numbering)}</w:numPr></w:pPr></w:style>" }
+    let styles = "${style("Pier", "", "numId=1")}${style("Quay", "Pier", "ilvl=1")}${style("Rope", "Quay", "")}"
+    assert_labels("${definition(0, levels("decimal:%1:pStyle=Pier decimal:%1.%2:pStyle=Quay"))}${num(1, 0, "")}", styles, [("-=Pier -=Quay -=Rope -=Pier -=Rope", "1 1.1 1.2 2 2.1")])?
+}
+
 test "a deeper level of a list with one level is not certain" {
     let numbering = "${definition(0, "<w:multiLevelType w:val=\"singleLevel\"/>${levels("decimal:%1. decimal:%2")}")}${num(1, 0, "")}"
     assert_labels(numbering, "", [("1/0 1/0 1/1 1/0", "1. 2. * * number:2")])?
