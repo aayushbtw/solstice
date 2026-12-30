@@ -211,7 +211,7 @@ test "the elements of the workbook are named one by one" {
     std.r#test.assert_eq_str("known", unread_in_book(known, more)?, "")
     for (after, want) in [
         ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\">1</definedName></definedNames>", "definedName 2 9 $DEFINED_NAME"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
-        ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
+        ("<workbookPr date1904=\"1\"/>", "workbookPr 1 0 $FROM_1904"), ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
     ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
 }
 
@@ -223,7 +223,7 @@ test "a formula is named, and its cell is left out when the file holds no value 
 
 test "numbers that a format shows as a date or a time are named" {
     let formats = [("0", ""), ("9", ""), ("14", DATE_AS_NUMBER), ("20", DATE_AS_NUMBER), ("22", DATE_AS_NUMBER), ("27", DATE_AS_NUMBER), ("37", ""), ("46", DATE_AS_NUMBER), ("49", ""), ("58", DATE_AS_NUMBER)]
-    let codes = [("yyyy-mm-dd", DATE_AS_NUMBER), ("h:mm", DATE_AS_NUMBER), ("[h]:mm", DATE_AS_NUMBER), ("mmm", DATE_AS_NUMBER), ("0&quot; days&quot;", ""), ("[Red]0.0;[Blue]d", ""), ("[&lt;100]0;[h]:mm", MAYBE_DATE), ("[&gt;9]0;0.0", ""), ("General", "")]
+    let codes = [("yyyy-mm-dd", DATE_AS_NUMBER), ("h:mm", DATE_AS_NUMBER), ("[h]:mm", DATE_AS_NUMBER), ("mmm", DATE_AS_NUMBER), ("0&quot; days&quot;", ""), ("[Red]0.0;[Blue]d", ""), ("[&lt;100]0;[h]:mm", MAYBE_DATE), ("[&gt;9]0;0.0", ""), ("General", ""), ("[Red]General", ""), ("aaa", MAYBE_DATE), ("[$-411]e", MAYBE_DATE), ("bbbb", MAYBE_DATE), ("0.00E+00", ""), ("0e-0", ""), ("ge.m.d", DATE_AS_NUMBER)]
     let cases = [(id.clone(), id.clone(), "", why.clone()) for (id, why) in formats]
     for i in 0..codes.len() { cases.push((codes[i].0.clone(), "${200 + i}", "<numFmt numFmtId=\"${200 + i}\" formatCode=\"${codes[i].0}\"/>", codes[i].1.clone())) }
     for (name, id, format, why) in cases {

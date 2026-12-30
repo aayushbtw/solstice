@@ -88,7 +88,7 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 - Markdown shows a number with at most 15 significant digits. JSON has the digits of the file.
 - In Markdown, text has a `'` in front when `edit --set` would refuse it or read it as another type, and when it starts with `'` or `=`. JSON has the exact text.
 - A cell with a formula shows the last stored value. Without a stored value, the cell is left out.
-- A date or time prints as the number that the file stores, unless the file stores it as an ISO date.
+- A date or time prints as the number that the file stores, unless the file stores it as an ISO date. `not_checked` says when the numbers count from 1904.
 - An error prints as itself, such as `#N/A`. A picture in a cell or another rich value prints as `<!-- rich value -->`, because Excel stores it as an error.
 - Text that does not fit the type of its cell prints as it is stored.
 
@@ -97,8 +97,8 @@ In a worksheet, in the list of shared texts, and in the workbook part, `not_chec
 - Formulas, cells that show a date or time as a number, and cells whose place or value is not valid.
 - Merged cells, hidden rows and columns, links, defined names, and page headers and footers.
 - Rules for data validation, conditional formats, filters, sparklines, embedded objects, and form controls.
-- Text that is struck through, raised, or lowered. The text is printed, but not its look.
-- Shared texts that no cell uses, with the number of their characters. They can be left over from deleted cells.
+- Text that is struck through, raised, or lowered inside a cell. The text is printed, but not its look. A look that the style of a whole cell gives is not named.
+- Shared texts that no printed cell uses, with the number of their characters. They can be left over from deleted cells.
 - Reading aids over East Asian text, and any element that Solstice does not know.
 
 Chart sheets, dialog sheets, and macro sheets are named and not printed. Comments, tables, drawings, charts, pivot tables, and styles are parts of their own, and `not_checked` names each part.

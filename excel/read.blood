@@ -12,7 +12,7 @@ const UNKNOWN_TYPE: str = "Solstice does not know the type of this cell. It prin
 const MISPLACED_TEXT: str = "This cell holds text that does not fit its type. Solstice prints the text."
 const UNKNOWN_RICH_VALUE: str = "The file does not say what value this error stands for. Solstice prints the error."
 
-const UNUSED_TEXT: str = "No cell uses this shared text, so Solstice does not print it."
+const UNUSED_TEXT: str = "No printed cell uses this shared text, so Solstice does not print it."
 const UNLISTED_SHEET: str = "The workbook does not list this sheet, so Solstice does not read it."
 const UNUSED_TEXTS: str = "This is not the list of shared texts that the workbook uses, so Solstice does not read it."
 

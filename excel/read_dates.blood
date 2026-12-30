@@ -1,8 +1,9 @@
 namespace solstice.excel
 
 const DATE_AS_NUMBER: str = "This cell shows a date or a time. Solstice prints the number that the file stores for it."
-const MAYBE_DATE: str = "This cell can show a date or a time, which depends on its value. Solstice prints the number that the file stores for it."
+const MAYBE_DATE: str = "This cell can show a date or a time. Solstice prints the number that the file stores for it."
 const UNKNOWN_FORMAT: str = "Solstice cannot tell the number format of this cell, so its number can stand for a date or a time."
+const FROM_1904: str = "The dates of this workbook count from 1904-01-01 as 0, not from 1900. Solstice prints dates as numbers, so add 1462 to get the number that 1900 gives."
 
 /// `shown` has one entry for each cell format of the workbook.
 struct DateFormats { shown: Vec<Shown> = [] }
@@ -30,3 +31,5 @@ fn DateFormats.reason(d: DateFormats, style: u64) -> str {
         .Maybe => MAYBE_DATE,
     }
 }
+
+fn book_settings_role(tag: solstice.Tag) -> ElementRole { if is_true(tag.attr(.None, "date1904")) { .Named(FROM_1904) } else { .NoContent {} } }
