@@ -182,7 +182,7 @@ test "following a fix for an item word for word is accepted" {
         r#"{"text": ["Close ", {"text": "it", "bold": true}]}"#, r#"{"text": {"text": "it", "bold": true}}"#, r#"["1. Close\n2. Drain"]"#, r#""- a\n  more\n- b""#, r#"{"text": "a", "items": "\n1. b\n2. c"}"#,
         r#"{"text": "a", "items": "- b\n- c"}"#, r#"{"text": "a", "items": {"text": "b", "items": ["c"]}}"#, r#"{"text": "a", "items": [{"text": "b", "items": [{"text": "c", "items": ["d"]}]}]}"#,
     ] { std.r#test.assert_msg(check_fixes("$IN_BULLETS$item]}]}", false)? > 0, item) }
-    for json in [LIST_BLOCK, "{\"type\": \"list\", \"style\": \"number\", \"items\": [$INNER_LIST]}", list_shape().whole, "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [${item_shape().whole}]}"] {
+    for json in [LIST_BLOCK, "{\"type\": \"list\", \"style\": \"number\", \"items\": [$INNER_LIST]}", list_shape().whole, "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [${ITEM_SHAPE.whole}]}"] {
         std.r#test.assert_eq_str(json, problems("$BEFORE$json]}")?, "")
     }
     for fix in [NEST, NESTED_LINES] {

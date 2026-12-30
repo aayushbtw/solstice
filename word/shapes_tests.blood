@@ -5,8 +5,8 @@ fn all_shapes() -> Vec<solstice.Shape> fails { solstice.Mistake } {
     let note = note_shape("footnote", "", "")
     let page_field = page_field_shape([], "")
     let items_of_their_own: Vec<str> = [note.fields[0].name.clone(), page_field.fields[0].name.clone()]
-    let span = solstice.Shape { fields: [f.clone() for f in span_shape().fields if !items_of_their_own.contains(f.name)], ..span_shape() }
-    let all = [document_shape(), page_shape(d, d.root()), page_text_shape("header"), page_text_shape("footer"), item_shape(), column_shape(), span, note, page_field]
+    let span = solstice.Shape { fields: [f.clone() for f in SPAN_SHAPE.fields if !items_of_their_own.contains(f.name)], ..SPAN_SHAPE }
+    let all = [document_shape(), page_shape(d, d.root()), page_text_shape("header"), page_text_shape("footer"), ITEM_SHAPE, column_shape(), span, note, page_field]
     all.append_cloned(block_shapes())
     all
 }

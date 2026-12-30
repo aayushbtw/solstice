@@ -99,7 +99,7 @@ priv fn is_nested_header(d: solstice.Description, o: solstice.Object, items: Vec
     if !(d.kind(rows) is .Array) { return false }
     let .Some(first) = d.children(rows).get_cloned(0) else { return false }
     let count = d.children(items[0]).len()
-    if d.children(items[0]).any({ part => d.kind(part) is .Object && note_field(d, part, span_shape().hints).is_some() }) { return false }
+    if d.children(items[0]).any({ part => d.kind(part) is .Object && note_field(d, part, SPAN_SHAPE.hints).is_some() }) { return false }
     count > 1 && d.kind(first) is .Array && d.children(first).len() == count
 }
 
