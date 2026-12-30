@@ -72,11 +72,13 @@ priv fn held_block(d: solstice.Description, v: solstice.Value) -> Option<str> {
         has_lines = has_lines || (d.string(field) ?? "").contains("\n")
         names.push(name)
     }
+    // A header or footer can hold a logo beside its text, and only the logo has to move.
+    if ["left", "center", "centre", "middle", "right"].any({ place => names.contains(place) }) { return .None }
     if IMAGE_TYPES.contains(word) { return .Some("image") }
     if ["table", "list", "quote", "contents"].any({ kind => kind == word }) || word == "code" && has_lines { return .Some(word) }
     // Other data can have a "path" too, such as a list of files, so without a type only the path of an image counts.
     let has_image = d.children(v).any({ field => ["path", "src", "image", "url", "file"].any({ name => name == name_of(d, field).lower() }) && is_image_path(d.string(field) ?? "", true) })
-    if !names.contains("text") && word == "" && has_image { .Some("image") } else { .None }
+    if !names.contains("text") && !names.contains("content") && word == "" && has_image { .Some("image") } else { .None }
 }
 
 /// The items of `v`, with those of the lists in it. A single value is its own item.

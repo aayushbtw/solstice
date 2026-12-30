@@ -5,6 +5,7 @@ const FOOTER: str = "{\"right\": [\"Page \", {\"field\": \"page_number\"}, \" of
 const PUT_IN_FOOTER: str = "For page numbers, write \"footer\": $FOOTER."
 const PUT_IN_POSITION: str = "Write it as \"left\", \"center\" or \"right\", for the place where it stands, such as $HEADER."
 const PUT_FIELD_IN_POSITION: str = "Write it in \"left\", \"center\" or \"right\", for the place where it stands, such as {\"right\": [{\"field\": \"page_number\"}]}."
+const PUT_IMAGE_IN_CONTENT: str = "A header or footer holds only text. Put the image in \"content\" as a block of its own, such as $IMAGE_BLOCK."
 const FIELD_NAMES: Vec<(str, PageField)> = [("page_number", .PageNumber), ("page_count", .PageCount)]
 
 @derive(Copy, Eq)
@@ -31,7 +32,7 @@ priv fn page_text_shape(name: str) -> solstice.Shape {
     solstice.Shape {
         name: name.clone(), whole: if name == "header" { HEADER } else { FOOTER },
         fields: [field("left", "\"Harbour survey\"", false), field("center", "\"Draft\"", false), field("right", "\"May 2026\"", false)],
-        hints: all_hints([renamed(["centre", "middle"], "center"), advised(["text", "content"], PUT_IN_POSITION), advised(["field"], PUT_FIELD_IN_POSITION)]),
+        hints: all_hints([renamed(["centre", "middle"], "center"), advised(["text", "content"], PUT_IN_POSITION), advised(["field"], PUT_FIELD_IN_POSITION), advised(["image", "images", "logo", "picture", "path", "src", "url", "file"], PUT_IMAGE_IN_CONTENT)]),
     }
 }
 

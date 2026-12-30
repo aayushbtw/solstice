@@ -214,3 +214,14 @@ test "data with a path is not an image" {
         std.r#test.assert_eq(block, d.mistakes().any({ m => m.message.contains("cannot hold an image") }), false)
     }
 }
+
+test "a header with a logo beside its text keeps its text" {
+    for field in [r#""image": "logo.png""#, r#""src": "logo.svg""#, r#""type": "image", "path": "logo.png""#] {
+        for name in ["header", "footer"] {
+            let d = solstice.Description.parse("{\"$name\": {\"left\": \"Harbour survey\", \"right\": [\"Page \", {\"field\": \"page_number\"}], $field}, \"content\": [{\"type\": \"paragraph\", \"text\": \"Dry\"}]}")?
+            read_without_images(mut d)
+            let found = std.text.join(["${m.message} ${m.fix}" for m in d.mistakes()], " | ")
+            std.r#test.assert_msg(found.contains("Put the image in \"content\"") && !found.contains("No text is left"), found)
+        }
+    }
+}
