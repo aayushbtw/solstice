@@ -4,7 +4,6 @@ const MAX_DESCRIPTION: u64 = 16_777_216
 const MAX_NESTING: u64 = 100
 const MAX_MISTAKES: u64 = 1_000
 const MAX_SHOWN: u64 = 60
-const MAX_MERGED: u64 = 2_100
 const MAX_LISTED: u64 = 8
 const CUT_OFF: str = "The file is cut off. Write the rest of it."
 
@@ -34,6 +33,7 @@ pub struct Mistake { pub kind: MistakeKind, pub at: str, pub line: u64, pub mess
 /// `example` is a valid value as JSON text. Fixes show it.
 /// `advice` is added to the fix for a field that is missing.
 /// `goes_with` names another field, and the only value of it, as JSON text, that this field can stand with.
+/// `apart` is the fix for a field that is repeated with other values.
 pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None, pub advice: str = "", pub apart: str = "" }
 
 /// A wrong name that people often write. With `instead`, its value is checked as that field.
@@ -453,7 +453,7 @@ priv fn Description.once(d: Description, field: Field, all: Vec<Value>) -> str {
         if !is_cut { return "$start, as \"${field.name}\": $text." }
         return if given.len() == all.len() { "Keep one of them. They are the same." } else { "Keep one that is not null." }
     }
-    if field.apart != "" { return "$start. ${field.apart.replace("VALUE", shown_part(values[1], MAX_MERGED).0)}" }
+    if field.apart != "" { return field.apart.clone() }
     if !given.all({ v => d.kind(v) is .Number | .Bool }) { return "$start. If you need what each of them holds, put it together in that one field." }
     let fits = values.len() <= MAX_LISTED && values.all({ value => value.len() <= MAX_SHOWN })
     if fits { "$start, with the value you mean: ${either(values)}." } else { "$start, with the value you mean." }

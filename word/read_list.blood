@@ -81,20 +81,31 @@ priv fn read_style(mut d: solstice.Description, o: solstice.Object) -> Option<Li
 
 /// The number typed at the start of a line without its bullet, also inside bold words. 0 stands for one that no list counts to.
 priv fn number_in(line: str) -> Option<u64> {
-    let text = line.replace("*", "").replace("[", "")
+    let text = line.trim_start().replace("*", "").replace("[", "")
     if number_mark(text) == 0 { .None } else { .Some(typed_number(text) ?? 0) }
+}
+
+/// The text of the item `v`, which can have an inner list.
+priv fn text_of_item(d: solstice.Description, v: solstice.Value) -> solstice.Value { if d.kind(v) is .Object { d.children(v).find({ field => known_name(d, field, []) == "text" }) ?? v } else { v } }
+
+/// Whether the item `v` starts with a number in a span, as the fix for a number that stays as text writes it.
+priv fn keeps_number(d: solstice.Description, v: solstice.Value) -> bool {
+    let text = text_of_item(d, v)
+    if !(d.kind(text) is .Array) || d.children(text).is_empty() || !(d.kind(d.children(text)[0]) is .Object) { return false }
+    let start = d.children(text)
+    start.truncate(2)
+    number_in(std.text.join([raw_words(d, piece) for piece in start], "")) is .Some(_)
 }
 
 /// The numbers typed in the items that `v` stands for.
 priv fn numbers_of(d: solstice.Description, v: solstice.Value) -> Vec<Option<u64>> {
-    let text = v
-    if d.kind(v) is .Object { if d.children(v).find({ field => known_name(d, field, []) == "text" }) is .Some(own) { text = own } }
+    let text = text_of_item(d, v)
     let is_list = d.kind(text) is .Array
     if is_list && !d.children(text).is_empty() { text = d.children(text)[0] }
-    let written = (d.string(text) ?? "").replace("\r\n", "\n")
+    let written = beside_code((d.string(text) ?? "").replace("\r\n", "\n"))
     if !is_list && text.index == v.index && written.len() <= 4 * MAX_FIXED && item_lines(written) is .Some(lines) && !lines.is_empty() { return [number_in(line.numbered) for line in lines] }
     // The words of a list can follow in its next item.
-    [number_in("${unmarked(without_empty_start(written), false)}${if is_list { "x" } else { "" }}")]
+    [number_in("${unmarked(written, false)}${if is_list { "x" } else { "" }}")]
 }
 
 /// The rule for each of `items`, with what becomes of the numbers typed in them.
@@ -106,17 +117,20 @@ priv fn item_rules(d: solstice.Description, items: Vec<solstice.Value>, style: O
     // Markdown counts on from a first "1.", so many people type only that.
     if (start ?? 1u64) == 1 && all.all({ n => n == .Some(1) || is_number && n is .None }) { all = [if all[i] is .None { .None } else { .Some(i + 1) } for i in 0..all.len()] }
     let first = if all.is_empty() { 0 } else { all[0] ?? 0 }
-    let is_run = first > 0 && start is .None && [i for i in 0..all.len() if all[i] != .Some(first + i) && !(is_number && all[i] is .None)].is_empty()
+    // After the fix for one item, its number is gone or a span. The fixes for the others must still agree with it.
+    let has_kept = items.any({ item => keeps_number(d, item) })
+    let counts_from = [!has_kept && [i for i in 0..all.len() if all[i] != .Some(from + i) && !(is_number && all[i] is .None)].is_empty() for from in [start ?? 1, first]]
+    let is_drawn = is_number && counts_from[0]
+    let is_run = first > 0 && start is .None && counts_from[1]
     let fields = "${if is_number { "" } else { "\"style\": \"number\"" }}${if is_number || first == 1 { "" } else { ", " }}${if first == 1 { "" } else { "\"start\": $first" }}"
     let rules: Vec<TextRule> = []
     let at: u64 = 0
     for numbers in typed {
         let to = at + numbers.len()
         let is_plain = [i for i in at..to if all[i] is .Some(_)].is_empty()
-        let is_drawn = is_number && [i for i in at..to if all[i] is .Some(n) && n != (start ?? 1) + i].is_empty()
         at = to
         rules.push(if is_plain || is_drawn { item_rule() } else if is_run { TextRule { number_advice: " To keep the numbers, write $fields on the list.", ..item_rule() } } else {
-            TextRule { keeps_number: true, number_advice: " The number stays as text, because the list does not count to it.", ..item_rule() }
+            TextRule { keeps_number: true, number_advice: " The number stays as text, because the typed numbers differ from the ones that the list would count.", ..item_rule() }
         })
     }
     rules

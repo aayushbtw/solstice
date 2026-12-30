@@ -44,23 +44,30 @@ priv fn joined_code(d: solstice.Description, v: solstice.Value) -> Option<str> {
     for item in items { pieces.push(code_piece(d, item)?) }
     if pieces.is_empty() { return .None }
     // Strings are lines. With spans among them, a space or a line break at a join shows that the items are parts of a text.
+    // One space at a start can also indent a line, as in " * wet", so it alone does not settle it.
     let are_strings = items.all({ item => d.kind(item) is .Str })
-    let parts = [i for i in 1..pieces.len() if is_part(pieces[i - 1], pieces[i])]
-    let are_lines = are_strings || parts.is_empty()
+    let has_end = false
+    let are_apart = true
     let lines = pieces[0].clone()
+    let words = pieces[0].clone()
     for i in 1..pieces.len() {
-        let is_one_word = is_spaced(char_before(lines, lines.len())) && is_spaced(char_at(pieces[i], 0))
-        if (are_lines || is_one_word) && !pieces[i - 1].ends_with("\n") { lines.push("\n") }
-        lines.push(pieces[i])
+        let (before, next) = (pieces[i - 1].clone(), pieces[i].clone())
+        let is_end = before.ends_with(" ") || before.ends_with("\n") || next.starts_with("\n")
+        has_end = has_end || is_end
+        are_apart = are_apart && (is_end || next.starts_with(" ") && !next.starts_with("  "))
+        if !before.ends_with("\n") && (are_strings || !next.starts_with("\n")) { lines.push("\n") }
+        if is_spaced(char_before(before, before.len())) && is_spaced(char_at(next, 0)) { words.push("\n") }
+        lines.push(next)
+        words.push(next)
     }
-    let shown = if is_code(lines) { fitting(std.json.encode(lines), MAX_FIXED)? } else { return .None }
+    if !is_code(lines) { return .None }
     let line = std.text.join(pieces, "")
-    if line == lines || are_strings { return .Some(shown) }
-    .Some("$shown. If the items are parts of one line, write ${fitting(std.json.encode(line), MAX_FIXED)?}")
+    let guess = if are_strings || !has_end && !are_apart { lines.clone() } else { words.clone() }
+    let shown = fitting(std.json.encode(guess), MAX_FIXED)?
+    if are_strings || has_end && are_apart || line == lines { return .Some(shown) }
+    let (other, are) = if guess == line { (lines, "each a line") } else { (line, "parts of one line") }
+    .Some("$shown. If the items are $are, write ${fitting(std.json.encode(other), MAX_FIXED)?}")
 }
-
-/// Whether `next` goes on where `before` ends. Spaces that indent a line do not count.
-priv fn is_part(before: str, next: str) -> bool { [" ", "\n"].any({ end => before.ends_with(end) }) || next.starts_with("\n") || next.starts_with(" ") && !next.starts_with("  ") }
 
 /// Text that is kept exactly, with each line break as "\n".
 priv fn read_code(mut d: solstice.Description, v: solstice.Value) -> str {

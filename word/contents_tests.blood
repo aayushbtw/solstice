@@ -121,7 +121,7 @@ test "each mistake in a contents block has a place, a message and a fix" {
 }
 
 test "a second table of contents is refused, also after one with a mistake" {
-    let second = r#"bad_value content[1] This is a second table of contents, and the one at content[0] already lists every heading. | Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its "levels", such as "levels": 2."#
+    let second = r#"bad_value content[1] This is a second table of contents, and the one at content[0] already lists every heading. | Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its "levels", such as "levels": 2. If the one that you leave out stands alone on its page, leave out a page break beside it too."#
     std.r#test.assert_eq_str("two", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS$HEADING_AFTER")?, second)
     std.r#test.assert_eq_str("no headings", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS")?, "$NO_HEADINGS\n$second")
     let bad = r#"{"type": "contents", "title": ""}"#

@@ -224,6 +224,8 @@ test "text that is no Markdown is accepted" {
         Row { json: r#""The wall is dry.\r\nThe gate is shut.""#, want: "" },
         Row { json: r#"[" ", "The wall", " ", {"text": "is"}, "\n", "dry"]"#, want: "" },
         Row { json: r#""**** 1234""#, want: "" },
+        Row { json: r##""Balance:\n  1000\n  - 200 fee\n  = 800""##, want: "" },
+        Row { json: r##""* * * * * /usr/bin/backup.sh""##, want: "" },
         Row { json: r#""2**10""#, want: "" },
         Row { json: r#""2**10 and 3**4""#, want: "" },
         Row { json: r#""f(*args, **kwargs)""#, want: "" },
@@ -429,7 +431,8 @@ bad_value content[0].text[5] This item stands for a line break, but it holds no 
 test "a line that starts with > becomes a quote block" {
     for (text, blocks) in [
         ("> a\\n> b", r#"{"type": "quote", "text": "a\nb"}"#),
-        ("> > a\\n>  b ", r#"{"type": "quote", "text": "a\nb"}"#),
+        ("> > a\\n>  b", r#"{"type": "quote", "text": "a\n b"}"#),
+        ("> def f():\\n>     return 1", r#"{"type": "quote", "text": "def f():\n    return 1"}"#),
         ("> a\\n>\\n> b", r#"{"type": "quote", "text": "a"}, {"type": "quote", "text": "b"}"#),
         (">\\n> a\\n> \\n>", r#"{"type": "quote", "text": "a"}"#),
         ("> a **b**", r#"{"type": "quote", "text": ["a ", {"text": "b", "bold": true}]}"#),
@@ -485,6 +488,10 @@ test "two strings of a list that would print as one word are refused" {
         Row { json: r#"["a", "b", "c"]"#, want: r#"bad_text content[0].text[1] This item has no space between it and the text before it, so they would print as one word. | Write this in its place: " b". If the two are one word, write them as one text: "ab".
 bad_text content[0].text[2] This item has no space between it and the text before it, so they would print as one word. | Write this in its place: " c". If the two are one word, write them as one text: "bc"."# },
         Row { json: r#"["Wall 1", "2 is wet"]"#, want: r#"bad_text content[0].text[1] This item has no space between it and the text before it, so they would print as one word. | Write this in its place: " 2 is wet". If the two are one word, write them as one text: "Wall 12 is wet"."# },
+        Row { json: r##"["north", "gate **shut**"]"##, want: r##"markdown content[0].text[1] This item holds Markdown, which would print with its marks: "**shut**". | Write this in its place: " gate ", {"text": "shut", "bold": true}. To print the marks as they are, write {"text": " gate **shut**"}. This text needs a space at its start, unless it and the text before it are one word."## },
+        Row { json: r##"["north", "gate\twall"]"##, want: r##"bad_text content[0].text[1] This item holds a tab. | Write a space in its place: " gate wall". If it stands for a backslash and the letter t, write \\t. This text needs a space at its start, unless it and the text before it are one word."## },
+        Row { json: r##"["north ", "**gate**", "wall"]"##, want: r##"markdown content[0].text[1] This item holds Markdown, which would print with its marks: "**gate**". | Write this in its place: {"text": "gate", "bold": true}. To print the marks as they are, write {"text": "**gate**"}.
+bad_text content[0].text[2] This item has no space between it and the text before it, so they would print as one word. | Write this in its place: " wall". If the two are one word, write them as one text: "**gate**wall"."## },
         Row { json: r#"["a ", "b", " c", ", d", {"text": "e"}, "f", {"footnote": "g"}, "h", "\n", "i"]"#, want: "" },
         Row { json: r#"["打开", "水闸"]"#, want: "" },
     ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}]}")?
@@ -494,12 +501,12 @@ bad_text content[0].text[2] This item has no space between it and the text befor
 test "words in a style field stay in the fix next to a footnote" {
     let rows = [
         (r#"[{"text": "The wall is", "bold": "safe", "footnote": "At low tide."}]"#, r#"wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write this in its place: {"text": "The wall is "}, {"text": "safe", "bold": true}, {"footnote": "At low tide."}. If not, write "bold": true."#, r#"bad_value content[0].text[0] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The wall is ", {"footnote": "At low tide."}]}.
-wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write this in its place: {"text": "The wall is "}, {"text": "safe", "bold": true}. If not, write "bold": true."#),
+wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write it right after this span as {"text": "safe", "bold": true}, and take "bold" out of this span. Put a space between them if they are separate words. If it is not text to print, write "bold": true."#),
         (r#"["The wall is ", {"bold": "safe", "footnote": "At low tide."}]"#, r#"missing_field content[0].text[1] This span has its words in "bold", but they belong in "text". | Write this in its place: {"text": "safe", "bold": true}, {"footnote": "At low tide."}."#, r#"bad_value content[0].text[1] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": [{"text": "safe", "bold": true}, {"footnote": "At low tide."}]}.
-missing_field content[0].text[1] This span has its words in "bold", but they belong in "text". | Write it like this: {"text": "safe", "bold": true}."#),
+missing_field content[0].text[1] This span has its words in "bold", but they belong in "text". | Write the words in "text", and the style as true."#),
         (r#"[{"text": "wall", "bold": "safe", "footnote": ""}]"#, r#"wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write it right after this span as {"text": "safe", "bold": true}, and take "bold" out of this span. Put a space between them if they are separate words. If it is not text to print, write "bold": true.
 bad_text content[0].text[0].footnote "footnote" holds no text. | Write the words of the note. If there is no note here, leave out "footnote", and take out the item if it holds nothing else."#, r#"bad_value content[0].text[0] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["wall ", {"footnote": ""}]}.
-wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write this in its place: {"text": "wall "}, {"text": "safe", "bold": true}. If not, write "bold": true.
+wrong_type content[0].text[0] This span has words in "bold", but a style can only be true. | If "safe" is text to print, write it right after this span as {"text": "safe", "bold": true}, and take "bold" out of this span. Put a space between them if they are separate words. If it is not text to print, write "bold": true.
 bad_text content[0].text[0].footnote "footnote" holds no text. | Write the words of the note. If there is no note here, leave out "footnote", and take out the item if it holds nothing else."#),
         (r#"["wall ", {"bold": "safe", "italic": "yes", "footnote": "At low tide."}]"#, r#"unknown_field content[0].text[1].bold This footnote has no field "bold". | If "safe" is text to print, write it right before this span as {"text": "safe", "bold": true}, and take "bold" out of this span. Put a space between them if they are separate words. If it is not text to print, write "bold": true on the words of the note.
 unknown_field content[0].text[1].italic This footnote has no field "italic". | Put it on the words of the note, such as {"footnote": [{"text": "Measured at low tide.", "bold": true}]}."#, r#"bad_value content[0].text[1] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}.
@@ -521,6 +528,9 @@ test "a quote takes spans and line breaks, and refuses what a paragraph refuses"
 markdown content[0].text[2] This item holds Markdown, which would print with its marks: "> c". | Write this in its place: "\nc". To print the marks as they are, write {"text": "\n> c"}."# },
         Row { json: r#""""#, want: r#"bad_text content[0].text "text" holds no text. | Write the words of the quote, or leave out this block."# },
         Row { json: r#""a\n\nb""#, want: r#"bad_text content[0].text "text" has an empty line. | Write the text without the empty line: "a\nb"."# },
+        Row { json: r##""> a\n\n> b""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "> a". | Write it like this: "a\nb". To print the marks as they are, split the text and write that part as {"text": "> a"}."## },
+        Row { json: r##""> def f():\n>     return 1""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "> def f():". | Write it like this: "def f():\n    return 1". To print the marks as they are, write [{"text": "> def f():\n>     return 1"}]."## },
+        Row { json: r##""Do:\n```\n> x\n\n  y\n```\nEnd""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "```\n> x\n\n  y\n```". | Write a block for each part, in place of this one: {"type": "quote", "text": "Do:"}, {"type": "code", "text": "> x\n\n  y"}, {"type": "quote", "text": "End"}. To print the marks as they are, write the text as a span, {"text": "..."}."## },
         Row { json: r#""**a** b""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "**a**". | Write it like this: [{"text": "a", "bold": true}, " b"]. To print the marks as they are, write [{"text": "**a** b"}]."# },
     ], "$BEFORE{\"type\": \"quote\", \"text\": ", "}]}")?
 }
@@ -601,7 +611,15 @@ markdown content[0].text "text" holds Markdown, which would print with its marks
         Row { json: r##"[{"text": "a", "link": "#gate"}, {"text": " ", "link": "#gate"}, {"text": "b", "link": "#gate"}]"##, want: r##""## },
         Row { json: r##"[{"text": "a", "link": "#gate"}, {"text": " ", "link": "#findings"}, {"text": " ", "link": "#findings"}]"##, want: r##"bad_text content[0].text[1].text This link has no words to click. | Write the words in "text", such as {"text": "the standard", "link": "#findings"}."## },
         Row { json: r#""- [Gate](#gate)""#, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "- [Gate](#gate)". | Write a block for each part, in place of this one: {"type": "list", "style": "bullet", "items": [[{"text": "Gate", "link": "#gate"}]]}. To print the marks as they are, write [{"text": "- [Gate](#gate)"}]."## },
+        Row { json: r##"[{"text": "wall", "link": "https://example.com/a", "link": "https://example.com/b", "link": "https://example.com/c"}]"##, want: r##"repeated_field content[0].text[0].link This span has "link" more than once. | Write it once. Words can hold only one link, so put each other address on words of its own, such as {"text": "the standard", "link": "https://example.com/b"}, {"text": "the standard", "link": "https://example.com/c"}."## },
+        Row { json: r##"[{"text": "wall", "link": "ftp://example.com/a", "link": "ftp://example.com/b", "link": "ftp://example.com/c"}]"##, want: r##"repeated_field content[0].text[0].link This span has "link" more than once. | These addresses cannot be links in any block, so keep them as text: write "text": "wall (ftp://example.com/a) (ftp://example.com/b) (ftp://example.com/c)" and leave out "link"."## },
+        Row { json: r##"[{"text": "wall", "link": "ftp://example.com/a", "link": "https://example.com/b", "link": "https://example.com/c"}]"##, want: r##"repeated_field content[0].text[0].link This span has "link" more than once. | Write it once, as "link": "https://example.com/b". One address cannot be a link in any block, so keep it as text: write "text": "wall (ftp://example.com/a)". Words can hold only one link, so put each other address on words of its own, such as {"text": "the standard", "link": "https://example.com/c"}."## },
     ], "$BEFORE{\"type\": \"paragraph\", \"text\": ", "}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": \"findings\"}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"gate\"}]}")?
+}
+
+test "more links on one span than a fix can show get a sample instead of a part of them" {
+    let links = std.text.join(["\"link\": \"https://example.com/$i\"" for i in 0..30], ", ")
+    std.r#test.assert_eq_str("30", shown_after(problems("$BEFORE{\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", $links}]}]}")?, "words of its own, such as ") ?? "", LINKED_SPAN)
 }
 
 test "without any id the fix for a link shows a heading with one" {
@@ -626,7 +644,7 @@ bad_text content[0].text[1].footnote "footnote" holds no text. | Write the words
         Row { json: r#"["Wall", {"footnote": "x", "bold": true}]"#, want: r#"unknown_field content[0].text[1].bold This footnote has no field "bold". | Put it on the words of the note, such as {"footnote": [{"text": "x", "bold": true}]}."# },
         Row { json: r##"["Wall", {"footnote": ["x ", {"text": "y", "code": true}], "b": true, "link": "#gate"}]"##, want: r##"unknown_field content[0].text[1].b This footnote has no field "b". | Put it on the words of the note, such as {"footnote": [{"text": "x ", "bold": true, "link": "#gate"}, {"text": "y", "bold": true, "code": true, "link": "#gate"}]}.
 unknown_field content[0].text[1].link This footnote has no field "link". | Put it on the words of the note, such as {"footnote": [{"text": "x ", "bold": true, "link": "#gate"}, {"text": "y", "bold": true, "code": true, "link": "#gate"}]}."## },
-        Row { json: r#"["Wall", {"footnote": "x", "bold": "wet"}]"#, want: r#"missing_field content[0].text[1] This span has its words in "bold", but they belong in "text". | Write this in its place: {"text": "wet", "bold": true}, {"footnote": "x"}."# },
+        Row { json: r#"["Wall", {"footnote": "x", "bold": "wet"}]"#, want: r#"missing_field content[0].text[1] This span has its words in "bold", but they belong in "text". | Write this in its place: {"text": " wet", "bold": true}, {"footnote": "x"}. This text needs a space at its start, unless it and the text before it are one word."# },
         Row { json: r##"["Wall", {"footnote": "x", "link": "bad"}]"##, want: r##"unknown_field content[0].text[1].link This footnote has no field "link". | Put it on the words of the note, such as {"footnote": [{"text": "Measured at low tide.", "link": "https://example.com"}]}."## },
         Row { json: r##"["Wall", {"footnote": [{"text": "x", "note": "y"}]}]"##, want: r##"bad_value content[0].text[1].footnote[0] A footnote cannot hold another footnote. | Write this in its place: "x (y)"."## },
         Row { json: r#"["Wall", {"note": "x", "type": "footnote", "number": 1}]"#, want: r#"unknown_field content[0].text[1].note This footnote has no field "note". | Rename it to "footnote".
@@ -883,6 +901,7 @@ test "very long text is read in reasonable time" {
         let text = "a ${part.repeat(60_000)}"
         assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?.len() < 5_000
     }
+    assert problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [[${"\"a \", \"b \", ".repeat(40_000)}\"c\"]]}]}")? == ""
     assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"${"[a ".repeat(170_000)}${"[b](#)".repeat(85_000)}\"}]}")?.len() < 5_000
     for part in ["[a](https://example.com/a) ", "[a](#a) ", "[a](#a|b) "] { assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"a ${part.repeat(60_000)}\"}]}")?.len() < 5_000 }
     let nested = "${"[".repeat(13_000)}wall${"](#)".repeat(13_000)}"

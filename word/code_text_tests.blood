@@ -22,6 +22,9 @@ test "each mistake in code has a fix" {
         (r#"["if a:", {"text": "    b()", "bold": true}, "c()"]"#, r#""if a:\n    b()\nc()""#, r#""if a:    b()c()""#), (r#"["f(", {"text": "1"}, ")"]"#, r#""f(\n1\n)""#, r#""f(1)""#),
         (r#"["run ", {"text": "a"}, "b"]"#, r#""run a\nb""#, r#""run ab""#),
     ] { rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $lines. If the items are parts of one line, write $line. A code block has no styles of its own." }) }
+    for (json, lines) in [(r#"[{"text": "/**"}, {"text": " * Adds one."}, {"text": " */"}, {"text": "add()"}]"#, r#""/**\n * Adds one.\n */\nadd()". If the items are parts of one line, write "/** * Adds one. */add()""#), (r#"[{"text": "a:"}, {"text": " b: 1"}]"#, r#""a: b: 1". If the items are each a line, write "a:\n b: 1""#)] {
+        rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $lines. A code block has no styles of its own." })
+    }
     for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "type": "b()"}]"#, r#"[{"text": "a", "break": true}, "b"]"#, "[\"${"a".repeat(2_100)}\"]"] {
         rows.push(Row { json: json.clone(), want: "$is_list | $generic" })
     }

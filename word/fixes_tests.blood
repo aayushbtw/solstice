@@ -36,6 +36,11 @@ const WRONG_TEXTS: Vec<str> = [
     r#"[{"text": "north", "link": "ftp://example.com/one", "url": "ftp://example.com/two"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "url": "https://example.com/two"}]"#, r#"[{"text": "north", "link": "ftp://example.com/one", "link": "ftp://example.com/two"}]"#,
     r#"[{"text": "north", "link": "https://example.com/one", "link": "https://example.com/two"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "url": "ftp://example.com/two"}]"#, r##"[{"text": "north", "link": "#gate"}]"##,
     r#"[{"text": "north", "bold": "wall", "link": "ftp://example.com/one"}]"#, r#"[{"text": "north", "footnote": "wall"}]"#, r#"["north ", {"note": "wall"}]"#, r#"["north", {"footnote": [{"text": "wall", "footnote": "gate"}]}]"#, r#"["north", {"break": true}, "wall"]"#,
+    r#"[{"text": "north", "link": "https://example.com/one", "link": "https://example.com/two", "link": "https://example.com/three"}]"#, r#"[{"text": "north", "link": "ftp://example.com/one", "link": "ftp://example.com/two", "link": "ftp://example.com/three"}]"#,
+    r#"[{"text": "north", "link": "ftp://example.com/one", "link": "https://example.com/two", "link": "https://example.com/three"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "link": "ftp://example.com/two"}]"#,
+    r#""> north:\n>     wall""#, r#""> north\n\n> wall""#, r#""> north\n> ```\n> wall\n>\n>   gate\n> ```""#, r#""north:\n  - 200 wall\n  = 800""#, r#"["north", {"footnote": "gate", "bold": "wall"}]"#, r#"["north", {"code": "wall"}]"#,
+    r#""north:\n```yaml\n- wall: gate\n```""#, r##""north:\n```\n# wall\n\n> gate\n```\n7 dry""##, r#""```\n- north\n```\n- wall""#, r#"[{"text": "/* north"}, {"text": " * wall"}, {"text": " */"}, {"text": "gate()"}]"#,
+    r#""* * * * * north""#, r#"["north", "wall\tgate"]"#, r#"["north", "gate **shut**", "wall"]"#,
 ]
 
 const LIST_PLACES: Vec<(str, str)> = [
@@ -46,12 +51,17 @@ const LIST_PLACES: Vec<(str, str)> = [
 const WRONG_ITEMS: Vec<str> = [
     r#"["3. north", "4. wall"]"#, r#"["1. north", "2. wall"]"#, r#"["1. north", "5. wall"]"#, r#"["1. north", "gate", "7. wall"]"#, r#"["- 3. **north**\n- 4. wall", "5. gate"]"#, r#"["**3.** north", "**4.** wall"]"#,
     r#"[["3. ", {"text": "north", "bold": true}], "4. wall"]"#, r#"[["7. north ", {"text": "wall", "bold": true}], "gate"]"#, r#"[{"text": "3. north", "items": ["5. wall", "6. gate"]}]"#, r#""3. north\n4. wall""#, r#""3. north\n7. wall""#,
+    r#"["3. north", "2. wall", "1. gate"]"#, r#"["1. north", "2. wall", "4. gate"]"#, r#"["**3.** north", "**2.** wall", "**1.** gate"]"#, r#"["0. north", "1. wall"]"#, r#"[["  4. north ", {"text": "wall", "bold": true}], ["  5. gate"]]"#,
+    r#"[["  4. north ", {"text": "wall", "bold": true}], "2. gate"]"#, r#"[{"text": "  7. north", "items": ["wall"]}]"#, r#"["1. north:\n```\n1. wall\n```", "2. gate"]"#,
 ]
 
 /// Fixes that show no JSON to copy, because only the author can write it. They name all that must stay.
-const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together"]
+const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as "]
 
-const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "ftp://example.com/one", "ftp://example.com/two", "exa..mple/one", "wall.html", "photos/wall.png"]
+/// Fixes that write words a second time. A link or a note that leaves its text takes the words it stood on, and a heading gets the id of a link.
+const REPEATS: Vec<str> = [" in a paragraph block", "add \"id\": ", "\"id\": \"gate\""]
+
+const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "https://example.com/three", "ftp://example.com/one", "ftp://example.com/two", "ftp://example.com/three", "exa..mple/one", "wall.html", "photos/wall.png"]
 
 priv fn range_of(d: solstice.Description, v: solstice.Value) -> (u64, u64) { (d.nodes[v.index.to_u64()].at.to_u64(), d.nodes[v.index.to_u64()].at.to_u64() + d.raw(v).len()) }
 
@@ -65,6 +75,21 @@ priv fn taken_out(d: solstice.Description, source: str, v: solstice.Value) -> Ed
 priv fn at_end(source: str, block: str) -> Edit {
     let end = source.len() - (if source.ends_with("]}") { 2 } else { 0 })
     Edit { from: end, to: end, new: ", $block" }
+}
+
+/// The edits for a "link" that is repeated in `span`.
+priv fn link_edits(d: solstice.Description, source: str, span: solstice.Value, fix: str) -> Vec<Edit> {
+    let kept = shown_after(fix, "Write it once, as \"link\": ")
+    let is_kept = fix.contains(" and leave out \"link\"")
+    let edits: Vec<Edit> = []
+    for child in d.children(span) {
+        let name = name_of(d, child)
+        if name == "text" && shown_after(fix, "write \"text\": ") is .Some(text) { edits.push(Edit { from: range_of(d, child).0, to: range_of(d, child).1, new: text }) }
+        if name != "link" { continue }
+        if !is_kept && (kept is .None || kept == .Some(d.raw(child).to_owned())) { is_kept = true } else { edits.push(taken_out(d, source, child)) }
+    }
+    if shown_after(fix, "on words of its own, such as ") is .Some(beside) { edits.push(Edit { from: range_of(d, span).1, to: range_of(d, span).1, new: ", $beside" }) }
+    edits
 }
 
 /// What someone who copies the JSON of a fix to the place that it names writes.
@@ -87,6 +112,8 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
     for lead in ["paragraph block: ", "to the heading that you mean, such as ", "right after the words it belongs to, such as "] {
         if shown_after(fix, lead) is .Some(block) && block.starts_with("{\"type\"") { edits.push(at_end(source, block)) }
     }
+    if shown_after(fix, "so write this there: ") is .Some(blocks) { edits.push(at_end(source, blocks)) }
+    if fix.contains("No text is left here. ") { edits.push(Edit { from, to, new: "\"Dry\"" }) }
     if shown_after(fix, "add \"id\": ") is .Some(id) { edits.push(at_end(source, "{\"type\": \"heading\", \"level\": 1, \"text\": \"Quay\", \"id\": $id}")) }
     if shown_after(fix, "in place of this one: ") is .Some(blocks) && value_at(d, d.root(), "content[0]") is .Some(block) {
         edits.push(Edit { from: range_of(d, block).0, to: range_of(d, block).1, new: blocks })
@@ -104,6 +131,7 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
     if fix.starts_with("Write \\n in the text in its place") { return [Edit { from, to, new: "\"\\n\"" }] }
     if fix.starts_with("Write a space in ") { return [Edit { from, to, new: if d.kind(v) is .Str { raw.replace("\\n", " ").replace("\\t", " ") } else { "\" \"" } }] }
     let span = if d.kind(v) is .Object { v } else { solstice.Value { index: d.nodes[v.index.to_u64()].parent } }
+    if m.kind is .RepeatedField && name_of(d, v) == "link" { return link_edits(d, source, span, fix) }
     if shown_after(fix, " this span as ") is .Some(beside) {
         let at = if fix.contains("right before this span") { range_of(d, span).0 } else { range_of(d, span).1 }
         edits.push(Edit { from: at, to: at, new: if at == range_of(d, span).0 { "$beside, " } else { ", $beside" } })
@@ -128,57 +156,88 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
     edits
 }
 
-priv fn first_followed(d: solstice.Description, source: str, all: Vec<solstice.Mistake>) -> Vec<solstice.Mistake> {
-    for m in all { if !edits_of(d, source, m).is_empty() { return [m.clone()] } }
-    []
+/// Which of the fixes someone follows before the next build.
+@derive(Copy, Eq)
+priv enum Pace { All, First, Last }
+
+priv fn at_pace(d: solstice.Description, source: str, pace: Pace) -> Vec<solstice.Mistake> {
+    let all = d.mistakes()
+    if pace is .All { return all }
+    let with_edits = [m.clone() for m in all if !edits_of(d, source, m).is_empty()]
+    if with_edits.is_empty() { [] } else { [with_edits[if pace is .First { 0 } else { with_edits.len() - 1 }].clone()] }
 }
 
-/// `source` after the fixes of `all` are followed at once. Of two fixes that write the same text, the last one stays.
-priv fn after_all(d: solstice.Description, source: str, all: Vec<solstice.Mistake>) -> str {
+/// `source` after the fixes of `all` are followed at once, and the edits that contradict each other.
+priv fn after_all(d: solstice.Description, source: str, all: Vec<solstice.Mistake>) -> (str, str) {
+    let edits: Vec<Edit> = []
+    for m in all { for edit in edits_of(d, source, m) { if edit.new.starts_with(", ") || !edits.any({ e => e.from == edit.from && e.to == edit.to && e.new == edit.new }) { edits.push(edit.clone()) } } }
     let kept: Vec<Edit> = []
-    for m in all {
-        for edit in edits_of(d, source, m) {
-            if edit.from < edit.to && kept.any({ k => k.from <= edit.from && k.to >= edit.to && k.to - k.from > edit.to - edit.from }) { continue }
-            kept = [k.clone() for k in kept if k.from == k.to || k.from < edit.from || k.to > edit.to]
-            if !kept.any({ k => k.from == edit.from && k.to == edit.to && k.new == edit.new }) { kept.push(edit.clone()) }
-        }
+    let clash = ""
+    for edit in edits {
+        let over = [other.clone() for other in edits if other.from < edit.to && edit.from < other.to && (other.from != edit.from || other.to != edit.to || other.new != edit.new)]
+        // Text that another fix moves whole keeps its own mistake for the next build.
+        let is_moved = over.all({ other => other.from <= edit.from && other.to >= edit.to && other.to - other.from > edit.to - edit.from }) && edits.any({ e => e.new.contains(source[edit.from..edit.to]) })
+        let is_mover = over.all({ other => other.from >= edit.from && other.to <= edit.to && other.to - other.from < edit.to - edit.from }) && over.all({ other => edits.any({ e => e.new.contains(source[other.from..other.to]) }) })
+        if over.is_empty() || is_mover { kept.push(edit.clone()) } else if !is_moved { clash.push("\n  against ${edit.new}") }
     }
     kept.sort_by { a, b => a.from.cmp(b.from) }
     let out = ""
     let from: u64 = 0
     for edit in kept {
-        out.push(source[std.num.min(from, edit.from)..edit.from])
+        out.push(source[from..edit.from])
         out.push(edit.new)
         from = edit.to
     }
     out.push(source[from..])
+    (out, clash)
+}
+
+/// The words and the numbers of `text`, with one space around each.
+priv fn spaced_words(text: str) -> str {
+    let out = " "
+    for c in text.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } else if !out.ends_with(" ") { out.push(" ") } }
+    if out.ends_with(" ") { out } else { "$out " }
+}
+
+/// The items of `list` with the numbers that it draws. A typed number stands in for the drawn one.
+priv fn numbered(list: ListBlock) -> str {
+    let out = ""
+    for i in 0..list.items.len() {
+        let text = ""
+        for inline in list.items[i].text { if inline is .Span(span) { text.push(span.text) } }
+        if list.style is .Number && number_mark(text) == 0 { out.push("${list.start + i} $text ") }
+        if list.items[i].inner is .Some(inner) { out.push(numbered(inner)) }
+    }
     out
 }
 
-priv fn add_drawn(list: ListBlock, mut all: std.BTreeSet<str>) {
-    for i in 0..list.items.len() {
-        if list.style is .Number { all.insert("${list.start + i}") }
-        if list.items[i].inner is .Some(inner) { add_drawn(inner, mut all) }
+priv fn count_of(words: str, word: str) -> u64 { words.split(" ").filter({ w => w == word }).len() }
+
+/// What of `text` is lost or doubled between `before` and `after`, which are whole descriptions. `repeats` is true when words may also stand twice.
+priv fn changed_words(text: str, before: str, after: str, repeats: bool) -> str fails { solstice.Mistake } {
+    let written = solstice.Description.parse(text)?
+    let own = spaced_words(if written.kind(written.root()) is .Number { text } else { raw_words(written, written.root()) })
+    let d = solstice.Description.parse(before)?
+    let was = spaced_words(raw_words(d, d.root()))
+    let again = solstice.Description.parse(after)?
+    let now = spaced_words(raw_words(again, again.root()))
+    let drawn = " "
+    if read_without_images(mut again) is .Some(doc) { for block in doc.content { if block.body is .List(list) { drawn.push(numbered(list)) } } }
+    drawn = spaced_words(drawn)
+    let out = ""
+    let words = own.trim().split(" ")
+    for i in 0..words.len() {
+        let word = words[i]
+        if !std.text.is_ascii_digit(word.byte(0)) {
+            if count_of(now, word) < count_of(was, word) || !repeats && count_of(now, word) > count_of(was, word) { out.push(" $word ${count_of(was, word)} -> ${count_of(now, word)}") }
+            continue
+        }
+        if after.contains("\"page_number\"") { continue }
+        // A list can draw a typed number, but only in front of the same words.
+        let with_next = if i + 1 < words.len() { " $word ${words[i + 1]} " } else { " $word " }
+        if !now.contains(with_next) && !drawn.contains(with_next) { out.push(" $word") }
     }
-}
-
-/// The words of `json`, and the numbers that its lists draw. A page field stands for the "1" of a typed page number.
-priv fn kept_words(json: str) -> std.BTreeSet<str> fails { solstice.Mistake } {
-    let all = words_of(json)?
-    let d = solstice.Description.parse(json)?
-    if read_without_images(mut d) is .Some(doc) { for block in doc.content { if block.body is .List(list) { add_drawn(list, mut all) } } }
-    if json.contains("\"page_number\"") { all.insert("1") }
-    all
-}
-
-/// The words and the numbers of all strings in `json`.
-priv fn words_of(json: str) -> std.BTreeSet<str> fails { solstice.Mistake } {
-    let d = solstice.Description.parse(json)?
-    let text = ""
-    for c in raw_words(d, d.root()).chars() { if std.text.is_alphanumeric(c) { text.push_char(c) } else { text.push(" ") } }
-    let all: std.BTreeSet<str> = std.BTreeSet.new()
-    for word in text.split(" ") { if word != "" { all.insert(word.clone()) } }
-    all
+    out
 }
 
 test "someone who copies each fix loses no word, no address and no image" {
@@ -186,24 +245,27 @@ test "someone who copies each fix loses no word, no address and no image" {
     for (places, texts) in [(TEXT_PLACES, WRONG_TEXTS), (LIST_PLACES, WRONG_ITEMS)] {
         for (name, place) in places {
             for text in texts {
-                for at_once in [true, false] {
-                    let source = place.replace("TEXT", text)
+                for (pace, label) in [(Pace.All, "all"), (Pace.First, "first"), (Pace.Last, "last")] {
+                    let before = place.replace("TEXT", text)
+                    let source = before.clone()
                     let steps = source.clone()
+                    let repeats = false
                     for _ in 0..8 {
                         let d = solstice.Description.parse(source)?
                         read_without_images(mut d)
-                        let all = d.mistakes()
-                        if all.is_empty() { break }
-                        let next = after_all(d, source, if at_once { all } else { first_followed(d, source, all) })
+                        if d.count() == 0 { break }
+                        repeats = repeats || d.mistakes().any({ m => REPEATS.any({ words => m.fix.contains(words) }) })
+                        let (next, clash) = after_all(d, source, at_pace(d, source, pace))
+                        if clash != "" { faults.push("$name, $label, two fixes clash: $steps$clash") }
                         if next == source { break }
                         source = next
                         steps.push("\n  -> $source")
                     }
                     let left = problems(source)?
-                    if left != "" && !PROSE.any({ start => left.contains(" | $start") }) { faults.push("$name, $at_once: $steps\n  left: $left") }
-                    let end = kept_words(source)?
-                    for word in words_of(text)?.to_vec_cloned() { if !end.contains(word) { faults.push("$name, $at_once, lost $word: $steps") } }
-                    for address in ADDRESSES { if place.replace("TEXT", text).contains(address) && !source.contains(address) { faults.push("$name, $at_once, lost $address: $steps") } }
+                    if left != "" && !PROSE.any({ start => left.contains(" | $start") }) { faults.push("$name, $label: $steps\n  left: $left") }
+                    let changed = changed_words(text, before, source, repeats)?
+                    if changed != "" { faults.push("$name, $label, words changed:$changed: $steps") }
+                    for address in ADDRESSES { if before.contains(address) && !source.contains(address) { faults.push("$name, $label, lost $address: $steps") } }
                 }
             }
         }
