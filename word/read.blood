@@ -20,11 +20,16 @@ struct Draft {
     number: u64 = 0
     style: str = ""
     level: Option<u64> = .None
-    is_numbered: bool = false
+    /// The w:numId and w:ilvl of the paragraph itself.
+    num: Option<u64> = .None
+    num_level: Option<u64> = .None
     label: str = ""
     /// The level in its list, from 0.
     list_level: Option<u64> = .None
+    mark: RunLook = RunLook {}
     is_mark_deleted: bool = false
+    /// Whether a section ends with it.
+    has_section: bool = false
     is_searched: bool = true
     /// The stretch of the last text, 0 when `edit` does not search it, and None after a character that has its own element.
     stretch: Option<u64> = .None
@@ -78,6 +83,8 @@ struct ReadStory {
     copied_tables: u64 = 0
     /// What the current top-level table takes so far, or None outside of tables.
     table_bytes: Option<u64> = .None
+    /// Whether the cell that is read lies under a merged cell.
+    is_covered: bool = false
     labels: Labels
     notes: Notes
     changes: Changes
@@ -104,9 +111,9 @@ fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -
     let searched = searched_in(part, data.clone())?
     let reader = solstice.Reader.new(part, move data)?
     let targets = file.package.targets(part)?
+    let labels = Labels.new(file, styles, map.numbers_lists)?
     let s = ReadStory {
-        part, section: section.clone(), reader, styles, targets, map, searched,
-        labels: Labels.new(file, index)?,
+        part, section: section.clone(), reader, styles, targets, map, searched, labels,
         notes: Notes.new(file, index)?,
         changes: Changes.new(file, index)?,
         survey: solstice.Survey.new(), queue: std.VecDeque.new(),
@@ -203,7 +210,7 @@ fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.
         .CommentMark | .NoteMark => s.read_note()?,
         .Table => s.read_table()?,
         .Drawn => s.read_drawing()?,
-        .ControlProperties | .Properties | .Setting | .Numbering | .Look | .Change | .Marker => s.read_property()?,
+        .ControlProperties | .Properties | .Setting | .Look | .Change | .Marker => s.read_property()?,
         .Subdocument | .Named => s.leave_out(unread_reason(s.reader.tag().local))?,
         .Unknown => s.leave_out(UNKNOWN_REASON)?,
         _ => s.leave_out(PLACE_REASON)?,
@@ -373,7 +380,6 @@ fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
 fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
     match meaning_of(tag) {
-        .Numbering => return s.read_numbering()?,
         .Look | .Change | .Insertion | .Deletion => return s.read_look()?,
         .Drawn => return s.read_drawing()?,
         .Unknown => return s.leave_out(UNKNOWN_REASON)?,
@@ -391,9 +397,14 @@ fn ReadStory.keep_setting(mut s: ReadStory) {
     let tag = s.reader.tag()
     let value = tag.attr(.Word, "val").to_owned()
     let of_paragraph = s.reader.inside(1, .Word, "pPr") && s.reader.inside(2, .Word, "p")
+    let in_numbering = s.reader.inside(1, .Word, "numPr") && s.reader.inside(2, .Word, "pPr") && s.reader.inside(3, .Word, "p")
     match tag.local {
         "pStyle" if of_paragraph => s.draft.style = value,
         "outlineLvl" if of_paragraph => s.draft.level = outline_of(value),
+        "sectPr" if of_paragraph => s.draft.has_section = true,
+        "numId" if in_numbering => s.draft.num = .Some(id_in(tag, "val")),
+        "ilvl" if in_numbering => s.draft.num_level = .Some(id_in(tag, "val")),
+        "rStyle" if s.is_of_mark() => s.draft.mark.style = value,
         "rStyle" if s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") => s.draft.run.style = value,
         _ => {},
     }

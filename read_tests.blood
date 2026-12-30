@@ -241,7 +241,7 @@ test "every part is named, unless it can hold no content" {
         part("word/printerSettings/notes.txt", "x"), part("word/lost.rels", "<odd>gone</odd>"), part("word/_rels/lost.txt", "x"), part("%5BContent_Types%5D.xml", "<odd>two</odd>"),
     ]
     std.r#test.assert_eq_str("parts", std.text.join(unread_lines(read_parts(word_with(w_paragraph("a"), more))?.not_checked), "\n"), std.text.join([
-        "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.", "word/numbering.xml|w:numbering|1|0|yet.",
+        "word/odd.xml|odd|1|4|yet.", "word/settings.xml|w:settings|1|0|yet.",
         "word/webSettings.xml|w:webSettings|1|3|yet.", "word/theme/theme1.xml|a:theme|1|3|yet.",
         "word/Embeddings/plan.xlsx||0|0|files.", "word/vbaProject.bin||0|0|macros.", "word/media/image1.png||0|0|yet.", "docProps/thumbnail.jpeg||0|0|yet.", "word/kept/||0|0|yet.",
         "word/printerSettings/notes.txt||0|0|yet.", "word/lost.rels|odd|1|4|yet.", "word/_rels/lost.txt||0|0|yet.", "%5BContent_Types%5D.xml|odd|1|3|yet.",

@@ -9,7 +9,7 @@ priv fn document_of(body: str) -> solstice.testdata.Part { solstice.part("word/d
 priv fn styles_of(inner: str) -> solstice.testdata.Part { solstice.part("word/styles.xml", "<w:styles $W>$inner</w:styles>") }
 
 priv fn word_file(body: str, more: Vec<solstice.testdata.Part>) -> Vec<u8> fails { zip.Error } {
-    let links = "${solstice.link("s", "styles", "styles.xml")}${"<Relationship Id=\"web\" Type=\"urn:hyperlink\" Target=\"https://example.com/tide\" TargetMode=\"External\"/>"}${solstice.link("near", "hyperlink", "notes/plan.txt")}${solstice.link("own", "hyperlink", "#tide")}${solstice.link("lost", "hyperlink", "#p5")}"
+    let links = "${solstice.link("s", "styles", "styles.xml")}${solstice.link("n", "numbering", "numbering.xml")}${"<Relationship Id=\"web\" Type=\"urn:hyperlink\" Target=\"https://example.com/tide\" TargetMode=\"External\"/>"}${solstice.link("near", "hyperlink", "notes/plan.txt")}${solstice.link("own", "hyperlink", "#tide")}${solstice.link("lost", "hyperlink", "#p5")}"
     let parts: Vec<solstice.testdata.Part> = [
         solstice.types(solstice.override_for("word/document.xml", "wordprocessingml.document.main")), solstice.links("_rels/.rels", solstice.link("d", "officeDocument", "word/document.xml")),
         solstice.links("word/_rels/document.xml.rels", links), document_of(body),
@@ -281,7 +281,7 @@ test "each kind of content that is not read yet is named with its reason" {
     let control: fn(str) -> str = { inner => p("<w:sdt><w:sdtPr>$inner</w:sdtPr><w:sdtContent>${r("a")}</w:sdtContent></w:sdt>") }
     for (body, element, words) in [
         ("<w:tr/>", "w:tr", "in this place"),
-        (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:numPr", "labels"),
+        (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:p", "does not define the list"),
         (run("<w:endnoteReference/>"), "w:endnoteReference", "footnotes and endnotes"), (run("<w:footnoteRef/>"), "w:footnoteRef", "footnotes and endnotes"), (run("<w:commentReference/>"), "w:commentReference", "comments"), ("<w:commentRangeStart/>", "w:commentRangeStart", "comments"),
         ("<w:ins>${p("")}</w:ins>", "w:ins", "tracked changes"), (p("<w:moveTo/>"), "w:moveTo", "tracked changes"), (p("<w:moveFrom/>"), "w:moveFrom", "tracked changes"), (p("<w14:conflictDel/>"), "w14:conflictDel", "tracked changes"),
         (p("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"), "w:del", "tracked changes"), (look("<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"), "w:rPrChange", "tracked changes"), ("<w:sectPr><w:sectPrChange/></w:sectPr>", "w:sectPrChange", "tracked changes"),
@@ -309,7 +309,7 @@ test "styles that hide a run or number a paragraph are named" {
     let hiding = "<w:style w:type=\"character\" w:styleId=\"Gone\"><w:rPr><w:vanish/></w:rPr></w:style>"
     let hidden = "<w:r><w:rPr><w:rStyle w:val=\"Gone\"/></w:rPr><w:t>a</w:t></w:r>"
     for (body, named) in [
-        (paragraph_in("Child", "a"), ["w:p 1 0"].to_vec()), (paragraph_in("Off", "a"), []), (p("<w:pPr><w:pStyle w:val=\"List\"/><w:numPr/></w:pPr>"), ["w:numPr 1 0"]),
+        (paragraph_in("Child", "a"), ["w:p 1 0"].to_vec()), (paragraph_in("Off", "a"), []), (p("<w:pPr><w:pStyle w:val=\"List\"/><w:numPr/></w:pPr>"), ["w:p 1 0"]),
         (p("<w:pPr><w:pStyle w:val=\"List\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr>"), []),
         (p(hidden), ["w:r 1 0"]), (p(hidden.replace("<w:t>a</w:t>", "")), []), (p(hidden.replace("</w:rPr>", "<w:vanish w:val=\"0\"/></w:rPr>")), []),
     ] {

@@ -822,6 +822,9 @@ class Words(Case):
             self.assert_same(files, output([para("p1", "one"), para("p2", "two")], [named(name, 1)]), f"{name} #53")
             self.assert_different(files, output([para("p1", "one")], [named(name, 1)]), 'p2: the paragraph is missing: "two"', f"{name} #53")
             self.assert_different(files, output([para("p1", "one"), para("p2", "two")], [named(name, 3)]), f"names 3 {name}", f"{name} #53")
+        blocks = [para("p1", "one"), para("p2", "two")]
+        self.assert_same(files, output(blocks, [named("w:p", 1)]))
+        self.assert_different(files, output(blocks, [named("w:p", 1, 3)]), "A line `w:p #<issue>` in not_read_yet.txt would permit it")
 
     def test_link_to_a_place_that_is_not_there(self) -> None:
         files = word_file(p(f'<w:bookmarkStart w:id="1" w:name="shore"/><w:hyperlink w:anchor="shore">{r("up")}</w:hyperlink><w:hyperlink w:anchor="quay">{r("away")}</w:hyperlink>'))

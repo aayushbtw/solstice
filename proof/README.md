@@ -34,7 +34,7 @@ The exit status is `0` when at least one file is the same, none is different and
 
 - Paragraphs, tables, rows, cells, merged cells, notes, comments, tracked changes, links, pictures and symbols have to be in the output once, at their own place.
 - All other text has to be inside an element or a part that `not_checked` names, with the right count and number of characters.
-- Only some kinds may be named: what the design always names, elements that no standard has, and the lines of `not_read_yet.txt`. An issue that teaches `read` a kind removes its lines.
+- Only some kinds may be named: what the design always names, paragraphs whose list label is not certain, elements that no standard has, and the lines of `not_read_yet.txt`. An issue that teaches `read` a kind removes its lines.
 - An entry without characters can say something about text that is printed, such as `w:ins` or `w:numPr`. It never excuses text that is missing.
 - The element of an entry has its usual prefix, or the prefix that the file uses.
 - Numbers of characters are code points. White space between elements does not count.

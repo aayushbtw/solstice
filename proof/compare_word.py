@@ -948,7 +948,9 @@ class Comparison:
             ways |= {(count, characters) for count in {way[0] for way in ways} for _, characters in walk.stray_ways("copy", "other copy")}
         elif walk and name in CODE:
             ways |= self.untold_codes(walk, name)
-        fault = "" if walk and name == walk.root and not walk.story and name not in DATA_PARTS else self.permission_fault(name, any(characters for _, characters in ways))
+        # Without characters it says that the label of a list item is not certain.
+        is_label = name == "w:p" and not said[1]
+        fault = "" if is_label or walk and name == walk.root and not walk.story and name not in DATA_PARTS else self.permission_fault(name, any(characters for _, characters in ways))
         if walk and any(characters for _, characters in walk.stray_ways(name)):
             pass
         elif name in ("w:fldSimple", "w:ins", "w:moveTo"):

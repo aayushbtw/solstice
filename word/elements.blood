@@ -49,7 +49,6 @@ enum Meaning {
     Properties
     /// A property, or something in one, that holds no content.
     Setting
-    Numbering
     /// A property that changes the meaning of the text.
     Look
     Change
@@ -88,7 +87,6 @@ fn word_meaning(local: str) -> Meaning {
         "sdtContent" => .Content,
         "sdtPr" => .ControlProperties,
         "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" => .Properties,
-        "numPr" => .Numbering,
         "vanish" | "specVanish" | "strike" | "dstrike" | "vertAlign" | "position" | "rFonts" => .Look,
         "rPrChange" | "pPrChange" | "sectPrChange" | "tblPrChange" | "tblPrExChange" | "tblGridChange" | "trPrChange" | "tcPrChange" | "numberingChange" | "cellIns" | "cellDel" | "cellMerge" => .Change,
         "proofErr" | "lastRenderedPageBreak" | "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => .Marker,
@@ -119,7 +117,7 @@ priv fn is_setting(local: str) -> bool {
         "color" | "spacing" | "w" | "kern" | "sz" | "szCs" | "highlight" | "u" | "effect" | "bdr" | "shd" | "fitText" | "rtl" | "cs" | "em" | "lang" | "eastAsianLayout" | "oMath" => true,
         "pStyle" | "keepNext" | "keepLines" | "pageBreakBefore" | "framePr" | "widowControl" | "suppressLineNumbers" | "pBdr" | "between" | "bar" | "tabs" | "suppressAutoHyphens" => true,
         "kinsoku" | "wordWrap" | "overflowPunct" | "topLinePunct" | "autoSpaceDE" | "autoSpaceDN" | "bidi" | "adjustRightInd" | "ind" | "contextualSpacing" | "mirrorIndents" => true,
-        "suppressOverlap" | "jc" | "textDirection" | "textAlignment" | "textboxTightWrap" | "outlineLvl" | "divId" | "cnfStyle" | "ilvl" | "numId" => true,
+        "suppressOverlap" | "jc" | "textDirection" | "textAlignment" | "textboxTightWrap" | "outlineLvl" | "divId" | "cnfStyle" | "numPr" | "ilvl" | "numId" => true,
         "sectPr" | "headerReference" | "footerReference" | "footnotePr" | "endnotePr" | "pos" | "numFmt" | "numStart" | "numRestart" | "type" | "pgSz" | "pgMar" | "paperSrc" | "pgBorders" => true,
         "lnNumType" | "pgNumType" | "cols" | "col" | "formProt" | "vAlign" | "noEndnote" | "titlePg" | "rtlGutter" | "docGrid" | "printerSettings" => true,
         "tblPr" | "tblPrEx" | "tblGrid" | "gridCol" | "tblStyle" | "tblpPr" | "tblOverlap" | "bidiVisual" | "tblStyleRowBandSize" | "tblStyleColBandSize" | "tblW" | "tblCellSpacing" | "tblInd" => true,

@@ -68,6 +68,8 @@ For Word files, `read` prints:
 - Links with their address, or a place in the document such as `#p33`. An address of more than 4,096 bytes is named under `not_checked` instead.
 - The stored result of fields, with the field named in the paragraph's comment.
 - Tables, with each cell in its own column.
+- The labels of lists and numbered headings, such as `2.1` or `(b)`, as `label` in the comment, because Word computes them and they are not text in the file. Solstice computes Arabic, letter, and roman numbers.
+- List items keep their level. A list item without a label has a bullet, or a label that Solstice does not print. `not_checked` then names the paragraph as `w:p`, for example when the kind of number is not computed or when Word can count in more than one way.
 - Tabs, `<br>` for any break, no-break and soft characters, and readings over East Asian text. No-break characters, soft hyphens, and readings are also named in the comment.
 
 Every paragraph outside tables ends with its place, such as `<!-- p1 -->`, including empty paragraphs. A paragraph in a table has its place only in the JSON.
@@ -82,7 +84,6 @@ In tables of Word files:
 
 For Word files, `read` does not read these items yet and names them under `not_checked`:
 
-- List labels.
 - The title and description of a table, which are its alt text.
 - Headers, footers, footnotes, endnotes, and comments.
 - Tracked changes. Inserted text is printed, and deleted text is not.
@@ -116,7 +117,7 @@ JSON fields:
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
 - `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
 - `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
-- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, or `table`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
+- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
   - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
   - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.

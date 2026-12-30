@@ -1,0 +1,183 @@
+namespace solstice.word
+
+/// `kind:text:properties` for each level from 0, such as `decimal:%1. lowerLetter:%2):start=3,lvlRestart=0`. `~` is an absent text, `_` is a space and `skip` is an absent level.
+priv fn levels(list: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for item in list.split(" ") {
+        if item != "skip" && item != "" { out.push(level_at(at, item)) }
+        at += 1
+    }
+    out
+}
+
+priv fn level_at(at: u64, item: str) -> str {
+    let fields = item.split(":")
+    let more = if fields.len() > 2 { fields[2].clone() } else { "" }
+    let text = if fields[1] == "~" { "" } else { "<w:lvlText w:val=\"${fields[1].replace("_", " ")}\"/>" }
+    "<w:lvl w:ilvl=\"$at\">${if more.starts_with("start=") || more.contains(",start=") || more == "nostart=1" { "" } else { "<w:start w:val=\"1\"/>" }}<w:numFmt w:val=\"${fields[0]}\"/>$text${values(more)}</w:lvl>"
+}
+
+/// Elements with a `w:val`, from `start=3,isLgl=1`.
+priv fn values(list: str) -> str { std.text.join(["<w:${v.split("=")[0]} w:val=\"${v.split("=")[1]}\"/>" for v in list.split(",") if v != ""], "") }
+
+priv fn definition(id: u64, inner: str) -> str { "<w:abstractNum w:abstractNumId=\"$id\">$inner</w:abstractNum>" }
+
+priv fn num(id: u64, definition: u64, inner: str) -> str { "<w:num w:numId=\"$id\"><w:abstractNumId w:val=\"$definition\"/>$inner</w:num>" }
+
+priv fn starts_at(level: u64, start: str, inner: str) -> str { "<w:lvlOverride w:ilvl=\"$level\">${if start == "" { "" } else { values("startOverride=$start") }}$inner</w:lvlOverride>" }
+
+/// `1/2` is a paragraph in the list 1 on level 2, `1` has no level, `/2` has only a level and `-` has neither. `=One` in the end is its style.
+/// In front, `d` is a deleted mark, `h` a hidden one, `v` one that is not hidden and `s` the end of a section without text.
+priv fn paragraph_of(item: str) -> str {
+    let halves = item.split("=")
+    let place = halves[0].clone()
+    let style = if halves.len() > 1 { halves[1].clone() } else { "" }
+    let mark = place[..std.num.min(place.len(), 1)].clone()
+    let rest = if mark != "" && "dhvs".contains(mark) { place[1..].clone() } else { place }
+    let numbers = rest.split("/")
+    let own = "${if numbers.len() > 1 { "<w:ilvl w:val=\"${numbers[1]}\"/>" } else { "" }}${if numbers[0] == "" || numbers[0] == "-" { "" } else { "<w:numId w:val=\"${numbers[0]}\"/>" }}"
+    let more = match mark { "d" => "<w:rPr><w:del/></w:rPr>", "h" => "<w:rPr><w:vanish/></w:rPr>", "v" => "<w:rPr><w:vanish w:val=\"0\"/></w:rPr>", "s" => "<w:sectPr/>", _ => "" }
+    p("<w:pPr>${if style == "" { "" } else { "<w:pStyle w:val=\"$style\"/>" }}${if own == "" { "" } else { "<w:numPr>$own</w:numPr>" }}$more</w:pPr>${if mark == "s" { "" } else { r("a") }}")
+}
+
+priv fn paragraphs(items: str) -> str { std.text.join([paragraph_of(item) for item in items.split(" ")], "") }
+
+/// The label of each paragraph, `*` for a list item without one and `-` for no list item, then the reasons to name paragraphs.
+priv fn labels_in(numbering: str, styles: str, body: str) -> str fails { zip.Error, solstice.Fault } {
+    let got = read_file(word_file(body, [styles_of(styles), solstice.part("word/numbering.xml", "<w:numbering $W xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">$numbering</w:numbering>")])?)?
+    let out: Vec<str> = []
+    for b in got.blocks {
+        if b.body is .Paragraph(paragraph) { out.push(if paragraph.label != "" { paragraph.label.clone() } else if paragraph.kind is .ListItem(_) { "*" } else { "-" }) }
+    }
+    for u in got.survey.not_checked {
+        if u.element != "w:p" { continue }
+        assert u.characters == 0
+        let why = if u.reason == UNDEFINED_REASON { "undefined" } else if u.reason == NUMBER_REASON { "number" } else if u.reason == UNFIT_REASON { "unfit" } else { u.reason.split("\"")[1].clone() }
+        out.push("$why:${u.count}")
+    }
+    std.text.join(out, " ")
+}
+
+/// Checks the paragraphs of each case in a file with these definitions, lists and styles.
+priv fn assert_labels(numbering: str, styles: str, cases: Vec<(str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (items, want) in cases { std.r#test.assert_eq_str(items, labels_in(numbering, styles, paragraphs(items))?, want) }
+}
+
+/// Checks each list of levels with its paragraphs, which are in the list 1.
+priv fn assert_levels(cases: Vec<(str, str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (list, items, want) in cases {
+        std.r#test.assert_eq_str("$list $items", labels_in("${definition(0, levels(list))}${num(1, 0, "")}", "", paragraphs(items))?, want)
+    }
+}
+
+test "deeper levels start again after a shallower one, and other paragraphs do not count" {
+    assert_levels([
+        ("decimal:%1. lowerLetter:(%2) lowerRoman:%1.%2.%3", "1/0 1/1 1/1 1/2 1/0 1/1 1/2 1/2", "1. (a) (b) 1.b.i 2. (a) 2.a.i 2.a.ii"),
+        ("decimal:%1. bullet:o decimal:%3)", "1/0 - 1/1 1/0 1/2 1/1 1/2 0/0 1/0", "1. - * 2. 1) * 1) - 3."),
+        ("decimal:%1 decimal:%1.%2:lvlRestart=0,start=3 decimal:%3:lvlRestart=1 decimal:%4:lvlRestart=9", "1/0 1/1 1/2 1/3 1/1 1/2 1/3 1/0 1/1 1/2 1/3", "1 1.3 1 1 1.4 2 1 2 2.5 1 1"),
+        ("decimal:%1 decimal:%2 decimal:%3:lvlRestart=2", "1/0 1/1 1/2 1/1 1/2", "1 1 1 2 1"),
+        ("decimal:%1 decimal:%1.%2 decimal:%2-%3", "1/1 1/1 1/2 1/0 1/1", "1.1 1.2 2-1 2 2.1"),
+        ("decimal:%1:start=3 decimal:%1.%2 decimal:%1.%2.%3:start=3", "1/2 1/0 1/1", "3.1.3 4 4.1"), ("decimal:%1. lowerLetter:%2. lowerRoman:(%3)", "1/0 1/1 1/0 1/2 1/2 1/1 1/0", "1. a. 2. (i) (ii) b. 3."),
+        ("decimal:%1", "1/0 d1/0 v1/0 1/0", "1 * 2 3"),
+    ])?
+}
+
+test "each kind of number has its limits" {
+    let kinds: Vec<(str, str, str)> = [
+        ("decimal", "0 9 32767", "0 9 32767"), ("decimalZero", "0 9 10 100", "00 09 10 100"), ("lowerLetter", "1 26 27 28 53 780", "a z aa bb aaa ${std.text.repeat("z", 30)}"), ("upperLetter", "2 52", "B ZZ"),
+        ("lowerRoman", "4 1994 3999", "iv mcmxciv mmmcmxcix"), ("upperRoman", "9 40", "IX XL"),
+    ]
+    for (kind, starts, want) in kinds {
+        let got = [labels_in("${definition(0, levels("$kind:%1:start=$start"))}${num(1, 0, "")}", "", paragraphs("1/0"))? for start in starts.split(" ")]
+        std.r#test.assert_eq_str(kind, std.text.join(got, " "), want)
+    }
+    for item in ["lowerLetter:%1:start=0", "lowerLetter:%1:start=781", "upperRoman:%1:start=0", "lowerRoman:%1:start=4000", "decimal:%1:start=32768", "decimal:%1:start=", "decimal:%1:start=-1", "decimal:%1:nostart=1"] {
+        std.r#test.assert_eq_str(item, labels_in("${definition(0, levels(item))}${num(1, 0, "")}", "", paragraphs("1/0"))?, "* number:1")
+    }
+}
+
+test "text around numbers is printed as it is, and a label that Solstice cannot tell is named" {
+    let long = std.text.repeat("x", 255)
+    assert_levels([
+        ("decimal:Pier_%1%_%0_%a%% decimal:%%2%1", "1/0 1/1", "Pier 1% %0 %a%% %11"), ("none:Note none:%2 decimal:%1%2%3", "1/0 1/1 1/2", "Note - 1"), ("none:%1Rope", "1/0", "Rope"),
+        ("decimal: decimal:__ decimal:%3", "1/0 1/1 1/2 1/0 1/2", "- - 1 - 1"), ("decimal:%1 none:%1.", "1/0 1/1", "1 * number:1"),
+        ("bullet:o decimal:%1.%2 decimal:%1.%3:isLgl=1", "1/0 1/1 1/2", "* .1 * number:1"),
+        ("upperRoman:%1 lowerLetter:%1.%2 decimalZero:%1.%2.%3:isLgl=true decimal:%1.%3.%4:isLgl=1 lowerRoman:%2.%5:isLgl=off", "1/0 1/0 1/1 1/2 1/3 1/4", "I II II.a 2.1.01 2.01.1 a.i"),
+        ("decimal:%2 decimal:%2", "1/0 1/1", "* 1 number:1"), ("decimal:~ decimal:%1.%2 decimal:%3", "1/0 1/1 1/2", "* * 1 undefined:2"), ("skip decimal:%2", "1/0 1/1", "* 1 undefined:1"),
+        ("chicago:%1 decimal:%1.%2 decimal:%3", "1/0 1/1 1/2", "* * 1 chicago:2"), ("${std.text.repeat("é", 30)}:%1", "1/0", "* ${std.text.repeat("é", 20)}:1"),
+        ("decimal:$long decimal:${long}x", "1/0 1/1", "$long * unfit:1"), ("decimal:%1\u{F0B7} decimal:\u{E000}", "1/0 1/1", "* * unfit:2"),
+    ])?
+    for (look, want) in [("<w:rFonts w:ascii=\"Symbol\"/>", "* unfit:1"), ("<w:vanish/>", "* unfit:1"), ("<w:vanish w:val=\"0\"/><w:rFonts w:ascii=\"Arial\"/>", "1")] {
+        std.r#test.assert_eq_str(look, labels_in("${definition(0, levels("decimal:%1").replace("</w:lvl>", "<w:rPr>$look</w:rPr></w:lvl>"))}${num(1, 0, "")}", "", paragraphs("1/0"))?, want)
+    }
+    let copies = "<mc:AlternateContent><mc:Choice Requires=\"w14\"><w:numFmt w:val=\"custom\"/></mc:Choice><mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>"
+    std.r#test.assert_eq_str("copies", labels_in("${definition(0, levels("decimal:%1").replace("<w:numFmt w:val=\"decimal\"/>", copies))}${num(1, 0, "")}", "", paragraphs("1/0"))?, "* custom:1")
+}
+
+test "lists on one definition go on, and an override starts a list once" {
+    let shared = definition(0, levels("decimal:%1. lowerLetter:%1%2 decimal:%3"))
+    let own: fn(u64, str) -> str = { level, item => level_at(level, item) }
+    let numbering = "$shared${num(1, 0, "")}${num(2, 0, "")}${num(3, 0, starts_at(0, "7", ""))}${num(4, 0, starts_at(1, "5", ""))}${num(5, 0, starts_at(0, "4", own(0, "upperRoman:<%1>:start=4")))}${num(6, 0, starts_at(0, "4", own(0, "decimal:%1")))}${num(7, 0, starts_at(0, "", own(0, "decimal:[%1]")))}${num(8, 0, starts_at(0, "", own(0, "decimal:[%1]:start=2")))}${num(9, 0, starts_at(0, "x", ""))}${num(10, 0, starts_at(1, "1", ""))}".replace("<%1>", "(%1)")
+    assert_labels(numbering, "", [
+        ("1/0 2/0 1/0 2/1 1/1 1/0", "1. 2. 3. 3a 3b 4."), ("1/0 3/0 3/0 1/0", "1. 7. 8. 9."), ("1/0 3/0 1/1 3/0 1/1", "1. 7. 7a 8. 8a"),
+        ("4/1 4/0 4/1 4/2 4/0", "1e 2. * 1 3. number:1"), ("3/1 3/0", "* * number:2"), ("4/0 4/1 4/1 1/0 1/1", "1. * * 2. 2a number:2"), ("4/0 4/1 4/0 1/1", "1. * 2. 2a number:1"),
+        ("4/0 10/0 10/1 10/1", "1. 2. 2a 2b"), ("1/0 5/0 1/0", "1. (IV) 5."), ("5/0 5/0 1/1 1/0 1/1", "(IV) (V) 5a 6. 6a"), ("8/0 8/0 1/0 1/1", "[2] [3] * * number:2"), ("6/0", "* number:1"),
+        ("1/0 7/0 1/0", "1. [2] 3."), ("1/0 8/0 1/0", "1. * * number:2"), ("9/0 1/0", "* * number:2"),
+    ])?
+}
+
+test "a style gives a list and a level, and what the paragraph says itself comes first" {
+    let style: fn(str, str, str) -> str = { id, base, numbering => "<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:pPr><w:numPr>${values(numbering)}</w:numPr></w:pPr></w:style>" }
+    let styles = "${style("Pier", "", "numId=1")}${style("Quay", "Pier", "ilvl=1")}${style("Rope", "Quay", "")}${style("Off", "Quay", "numId=0")}${style("Linked", "", "numId=2")}${style("Child", "Linked", "")}${style("Split", "Linked", "ilvl=2")}${style("Same", "Linked", "ilvl=1")}${style("Deep", "", "ilvl=12,numId=1")}<w:style w:type=\"paragraph\" w:styleId=\"Head\"><w:basedOn w:val=\"Quay\"/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr></w:style>"
+    let numbering = "${definition(0, levels("decimal:%1. lowerLetter:%2)"))}${definition(1, levels("decimal:%1 decimal:%1.%2:pStyle=Linked decimal:%3"))}${num(1, 0, "")}${num(2, 1, "")}"
+    assert_labels(numbering, styles, [
+        ("-=Pier -=Quay -=Rope -=Off -=Gone -=Head", "1. a) b) - - c)"), ("-=Pier /1=Pier 0=Pier 1/0=Off 1=Off 2/2=Pier", "1. a) - 2. a) 1"),
+        ("2/0 -=Linked -=Child -=Same 2/0", "1 1.1 1.2 1.3 2"), ("2/0 -=Split 2/1 2/0 2/2 2/0=Split", "1 * * * 1 * number:4"),
+        ("-=Deep 1/9 1/0", "* * * undefined:2 number:1"), ("3/0 x/0 1/x", "- - * undefined:3"), ("2 1/0", "1 1."),
+    ])?
+    let default = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Base\"><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>"
+    assert_labels(numbering, default, [("- -=Gone 0", "1. 2. -")])?
+    let old = "<w:pPr><w:pPrChange><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:pPrChange></w:pPr>"
+    std.r#test.assert_eq_str("old", labels_in(numbering, "", p("$old${r("a")}"))?, "-")
+    let heading = read_file(word_file(paragraph_of("-=Head"), [styles_of(styles), solstice.part("word/numbering.xml", "<w:numbering $W>$numbering</w:numbering>")])?)?.blocks[0].clone()
+    assert heading.body is .Paragraph(paragraph) && paragraph.kind == .Heading(1) && paragraph.label == "a)"
+}
+
+test "definitions that Word may count as one give no label once both are used" {
+    let link: fn(str, u64) -> str = { id, list => "<w:style w:type=\"numbering\" w:styleId=\"$id\"><w:pPr><w:numPr><w:numId w:val=\"$list\"/></w:numPr></w:pPr></w:style>" }
+    let one = levels("decimal:%1 decimal:%1.%2")
+    let to: fn(u64, str) -> str = { id, style => definition(id, "<w:numStyleLink w:val=\"$style\"/>") }
+    let numbering = "${definition(0, "<w:nsid w:val=\"0A\"/>$one")}${definition(1, "<w:nsid w:val=\"0a\"/>$one")}${definition(2, one)}${definition(3, one)}${to(4, "Rope")}${to(5, "Loop")}${to(6, "Gone")}${to(7, "Set")}${definition(8, one)}${definition(8, one)}${num(1, 0, "")}${num(2, 1, "")}${num(3, 2, "")}${num(4, 3, "")}${num(5, 4, "")}${num(6, 5, "")}${num(7, 6, "")}${num(8, 7, "")}${num(9, 3, starts_at(0, "3", ""))}${num(10, 8, "")}${num(11, 4, "")}"
+    assert_labels(numbering, "${link("Rope", 4)}${link("Loop", 6)}${link("Set", 9)}", [
+        ("1/0 1/0 3/0 4/0", "1 2 1 1"), ("1/0 2/0 1/0 1/1 3/0", "1 * * * 1 number:3"), ("5/0 11/0 5/1", "1 2 2.1"), ("5/0 4/0 5/0 5/1", "1 * * * number:3"),
+        ("6/0 7/0 8/0 10/0", "- - - - undefined:4"),
+    ])?
+}
+
+test "a paragraph that may show no number makes the next ones uncertain up to a known one above them" {
+    let numbering = "${definition(0, levels("decimal:%1. lowerLetter:%2) bullet:o none:Note decimal:"))}${num(1, 0, "")}"
+    let cell: fn(str, str) -> str = { merge, inner => "<w:tc><w:tcPr>$merge</w:tcPr>$inner</w:tc>" }
+    let hidden = "<w:style w:type=\"paragraph\" w:styleId=\"Gone\"><w:rPr><w:vanish/></w:rPr></w:style>"
+    assert_labels(numbering, hidden, [
+        ("1/0 1/1 h1/1 1/1 1/0 1/1", "1. a) * * 2. a) number:2"), ("1/0 h1/0 1/1 1/0 1/1", "1. * * * a) number:3"), ("h1/2 h1/3 h1/4 1/3", "* * - Note number:1"),
+        ("1/0 1/1 s1/1 1/1 1/0 1/1", "1. a) * * 2. a) number:2"), ("1/0 1/0=Gone 1/0", "1. * * number:2"), ("1/0 v1/0=Gone 1/0", "1. 2. 3."), ("s- h- 1/0", "- - 1."), ("h1/1 1/0 1/1", "* * a) number:2"),
+    ])?
+    std.r#test.assert_eq_str("section with text", labels_in(numbering, "", p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr><w:sectPr/></w:pPr>${r("a")}"))?, "1.")
+    let look = read_body(p("<w:pPr><w:rPr><w:specVanish/></w:rPr></w:pPr>"))?
+    assert look.named == ["w:specVanish 1 0"]
+    let row: fn(str) -> str = { cells => "<w:tr>$cells</w:tr>" }
+    for merge in ["<w:vMerge/>", "<w:hMerge/>", "<w:vMerge w:val=\"continue\"/>"] {
+        let table = "<w:tbl>${row(cell("<w:vMerge w:val=\"restart\"/>", paragraphs("1/0 1/1")))}${row("${cell(merge, "<w:tbl>${row(cell("", paragraphs("1/1")))}</w:tbl>${paragraphs("1/1")}")}${cell("", paragraphs("1/1 1/0 1/1"))}")}</w:tbl>"
+        std.r#test.assert_eq_str(merge, labels_in(numbering, "", "$table${paragraphs("1/1")}")?, "1. a) * * * 2. a) b) number:3")
+    }
+}
+
+test "a LISTNUM field makes every number of the document uncertain" {
+    let numbering = "${definition(0, levels("decimal:%1 bullet:o decimal:"))}${num(1, 0, "")}"
+    for field in [field_with("listnum \\l 1", ""), "<w:fldSimple w:instr=\" LISTNUM Pier\"/>"] {
+        std.r#test.assert_eq_str(field, labels_in(numbering, "", "${paragraphs("1/0 1/1 1/2 1/0")}${p(field)}")?, "* * - * - number:2")
+    }
+}
+
+test "a file without a numbering part has no lists" { assert_reads([(paragraph_of("1/0"), "p1 a", "w:p 1 0")])? }

@@ -1,27 +1,372 @@
 namespace solstice.word
 
-const LABEL_REASON: str = "Solstice does not compute the labels of lists and numbered headings in Word files yet."
+const LEVELS: u64 = 9
+const MAX_LETTERS: u64 = 780
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const MAX_LABEL_BYTES: u64 = 255
+const MAX_KIND_BYTES: u64 = 40
 
-struct Labels {}
+/// How many links to numbering styles stand between a list and its definition at most.
+const MAX_LINKS: u64 = 4
 
-fn Labels.new(_: solstice.Opened, _: u64) -> Labels fails { solstice.Fault } { Labels {} }
+const UNDEFINED_REASON: str = "The file does not define the list of this paragraph, or its level in the list."
+const NUMBER_REASON: str = "The number that Word shows for this paragraph is not certain, so Solstice does not print its list label."
+const UNFIT_REASON: str = "Solstice does not print a list label that is hidden, in a symbol font or longer than 255 bytes."
+
+/// A number that Word counts. `Unsure` is one that it can count in more than one way.
+@derive(Copy, Eq)
+enum Count { Absent, Known { number: u64 }, Unsure }
+
+/// `style` is the paragraph style that belongs to the level. `is_unfit` is a label that is hidden or in a symbol font.
+struct ListLevel { start: Count = .Unsure, kind: str = "decimal", text: Option<str> = .None, restart: Option<u64> = .None, is_legal: bool = false, style: str = "", is_unfit: bool = false }
+
+/// A w:abstractNum, whose numbers go on in all of its lists. `link` is a numbering style that leads to the definition to use instead.
+/// `starts` are the starts that the numbers go on from, and `Absent` after an override.
+/// `named` is the definition that its first list names. When it `is_mixed`, Word may count it together with another list.
+struct Definition { nsid: str = "", link: str = "", levels: Vec<ListLevel> = [], counts: Vec<Count> = [], starts: Vec<Count> = [], named: u64 = 0, is_mixed: bool = false }
+
+struct Override { at: u64, start: Count = .Absent, level: Option<ListLevel> = .None }
+
+/// A w:num. `named` is the definition that it names, and `definition` is the place of the one that it uses.
+struct List { named: u64 = std.u64.MAX, definition: Option<u64> = .None, overrides: Vec<Override> = [], used: Vec<u64> = [] }
+
+/// What stands in front of a paragraph. `Mark` is a bullet.
+enum Label { Nothing, Mark, Text { text: str }, Refused { reason: str } }
+
+/// The lists of the file and their numbers so far. An id that the file gives twice has no place.
+struct Labels {
+    definitions: Vec<Definition> = []
+    definition_ids: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
+    lists: Vec<List> = []
+    list_ids: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
+    /// The definitions in use by their w:nsid.
+    by_nsid: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
 
 /// How the part with this root element is read, or None when it holds no labels.
-fn label_part(root: str) -> Option<solstice.PartRole> { if root == "numbering" { .Some(.Named(solstice.UNREAD_PART)) } else { .None } }
+fn label_part(root: str) -> Option<solstice.PartRole> { if root == "numbering" { .Some(.NoContent) } else { .None } }
 
-/// Reads the w:numPr of a paragraph, which the number 0 takes out of its list.
-fn ReadStory.read_numbering(mut s: ReadStory) fails { solstice.Fault } {
-    s.draft.is_numbered = true
-    let is_off = false
-    let depth = s.reader.depth()
-    while s.next_open(depth)? {
-        let tag = s.reader.tag()
-        if tag.named(.Word, "numId") { is_off = tag.attr(.Word, "val") == "0" }
-        s.read_property()?
+/// A w:numId, w:ilvl or other id. One that is not valid is larger than any other.
+fn id_in(tag: solstice.Tag, name: str) -> u64 { whole_in(tag.attr(.Word, name)) ?? std.u64.MAX }
+
+priv fn start_in(tag: solstice.Tag) -> Count {
+    let number = id_in(tag, "val")
+    if number > MAX_START { .Unsure } else { .Known(number) }
+}
+
+priv fn add_id(mut ids: std.BTreeMap<u64, Option<u64>>, id: u64, at: u64) { ids.insert(id, if ids.contains(id) { .None } else { .Some(at) }) }
+
+priv fn ListLevel.read(mut l: ListLevel, tag: solstice.Tag) {
+    let value = tag.attr(.Word, "val")
+    match tag.local {
+        "start" => l.start = start_in(tag),
+        "numFmt" => l.kind = value.to_owned(),
+        "lvlText" => l.text = .Some(value.to_owned()),
+        "lvlRestart" => l.restart = whole_in(value),
+        "isLgl" => l.is_legal = is_on(value),
+        "pStyle" => l.style = value.to_owned(),
+        _ => {},
     }
-    if !is_off { s.name_here(LABEL_REASON) }
+}
+
+/// A level that is there twice counts as one without a text and a start.
+priv fn Definition.set(mut d: Definition, at: u64, move level: ListLevel) {
+    if at >= LEVELS { return }
+    let is_new = at >= d.levels.len()
+    for _ in d.levels.len()..=at { d.levels.push(ListLevel {}) }
+    d.levels[at] = if is_new || d.levels[at].text is .None { level } else { ListLevel {} }
+}
+
+priv fn List.override_at(mut l: List, at: u64) -> u64 {
+    if l.overrides.find_index({ o => o.at == at }) is .Some(i) { return i }
+    l.overrides.push(Override { at })
+    l.overrides.len() - 1
+}
+
+fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> Labels fails { solstice.Fault } {
+    let out = Labels {}
+    let .Some(name) = file.package.related(file.main, "numbering")? else { return out }
+    let .Some(index) = file.package.find(name) else { return out }
+    let definition = Definition {}
+    let list = List {}
+    let level = ListLevel {}
+    let at: u64 = 0
+    let reader = solstice.Reader.new(name, file.package.read_xml(index)?)?
+    while true {
+        let event = reader.next()?
+        if event is .End { break }
+        if event is .Text { .. } || reader.repeats() || !(reader.tag().space is .Word) { continue }
+        let tag = reader.tag()
+        if event is .Close {
+            match tag.local {
+                "abstractNum" => out.definitions.push(std.mem.replace(mut definition, Definition {})),
+                "num" => out.lists.push(std.mem.replace(mut list, List {})),
+                "lvl" => {
+                    let done = std.mem.replace(mut level, ListLevel {})
+                    if stands_in(reader, "abstractNum") {
+                        definition.set(at, done)
+                    } else if stands_in(reader, "lvlOverride") && at < LEVELS {
+                        let i = list.override_at(at)
+                        list.overrides[i].level = .Some(done)
+                    }
+                },
+                _ => {},
+            }
+            continue
+        }
+        if stands_in(reader, "lvl") { level.read(tag) }
+        match tag.local {
+            "abstractNum" => add_id(mut out.definition_ids, id_in(tag, "abstractNumId"), out.definitions.len()),
+            "nsid" => definition.nsid = std.text.ascii_lower_str(tag.attr(.Word, "val").to_owned()),
+            "numStyleLink" => definition.link = tag.attr(.Word, "val").to_owned(),
+            "num" => add_id(mut out.list_ids, id_in(tag, "numId"), out.lists.len()),
+            "abstractNumId" => list.named = id_in(tag, "val"),
+            "lvlOverride" => at = id_in(tag, "ilvl"),
+            "startOverride" => if at < LEVELS {
+                let i = list.override_at(at)
+                list.overrides[i].start = start_in(tag)
+            },
+            "lvl" => if !stands_in(reader, "lvlOverride") { at = id_in(tag, "ilvl") },
+            "vanish" => level.is_unfit = level.is_unfit || is_on(tag.attr(.Word, "val")),
+            "rFonts" => level.is_unfit = level.is_unfit || has_symbol_font(tag),
+            _ => {},
+        }
+    }
+    // A LISTNUM field takes a number out of a list that it does not always name.
+    if has_list_fields { for d in mut out.definitions { d.is_mixed = true } }
+    for i in 0..out.lists.len() { out.lists[i].definition = out.definition_of(out.lists[i].named, styles) }
+    out
+}
+
+priv fn Labels.definition_of(l: Labels, named: u64, styles: Styles) -> Option<u64> {
+    let id = named
+    for _ in 0..=MAX_LINKS {
+        let .Some(at) = l.definition_ids.get_cloned(id) ?? .None else { return .None }
+        if l.definitions[at].link == "" { return .Some(at) }
+        let .Some(list) = l.list_with(styles.linked_num(l.definitions[at].link)) else { return .None }
+        // Whether the changes of a list on the way count is not certain.
+        if !l.lists[list].overrides.is_empty() { return .None }
+        id = l.lists[list].named
+    }
+    .None
+}
+
+priv fn Labels.list_with(l: Labels, num: u64) -> Option<u64> { if num == 0 || num == std.u64.MAX { .None } else { l.list_ids.get_cloned(num) ?? .None } }
+
+/// The place of the list with this w:numId, or None when the file does not define all of it.
+priv fn Labels.find(l: Labels, num: u64) -> Option<u64> {
+    let .Some(list) = l.list_with(num) else { return .None }
+    if l.lists[list].definition is .None { .None } else { .Some(list) }
+}
+
+/// The levels that belong to a paragraph style.
+priv fn Labels.levels_of(l: Labels, list: u64, style: str) -> Vec<u64> {
+    let .Some(at) = l.lists[list].definition else { return [] }
+    [i for i in 0..l.definitions[at].levels.len() if style != "" && l.definitions[at].levels[i].style == style]
+}
+
+priv fn Definition.forget(mut d: Definition, from: u64) {
+    for i in 0..LEVELS {
+        if i >= from || d.counts[i] is .Absent { d.counts[i] = .Unsure }
+    }
+}
+
+/// Notes that a list uses its definition. Word may count two definitions as one when they have the same w:nsid, or when a style leads from one to the other.
+priv fn Labels.enter(mut l: Labels, at: u64, named: u64) {
+    if !l.definitions[at].counts.is_empty() {
+        if l.definitions[at].named != named { l.definitions[at].is_mixed = true }
+        return
+    }
+    l.definitions[at].counts = Vec.filled(LEVELS, .Absent)
+    l.definitions[at].starts = Vec.filled(LEVELS, .Absent)
+    l.definitions[at].named = named
+    let nsid = l.definitions[at].nsid.clone()
+    if nsid == "" { return }
+    if l.by_nsid.get_cloned(nsid) is .Some(other) {
+        l.definitions[at].is_mixed = true
+        l.definitions[other].is_mixed = true
+        return
+    }
+    l.by_nsid.insert(nsid, at)
+}
+
+/// The number that comes next, apart from a start that the list sets for its first paragraph.
+priv fn Definition.next(d: Definition, level: u64, set: Count, start: Count) -> Count {
+    match d.counts[level] {
+        .Known(number) if d.starts[level] is .Absent || d.starts[level] == start => .Known(number + 1),
+        .Absent if set is .Absent || set == start => start,
+        _ => .Unsure,
+    }
+}
+
+/// Where the numbers of a level start. `set` is the start that the list gives its first paragraph.
+struct Start { start: Count = .Unsure, set: Count = .Absent, has_own_level: bool = false }
+
+priv fn Labels.start_of(l: Labels, list: u64, at: u64, level: u64) -> Start {
+    let out = Start {}
+    if level < l.definitions[at].levels.len() { out.start = l.definitions[at].levels[level].start }
+    for o in l.lists[list].overrides {
+        if o.at != level { continue }
+        out.set = o.start
+        if o.level is .Some(own) {
+            out.start = own.start
+            out.has_own_level = true
+        }
+    }
+    out
+}
+
+/// Counts a paragraph as [MS-DOC] 2.4.6.4 does, except that a level that was skipped above it counts as one paragraph, as in files that Word saved.
+priv fn Labels.count(mut l: Labels, list: u64, at: u64, level: u64) {
+    for above in 0..level {
+        if !(l.definitions[at].counts[above] is .Absent) { continue }
+        let skipped = l.start_of(list, at, above)
+        l.definitions[at].counts[above] = l.definitions[at].next(above, skipped.set, skipped.start)
+        l.definitions[at].starts[above] = skipped.start
+    }
+    let own = l.start_of(list, at, level)
+    let next = l.definitions[at].next(level, own.set, own.start)
+    let number = next
+    if l.definitions[at].counts[level] is .Absent { l.definitions[at].starts[level] = own.start }
+    if !(own.set is .Absent) && !l.lists[list].used.contains(level) {
+        let is_certain = (l.lists[list].used.is_empty() || next == own.set) && (!own.has_own_level || own.start == own.set)
+        number = if is_certain { own.set } else { .Unsure }
+        l.definitions[at].starts[level] = .Absent
+    }
+    l.definitions[at].counts[level] = number
+    for deeper in level + 1..LEVELS {
+        let restart = if deeper < l.definitions[at].levels.len() { l.definitions[at].levels[deeper].restart ?? deeper } else { deeper }
+        if level < restart || restart > deeper { l.definitions[at].counts[deeper] = .Absent }
+    }
+}
+
+/// Counts a paragraph and returns its label. One that `is_open` may show no number, or count none.
+priv fn Labels.add(mut l: Labels, list: u64, level: u64, is_open: bool) -> Label {
+    let at = l.lists[list].definition ?? 0
+    l.enter(at, l.lists[list].named)
+    if is_open { l.definitions[at].forget(level) } else { l.count(list, at, level) }
+    if l.definitions[at].is_mixed { l.definitions[at].forget(0) }
+    if !l.lists[list].used.contains(level) { l.lists[list].used.push(level) }
+    let label = l.lists[list].label(l.definitions[at], level)
+    if is_open && label is .Text { .. } { .Refused(NUMBER_REASON) } else { label }
+}
+
+/// Notes a paragraph whose level is not certain.
+priv fn Labels.lose(mut l: Labels, list: u64) {
+    let at = l.lists[list].definition ?? 0
+    l.enter(at, l.lists[list].named)
+    l.definitions[at].forget(0)
+    l.lists[list].used = [i for i in 0..LEVELS]
+}
+
+priv fn List.level(l: List, d: Definition, at: u64) -> Option<view ListLevel> {
+    for i in 0..l.overrides.len() {
+        if l.overrides[i].at == at && l.overrides[i].level is .Some(own) { return .Some(own) }
+    }
+    d.levels.get_view(at)
+}
+
+priv fn is_all_blank(text: str) -> bool {
+    for c in text.chars() { if c != 0xA0 && !std.text.is_whitespace(c) { return false } }
+    true
+}
+
+priv fn has_private_character(text: str) -> bool {
+    for c in text.chars() { if c >= 0xE000 && c <= 0xF8FF { return true } }
+    false
+}
+
+priv fn refused_kind(kind: str) -> Label {
+    .Refused("Solstice does not compute list labels of the kind \"${kind[..kind.floor_char_boundary(MAX_KIND_BYTES)]}\".")
+}
+
+/// The label from a w:lvlText such as `%1.%2)`.
+priv fn List.label(l: List, d: Definition, level: u64) -> Label {
+    let .Some(own) = l.level(d, level) else { return .Refused(UNDEFINED_REASON) }
+    if own.kind == "bullet" { return .Mark }
+    let .Some(text) = own.text else { return .Refused(UNDEFINED_REASON) }
+    if text.len() > MAX_LABEL_BYTES { return .Refused(UNFIT_REASON) }
+    if is_all_blank(text) { return .Nothing }
+    if own.is_unfit || has_private_character(text) { return .Refused(UNFIT_REASON) }
+    if !is_computed(own.kind) { return refused_kind(own.kind) }
+    let out = ""
+    let is_first = true
+    for piece in text.clone().split("%") {
+        if is_first || piece == "" || piece.byte(0) < '1' || piece.byte(0) > '9' {
+            if !is_first { out.push("%") }
+            out.push(piece)
+            is_first = false
+            continue
+        }
+        let other = (piece.byte(0) - '1').to_u64()
+        let .Some(part) = l.level(d, other) else { return .Refused(UNDEFINED_REASON) }
+        if part.text is .None { return .Refused(UNDEFINED_REASON) }
+        if !is_computed(part.kind) { return refused_kind(part.kind) }
+        // What Word shows for the numbers around a level without one is not certain.
+        if other > level || own.kind == "none" && other < level { return .Refused(NUMBER_REASON) }
+        if part.kind == "bullet" || part.kind == "none" {
+            if own.is_legal { return .Refused(NUMBER_REASON) }
+        } else {
+            let .Known(number) = d.counts[other] else { return .Refused(NUMBER_REASON) }
+            let .Some(word) = number_word(if own.is_legal && part.kind != "decimalZero" { "decimal" } else { part.kind }, number) else { return .Refused(NUMBER_REASON) }
+            out.push(word)
+        }
+        out.push(piece[1..])
+    }
+    if is_all_blank(out) { .Nothing } else { .Text(out) }
+}
+
+priv fn is_computed(kind: str) -> bool {
+    match kind {
+        "decimal" | "decimalZero" | "lowerLetter" | "upperLetter" | "lowerRoman" | "upperRoman" | "none" | "bullet" => true,
+        _ => false,
+    }
+}
+
+/// Word goes on after `z` with `aa` and `bb`.
+priv fn letters_of(number: u64) -> str {
+    let at = (number - 1) % 26
+    std.text.repeat(LETTERS[at..at + 1].clone(), (number - 1) / 26 + 1)
+}
+
+priv fn number_word(kind: str, number: u64) -> Option<str> {
+    let word = match kind {
+        "decimal" => "$number",
+        "decimalZero" => if number < 10 { "0$number" } else { "$number" },
+        "lowerLetter" | "upperLetter" if number >= 1 && number <= MAX_LETTERS => letters_of(number),
+        "lowerRoman" | "upperRoman" if number >= 1 && number <= solstice.powerpoint.MAX_ROMAN => solstice.powerpoint.roman_of(number),
+        _ => return .None,
+    }
+    .Some(if kind.starts_with("lower") { std.text.ascii_lower_str(word) } else { word })
+}
+
+/// Whether Word may show no number in front of the paragraph.
+priv fn ReadStory.may_hide_label(s: ReadStory) -> bool {
+    let is_hidden = s.draft.mark.vanish ?? s.styles.hide(s.draft.style, s.draft.mark.style)
+    is_hidden || s.is_covered || s.draft.has_section && s.draft.fragments.is_empty() && s.draft.text == ""
 }
 
 fn ReadStory.label_paragraph(mut s: ReadStory) {
-    if !s.draft.is_numbered && s.styles.numbers(s.draft.style) { s.name_here(LABEL_REASON) }
+    let style = s.styles.numbering(s.draft.style)
+    let num = s.draft.num ?? style.num
+    if num == 0 { return }
+    let .Some(list) = s.labels.find(num) else { return s.name_here(UNDEFINED_REASON) }
+    let levels = s.labels.levels_of(list, style.id)
+    if levels.is_empty() { levels = s.labels.levels_of(list, style.from) }
+    if style.level is .Some(level) { levels.push(level) }
+    if s.draft.num_level is .Some(level) { levels = [level] }
+    if levels.is_empty() { levels.push(0) }
+    let level = levels[0]
+    s.draft.list_level = .Some(std.num.min(level, LEVELS - 1))
+    if s.draft.is_mark_deleted { return }
+    if level >= LEVELS || !levels.all({ other => other == level }) {
+        s.labels.lose(list)
+        return s.name_here(if level >= LEVELS { UNDEFINED_REASON } else { NUMBER_REASON })
+    }
+    match s.labels.add(list, level, s.may_hide_label()) {
+        .Nothing => s.draft.list_level = .None,
+        .Mark => {},
+        .Text(text) => s.draft.label = text,
+        .Refused(reason) => s.name_here(reason),
+    }
 }
