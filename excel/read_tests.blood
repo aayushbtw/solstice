@@ -5,7 +5,7 @@ const MC: str = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibili
 fn opened(parts: Vec<solstice.testdata.Part>) -> solstice.Opened fails { solstice.Fault, zip.Error } { solstice.open(solstice.pack(parts)?.to_bytes())? }
 
 fn printed(file: solstice.Opened) -> str fails { solstice.Fault } {
-    let blocks = Blocks.new(file)?
+    let blocks = Blocks.new(file, std.BTreeMap.new())?
     let out = solstice.Markdown.new()
     while blocks.next(file)? is .Some(p) { out.add(p) }
     out.finish()
@@ -13,7 +13,7 @@ fn printed(file: solstice.Opened) -> str fails { solstice.Fault } {
 
 /// The sheets and rows, without what belongs to them.
 fn printed_json(file: solstice.Opened) -> str fails { solstice.Fault } {
-    let blocks = Blocks.new(file)?
+    let blocks = Blocks.new(file, std.BTreeMap.new())?
     let lines: Vec<str> = []
     while blocks.next(file)? is .Some(p) { lines.push(solstice.Passage { block: p.block.clone() }.json()) }
     std.text.join(lines, "\n")
@@ -203,7 +203,7 @@ test "every other element of a sheet is named once, with all of its text" {
         ("<sheetFormatPr zeroHeight=\"1\"/>", "sheetFormatPr 1 0 $HIDDEN_ROWS"), ("<hyperlinks><hyperlink ref=\"A1\"/></hyperlinks>", "hyperlink 1 0 $NO_ADDRESS"), ("<headerFooter><oddHeader>&amp;L</oddHeader><evenFooter>ab<odd>c</odd></evenFooter></headerFooter>", "odd 1 1 $UNREAD_ELEMENT"),
         ("<dataValidations><dataValidation><formula1>1</formula1></dataValidation></dataValidations>", "dataValidation 1 1 $VALIDATION"), ("<conditionalFormatting><cfRule><formula>A1</formula></cfRule></conditionalFormatting>", "conditionalFormatting 1 2 $CONDITIONAL"),
         ("<autoFilter><filterColumn/></autoFilter>", "filterColumn 1 0 $FILTER"), ("<scenarios/>", "scenarios 1 0 $SCENARIOS"), ("<dataConsolidate/>", "dataConsolidate 1 0 $CONSOLIDATION"), ("<oleObjects><oleObject/></oleObjects><controls><control/></controls>", "oleObject 1 0 $EMBEDDED\ncontrol 1 0 $CONTROL"),
-        ("<extLst><ext $x14><x:sparklineGroups/></ext><ext $x14><x:dataValidations/><x:conditionalFormattings/><x:odd/></ext></extLst>", "x:sparklineGroups 1 0 $SPARKLINES\nx:dataValidations 1 0 $VALIDATION\nx:conditionalFormattings 1 0 $CONDITIONAL\nx:odd 1 0 $UNREAD_ELEMENT"),
+        ("<extLst><ext $x14><x:sparklineGroups><x:sparklineGroup/><x:sparklineGroup>ab</x:sparklineGroup></x:sparklineGroups></ext><ext $x14><x:dataValidations count=\"3\"><x:dataValidation/><x:dataValidation/><x:dataValidation/></x:dataValidations><x:conditionalFormattings><x:conditionalFormatting/><x:conditionalFormatting/></x:conditionalFormattings><x:odd/></ext></extLst>", "x:sparklineGroup 2 2 $SPARKLINES\nx:dataValidation 3 0 $VALIDATION\nx:conditionalFormatting 2 0 $CONDITIONAL\nx:odd 1 0 $UNREAD_ELEMENT"),
         ("<x:mergeCells $x14/>", "x:mergeCells 1 0 $UNREAD_ELEMENT"),
         ("<controls $MC><mc:AlternateContent><mc:Choice Requires=\"a\"><control/></mc:Choice><mc:Fallback><control/><odd>a</odd></mc:Fallback></mc:AlternateContent></controls>", "control 1 0 $CONTROL\ncontrol 1 0 $COPY\nodd 1 1 $COPY"),
     ] { std.r#test.assert_eq_str(inner, unread_in_sheet(inner)?, want) }

@@ -5,7 +5,6 @@ const DRAWING_NS: str = "http://schemas.openxmlformats.org/drawingml/2006"
 
 fn drawing(inner: str) -> str { "<xdr:wsDr xmlns:xdr=\"$DRAWING_NS/spreadsheetDrawing\" xmlns:a=\"$DRAWING_NS/main\" xmlns:c=\"$DRAWING_NS/chart\" xmlns:r=\"${solstice.REL}\" $MC>$inner</xdr:wsDr>" }
 
-/// Anchors with one thing each at B3.
 fn at_b3(inner: str) -> str { "<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>9</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>7</xdr:col><xdr:row>9</xdr:row></xdr:to>$inner<xdr:clientData/></xdr:twoCellAnchor>" }
 
 /// `name` holds attributes of the name, and `blip` those of the picture.
@@ -95,8 +94,34 @@ test "charts, diagrams, slicers and ink are named with their counts, and a copy 
 test "a drawing without a cell belongs to the whole sheet and has no row" {
     let free = "<xdr:absoluteAnchor><xdr:pos x=\"0\" y=\"0\"/><xdr:ext cx=\"1\" cy=\"1\"/>${shape("", line("free"))}<xdr:clientData/></xdr:absoluteAnchor>"
     for inner in [free, at_b3(shape("", line("free"))).replace("<xdr:col>1<", "<xdr:col>16384<"), at_b3(shape("", line("free"))).replace("<xdr:row>2<", "<xdr:row>x<")] {
-        std.r#test.assert_eq_str(inner, body_of(drawn("${at_b3("")}$inner"), [])?, "<!-- sheet Costs, A1 -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n<!-- text box on Costs -->\nfree\n")
+        std.r#test.assert_eq_str(inner, body_of(drawn("${at_b3("")}$inner"), [])?, "<!-- sheet Costs, A1 -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n<!-- text box on Costs -->\nfree <!-- Costs -->\n")
     }
+}
+
+test "the paragraphs of a text box without a cell do not run together, and print with the sheet" {
+    let parts = drawn("<xdr:absoluteAnchor><xdr:pos x=\"0\" y=\"0\"/><xdr:ext cx=\"1\" cy=\"1\"/>${shape("", "${line("foo")}${line("===")}${line("bar")}")}<xdr:clientData/></xdr:absoluteAnchor>")
+    let want = "<!-- text box on Costs -->\nfoo <!-- Costs -->\n=== <!-- Costs -->\nbar <!-- Costs -->"
+    for (args, box) in [(["--limit", "0"].to_vec(), want.clone()), (["--only", "Costs"], want.clone()), (["--from", "Costs"], want.clone()), (["--only", "Costs!A1"], ""), (["--from", "Costs!1"], "")] {
+        std.r#test.assert_eq_str(std.text.join(args, " "), lists_of(parts, args)?, box)
+    }
+    let json = text_of_file(parts, ["--json"])?
+    std.r#test.assert_msg(json.contains("{\"type\": \"text_box\", \"on\": \"Costs\", \"edit\": false}") && json.contains("{\"at\": \"Costs\", \"type\": \"paragraph\", \"text\": \"===\", \"edit\": false}") && json.contains("\"shown\": [\"Costs\"]"), json)
+}
+
+test "a part that several sheets have prints at the first of them and is named once" {
+    let extra = "${solstice.link("d", "drawing", "../drawings/drawing1.xml")}${solstice.link("c", "comments", "../comments1.xml")}${solstice.link("t", "table", "../tables/table1.xml")}${solstice.link("t2", "table", "../tables/table1.xml")}"
+    let pages: Vec<Page> = [Page { name: "Costs", body: "", extra: extra.clone() }]
+    let table = root("table", "").replace("<table ", "<table displayName=\"K\" ref=\"A1:B3\" ")
+    let shared: Vec<(str, str, str)> = [("", "drawings/drawing1.xml", drawing(at_b3(shape("", line("box"))))), ("", "comments1.xml", notes(["Ann"], note_xml("B2", 0, "a"))), ("", "tables/table1.xml", table)]
+    let names = ["xl/comments1.xml", DRAWING, "xl/tables/table1.xml"]
+    let alone = opened(workbook(pages, "", "", shared))?
+    for name in names { std.r#test.assert_eq_str(name, unread(alone, name)?, "") }
+    pages.push(Page { name: "Wind", body: "", extra: extra.clone() })
+    pages.push(Page { name: "Last", body: "", extra })
+    let parts = workbook(pages, "", "", shared)
+    std.r#test.assert_eq_str("lists", lists_of(parts, [])?, "<!-- comment on Costs!B2 by Ann: a -->\n<!-- text box on Costs!B3 -->\nbox <!-- Costs!B3 -->\n<!-- tables: K A1:B3 -->")
+    for name in names { std.r#test.assert_eq_str(name, unread(opened(parts)?, name)?, " 0 0 $SHARED_PART") }
+    std.r#test.assert_msg(text_of_file(parts, [])?.contains("<!-- the file holds: 1 comment -->"), "counted once")
 }
 
 test "each sheet prints its own drawing, and one that no listed sheet has is named" {

@@ -163,8 +163,8 @@ A row whose shared texts and formulas take more than 64 MiB exits `2` with the k
 
 - A sheet name works with or without its quotes, and in capitals or small letters.
 - `--only` prints a block with everything that belongs to it, such as its notes and comments. A paragraph in a table prints with its whole row.
-- In an Excel file, a comment, a picture, or a text box belongs to its cell, also when that cell is blank. `--only Costs!C50` prints a comment on C50 even when the data ends at row 9.
-- In an Excel file, a cell with nothing in it is not an error. `--only` then prints only the line of its sheet.
+- In an Excel file, a comment, a picture, or a text box belongs to its cell, also when that cell is blank. `--only Costs!C50` prints a comment on C50 even when the data ends at row 9. It also lists the merged cells, links, names, tables, and hidden rows and columns that the cell is in.
+- In an Excel file, a cell that is blank and that nothing belongs to is not an error. `--only` then prints only the line of its sheet.
 - When every `--only` for a table or sheet names cells, only the columns from the leftmost to the rightmost of these cells print.
 - `--from` takes one place, not a range. For a cell, it starts at the row of that cell.
 - When `--from` names a paragraph that is not printed, such as one in a text box that Solstice does not read yet, printing starts at the next higher one. In footnotes, endnotes, and comments, this counts only those that print at the end of the file.
@@ -183,6 +183,7 @@ The limit counts the characters of the blocks, in Markdown and in JSON. It does 
 The text after `Continue with` is quoted for a shell. When it ends with `and the same --only`, give the same `--only` and `--slide` again.
 
 - The formulas, comments, and lists of a sheet count towards the limit. Each output lists only what belongs to the rows and columns that it shows.
+- The names of an Excel workbook that print at the end of the file stay in one block. A long list of them can pass the limit.
 - A single paragraph, cell, or row of a Word or PowerPoint table that is over the limit prints whole.
 - A sheet row that is over the limit prints with the columns that fit, but at least one. A comment below it gives the `--only` that prints the other cells: `<!-- row 5: columns F to Z are not shown. Show them with --only 'Costs!F5:Z5' -->`. `--from` does not reach these cells, so run that `--only` too.
 - A row whose number is not above all earlier rows of its sheet stays in one output with the row before it.
@@ -258,7 +259,7 @@ In JSON, page headers and footers follow the block of the sheet, and comments, p
 Page headers and footers:
 
 - Each of the left, the center, and the right part prints on its own when it has content. The comment above the text names the pages, such as `odd pages` or `all pages but the first`. `not shown` means that Excel does not use it.
-- The number, the page count, the date, the time, the file, the folder, the sheet name, and a picture are fields without text: `PAGE`, `PAGES`, `DATE`, `TIME`, `FILE`, `PATH`, `SHEET`, and `PICTURE`. Fonts, sizes, and colours are left out.
+- The number, the page count, the date, the time, the file, the folder, the sheet name, and a picture are fields without text: `PAGE`, `PAGES`, `DATE`, `TIME`, `FILE`, `PATH`, `SHEET`, and `PICTURE`. Fonts, sizes, and colours are left out. A font code without its closing quote prints as text.
 
 Comments:
 
@@ -269,7 +270,7 @@ Comments:
 
 Pictures and text boxes:
 
-- A picture or a text box belongs to the cell under its top left corner. One without a cell belongs to the whole sheet, as in `<!-- text box on Costs -->`. Groups are opened.
+- A picture or a text box belongs to the cell under its top left corner. One without a cell belongs to the whole sheet, as in `<!-- text box on Costs -->`, and its paragraphs have the place of the sheet. Groups are opened.
 - A picture prints its alt text and its part, or the address of a linked picture. Its title stands in for a missing description.
 - Any shape with text prints as a text box. Blank paragraphs are left out. Text that comes from a cell prints as the file stores it.
 
@@ -281,7 +282,7 @@ Lists:
 - `names` has the defined names that are one range of the sheet. All other names print at the end of the file with their formula, such as `Tax =0.2`. A name that belongs to one sheet has that sheet in front, such as `Costs!Rate`.
 - `tables` has the name and the range of each table.
 - `links` has the address of each link, or a place in the file such as `#Costs!B2`. A `HYPERLINK` formula is listed when its address is a plain text. An address of more than 4,096 bytes is named under `not_checked` instead.
-- An item that covers several rows is listed with any of its rows. When the ranges of a sheet would take too long to list, some are listed only at their first row, and `not_checked` says so.
+- An item that covers several rows is listed with any of its rows, also when `--only` or `--from` asks for rows of it that hold nothing. When the ranges of a sheet would take too long to list, some are listed only at their first row, and `not_checked` says so.
 
 Two things are not printed and not named. The first is the display text that a link stores besides the text of its cell. The second is the column names that a table stores besides its header cells.
 
@@ -303,7 +304,7 @@ In the parts that Solstice reads, `not_checked` names each kind of element that 
 - Shared texts that no printed cell uses, with the number of their characters. They can be left over from deleted cells.
 - Reading aids over East Asian text, copies for older programs, and any element that Solstice does not know.
 
-Chart sheets, dialog sheets, and macro sheets are named and not printed. Charts, pivot tables, styles, and VML drawings are parts of their own, and `not_checked` names each part. Excel stores the boxes of notes as VML, and the text of the notes comes from another part. Comments and drawings of a sheet that is not printed are named too.
+Chart sheets, dialog sheets, and macro sheets are named and not printed. Charts, pivot tables, styles, and VML drawings are parts of their own, and `not_checked` names each part. Excel stores the boxes of notes as VML, and the text of the notes comes from another part. Comments and drawings of a sheet that is not printed are named too. When several sheets have the same comments, drawing, or table part, it prints at the first of them and is named once.
 
 ### PowerPoint slides
 

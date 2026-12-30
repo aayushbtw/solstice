@@ -241,6 +241,9 @@ pub enum ChangeKind { Insertion, Deletion, Move, Formatting }
 @derive(Copy, Eq)
 pub enum ListKind { NumberFormats, Merged, Hidden, Names, Tables, Links }
 
+/// The order in which the lists of a sheet print.
+const LIST_KINDS: [ListKind; 6] = [.NumberFormats, .Merged, .Hidden, .Names, .Tables, .Links]
+
 /// `name` is what a defined name or a table is called. One that is no range of cells has "" as its `range`.
 @derive(Eq, Ord)
 pub struct ListItem { pub range: str, pub name: str = "", pub value: str = "" }

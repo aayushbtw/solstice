@@ -18,7 +18,6 @@ const LISTED_ONCE: str = "Some ranges of this sheet cover so many rows that Sols
 /// How many bytes, in words of 64, the items of one sheet can take on all its rows together, so that a made-up file cannot take minutes.
 const MAX_ITEM_STEPS: u64 = 25_000_000
 
-/// Something that belongs to the rows from `top` to `bottom`.
 struct SheetItem { kind: solstice.ListKind, top: u64, bottom: u64, item: solstice.ListItem }
 
 /// What belongs to one sheet besides its cells. Its elements and rows come first, then `finish`, and then the blocks.
@@ -32,11 +31,12 @@ struct SheetLists {
     page_text: Vec<solstice.Block> = []
     /// Rows that need a passage also when none of their cells is printed. `finish` adds more, and leaves out those with cells.
     extra: Vec<u64> = []
-    /// Comments, pictures and text boxes by their row, with 0 for those of the whole sheet.
+    /// Comments, pictures and text boxes by their row.
     beside: std.BTreeMap<u64, Vec<solstice.Block>> = std.BTreeMap.new()
+    /// Those of the whole sheet.
+    on_sheet: Vec<solstice.Block> = []
     comments: u64 = 0
     replies: u64 = 0
-    /// The cells with threaded comments.
     threads: std.BTreeSet<Cell> = std.BTreeSet.new()
     /// The bytes that `SheetLists.repeat` counted.
     repeated: u64 = 0
@@ -45,7 +45,7 @@ struct SheetLists {
     priv rows: Vec<u64> = []
     /// A segment tree over `rows`, with the numbers of the items.
     priv nodes: Vec<Vec<u64>> = []
-    /// Items that are listed once, by their first row.
+    /// Items that are listed once, by their first row, and those that `ask` gave a row.
     priv once: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
     is_short: bool = false
 }
@@ -64,7 +64,7 @@ fn SheetLists.open(file: solstice.Opened, sheet: Sheet, move names: Vec<SheetIte
         for link in links {
             if !link.kind.ends_with("/relationships/$kind") { continue }
             let .Some(index) = side.find(file.package, link.target) else { continue }
-            if !done.insert(index) || !file.roots.any({ r => r.index == index && r.space == space && r.local == root }) { continue }
+            if !done.insert(index) || !file.roots.any({ r => r.index == index && r.space == space && r.local == root }) || !side.open_once(index) { continue }
             let w = Walker.open(file.package, index)?
             match root {
                 "table" => l.read_table(mut w)?,
@@ -168,6 +168,27 @@ fn SheetLists.finish(mut l: SheetLists, move rows: Vec<u64>) {
     l.place_items()
 }
 
+/// Puts an item with no passage in a span of rows that was asked for on the first of its rows there. Comes after `finish`.
+fn SheetLists.ask(mut l: SheetLists, spans: Vec<(u64, u64)>) {
+    for (first, last) in joined_spans(spans.clone()) {
+        for i in 0..l.items.len() {
+            let from = std.num.max(first, l.items[i].top)
+            let to = std.num.min(last, l.items[i].bottom)
+            if from > to || first_from(l.rows, from) < first_from(l.rows, to + 1) { continue }
+            l.list_once(from, i)
+            l.extra.push(from)
+        }
+    }
+    l.extra.sort()
+    l.extra.dedup()
+}
+
+priv fn SheetLists.list_once(mut l: SheetLists, row: u64, item: u64) {
+    let others = l.once.remove(row) ?? []
+    others.push(item)
+    l.once.insert(row, others)
+}
+
 /// Puts each item on its rows. One that would take too long is only put on the first of them.
 priv fn SheetLists.place_items(mut l: SheetLists) {
     let count = l.rows.len()
@@ -179,10 +200,7 @@ priv fn SheetLists.place_items(mut l: SheetLists) {
         let to = first_from(l.rows, l.items[i].bottom + 1)
         let own = (to - from) * (1 + (l.items[i].item.name.len() + l.items[i].item.value.len()) / 64)
         if to - from > 1 && steps + own > MAX_ITEM_STEPS {
-            let row = l.rows[from]
-            let others = l.once.remove(row) ?? []
-            others.push(i)
-            l.once.insert(row, others)
+            l.list_once(l.rows[from], i)
             l.is_short = true
             continue
         }
@@ -206,7 +224,7 @@ priv fn SheetLists.place_items(mut l: SheetLists) {
 
 priv fn SheetLists.list_blocks(l: SheetLists, items: Vec<(solstice.ListKind, solstice.ListItem)>) -> Vec<solstice.Block> {
     let out: Vec<solstice.Block> = []
-    for kind in [solstice.ListKind.NumberFormats, .Merged, .Hidden, .Names, .Tables, .Links] {
+    for kind in solstice.LIST_KINDS {
         let own = [i.1.clone() for i in items if i.0 == kind]
         if !own.is_empty() { out.push(solstice.Block { body: .List { kind, on: l.on.clone(), items: own } }) }
     }
@@ -217,14 +235,14 @@ priv fn SheetLists.list_blocks(l: SheetLists, items: Vec<(solstice.ListKind, sol
 fn SheetLists.sheet_blocks(l: SheetLists) -> Vec<solstice.Block> {
     let out = l.page_text.clone()
     if l.rows.is_empty() { out.append_move(l.list_blocks([(i.kind, i.item.clone()) for i in l.items])) }
-    out.append_move(l.beside.get_cloned(0) ?? [])
+    out.append_move(l.on_sheet.clone())
     out
 }
 
 /// The blocks under a row with a passage. `items` are those that its cells give.
 fn SheetLists.row_blocks(mut l: SheetLists, row: u64, move items: Vec<(solstice.ListKind, solstice.ListItem)>) -> Vec<solstice.Block> {
     let found = l.once.remove(row) ?? []
-    let node = if l.nodes.is_empty() { 0 } else { l.rows.len() + first_from(l.rows, row) }
+    let node = if l.nodes.is_empty() || !has_row(l.rows, row) { 0 } else { l.rows.len() + first_from(l.rows, row) }
     while node > 0 {
         found.append_cloned(l.nodes[node])
         node /= 2
@@ -251,13 +269,19 @@ fn is_hidden(tag: solstice.Tag, size: str) -> bool { is_true(tag.attr(.None, "hi
 
 /// The elements of a worksheet, a table or the workbook that these lists are about, or None for any other.
 fn list_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
+    if parent.space is .Excel14 && tag.space is .Excel14 {
+        return match parent.local {
+            "conditionalFormattings" if tag.local == "conditionalFormatting" => .Some(.Named(CONDITIONAL)),
+            "dataValidations" if tag.local == "dataValidation" => .Some(.Named(VALIDATION)),
+            "sparklineGroups" if tag.local == "sparklineGroup" => .Some(.Named(SPARKLINES)),
+            _ => .None,
+        }
+    }
     if !(parent.space is .Excel) { return .None }
     if parent.local == "ext" {
         if !(tag.space is .Excel14) { return .None }
         return match tag.local {
-            "conditionalFormattings" => .Some(.Named(CONDITIONAL)),
-            "dataValidations" => .Some(.Named(VALIDATION)),
-            "sparklineGroups" => .Some(.Named(SPARKLINES)),
+            "conditionalFormattings" | "dataValidations" | "sparklineGroups" => .Some(.Enter),
             _ => .None,
         }
     }

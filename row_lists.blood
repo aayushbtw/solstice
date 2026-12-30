@@ -161,10 +161,9 @@ fn RowLists.back(mut l: RowLists) {
     }
 }
 
-/// One block for each kind.
 fn RowLists.blocks(l: RowLists) -> Vec<Block> {
     let out: Vec<Block> = []
-    for kind in [ListKind.NumberFormats, .Merged, .Hidden, .Names, .Tables, .Links] {
+    for kind in LIST_KINDS {
         for list in l.lists {
             if list.kind == kind && !list.items.is_empty() { out.push(Block { body: .List { kind, on: l.on.clone(), items: list.items.clone() } }) }
         }

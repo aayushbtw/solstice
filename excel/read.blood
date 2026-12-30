@@ -258,9 +258,12 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
             let is_xml = file.roots.any({ r => r.index == index })
             let (element, characters) = if is_xml { solstice.measure(file.package, index)? } else { ("", 0u64) }
             survey.name(file.package.name(index), element, characters, sheet.why)
-        } else if !done.contains(index) {
-            let lists = SheetLists.open(file, sheet, names.take(i), mut side) { mut w, part => if done.insert(part) { w.drain(mut survey, file.package.name(part)) } }?
-            name_unread(mut survey, file, index, lists, reader, mut used)?
+        } else {
+            let lists = SheetLists.open(file, sheet, names.take(i), mut side) { mut w, part =>
+                done.insert(part)
+                w.drain(mut survey, file.package.name(part))
+            }?
+            if !done.contains(index) { name_unread(mut survey, file, index, lists, reader, mut used)? }
         }
         done.insert(index)
     }
@@ -269,7 +272,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
             if !used[i] && reader.texts.size(i) > 0 { survey.name(file.package.name(index), reader.texts.element, characters_in(reader.texts.get(i)), UNUSED_TEXT) }
         }
     }
-    side.name_unused(mut survey, file.package)
+    side.name_left(mut survey, file.package)
     survey.name_parts(file) { name, root => if root is .Some(r) && done.contains(r.index) { .Read } else if side.pictures.contains(name) { .Named(solstice.powerpoint.PICTURE_REASON) } else { part_role(name, root) } }?
     survey
 }
@@ -285,15 +288,15 @@ priv fn OpenSheet.links(mut s: OpenSheet, origin: Origin, formula: str) -> Vec<s
     out
 }
 
-/// The second pass. It keeps one sheet open at a time.
-pub struct Blocks { priv book: Book, priv reader: CellReader, priv names: BookNames, priv side: SideParts, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
+/// The second pass. It keeps one sheet open at a time. `asked` are the spans of rows that were asked for in each sheet.
+pub struct Blocks { priv asked: std.BTreeMap<str, Vec<(u64, u64)>>, priv book: Book, priv reader: CellReader, priv names: BookNames, priv side: SideParts, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
 
-pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } {
+pub fn Blocks.new(file: solstice.Opened, move asked: std.BTreeMap<str, Vec<(u64, u64)>>) -> Blocks fails { solstice.Fault } {
     let book = Book.read(file)?
     let reader = CellReader.read(file, book) { mut w, _ => w.left.clear() }?
     let names = BookNames.read(file, book) { mut w => w.left.clear() }?
     let side = SideParts.read(file) { mut w, _ => w.left.clear() }?
-    Blocks { book, reader, names, side }
+    Blocks { asked, book, reader, names, side }
 }
 
 priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, index: u64) -> solstice.Passage fails { solstice.Fault } {
@@ -308,6 +311,7 @@ priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, ind
     }
     let lists = std.mem.replace(mut walker.lists, SheetLists {})
     scan.finish(mut lists)
+    lists.ask(b.asked.get_cloned(sheet.name) ?? [])
     let after = lists.sheet_blocks()
     let SheetScan { formulas, range, is_used, .. } = scan
     b.open = .Some(OpenSheet { place: place.clone(), walker: Walker.open(file.package, index)?, formulas, lists })

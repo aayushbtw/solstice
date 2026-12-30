@@ -178,7 +178,7 @@ priv fn Asked.has_choice(a: Asked) -> bool { !a.only.is_empty() || a.slide is .S
 
 priv fn bad_read(why: str) -> BadArguments { BadArguments { why: why.clone(), usage: READ_USAGE } }
 
-priv fn choice_of(asked: Asked, format: Format, places: Vec<Places>) -> Choice fails { BadArguments } {
+fn choice_of(asked: Asked, format: Format, places: Vec<Places>) -> Choice fails { BadArguments } {
     let in_workbook = format is .Excel
     let examples = if in_workbook { "Costs, Costs!B2, Costs!5:9 or 'Old prices'!A5:D20" } else { "p12, p12:p40, t3, t3!5:20, header1.p2, slide3 or slide3.notes.p1" }
     let only: Vec<Places> = []
@@ -231,7 +231,7 @@ priv fn read_office(asked: Asked) -> (ReadReport, Vec<str>) needs { std.sys.Fs }
                     return read_passages(asked, format, survey) { => blocks.next(opened)? }?
                 },
                 .Excel => {
-                    let blocks = solstice.excel.Blocks.new(opened)?
+                    let blocks = solstice.excel.Blocks.new(opened, choice_of(asked, format, survey.places)?.rows_asked())?
                     return read_passages(asked, format, survey) { => blocks.next(opened)? }?
                 },
                 .PowerPoint => {

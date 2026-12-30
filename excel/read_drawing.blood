@@ -64,7 +64,6 @@ fn drawing_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> 
     })
 }
 
-/// Where each relationship of a drawing goes.
 priv fn SideParts.targets(s: SideParts, package: solstice.Package, part: str) -> std.BTreeMap<str, solstice.powerpoint.Target> fails { solstice.Fault } {
     let out: std.BTreeMap<str, solstice.powerpoint.Target> = std.BTreeMap.new()
     let .Some(index) = s.find(package, solstice.rels_of(part)) else { return out }
@@ -80,7 +79,7 @@ priv fn SideParts.targets(s: SideParts, package: solstice.Package, part: str) ->
     out
 }
 
-/// Reads a drawing part. Each picture and each shape with text belongs to the cell under its top left corner.
+/// Each picture and each shape with text belongs to the cell under its top left corner.
 fn SheetLists.read_drawing(mut l: SheetLists, mut w: Walker, package: solstice.Package, mut side: SideParts) fails { solstice.Fault } {
     let targets = side.targets(package, w.reader.part)?
     while w.next()? {
@@ -191,8 +190,7 @@ priv fn SheetLists.read_shape(mut l: SheetLists, mut w: Walker, at: Option<Cell>
         let content = w.words()?
         if content.all({ item => if item is .Text(text) { text.trim() == "" } else { false } }) { continue }
         if blocks.is_empty() { blocks.push(solstice.Block { is_searched: false, body: .TextBox(l.place(at, w.reader.part)?) }) }
-        let place: Option<solstice.Place> = if at is .Some(_) { l.place(at, w.reader.part)? } else { .None }
-        blocks.push(solstice.Block { at: place, is_searched: false, body: .Paragraph(solstice.Paragraph { content }) })
+        blocks.push(solstice.Block { at: l.place(at, w.reader.part)?, is_searched: false, body: .Paragraph(solstice.Paragraph { content }) })
     }
     if blocks.is_empty() { return }
     if tag.attr(.None, "textlink") != "" { w.leave(name_of(tag), 0, CELL_TEXT) }

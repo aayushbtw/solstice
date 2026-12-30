@@ -21,10 +21,10 @@ priv fn page_field(code: u8) -> str {
     }
 }
 
-/// Where a code that only sets a look ends, or `at` when it is none. `at` is the character after the `&`.
+/// Where a code that only sets a look ends, or `at` when it is none, such as a font without its closing quote. `at` is the character after the `&`.
 priv fn look_end(text: str, at: u64) -> u64 {
     let code = std.text.ascii_upper(byte_at(text, at))
-    if code == '"' { return if std.text.find_byte_from(text, at + 1, { b => b == '"' }) is .Some(end) { end + 1 } else { text.len() } }
+    if code == '"' { return if std.text.find_byte_from(text, at + 1, { b => b == '"' || b == '&' }) is .Some(end) && text.byte(end) == '"' { end + 1 } else { at } }
     if std.text.is_ascii_digit(code) { return digits_end(text, at) }
     if code == 'K' {
         // A color is `FF0000`, or a color of the theme such as `01+045`.
