@@ -50,7 +50,7 @@ Solstice writes its own lines as HTML comments, followed by the text of the file
 See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 ```
 
-The first line says what is shown, such as `all of p1 to p3` for a Word file with text, or `none of 4 sheets` when nothing is read yet. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
+The first line says what is shown, such as `all of p1 to p3` for a Word file with text, or `none of 4 slides` when nothing is read yet. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
 Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
