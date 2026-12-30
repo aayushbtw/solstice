@@ -229,7 +229,7 @@ Speak slowly. <!-- slide1.notes.p1 -->
 - Empty placeholders are left out. Other empty paragraphs are printed.
 - A table prints one row for each row in the file, and its first line names the merged cells. Blank cells are left out in JSON. Text that a merged cell hides is printed in its own column.
 - A picture prints its alt text and its part, or the address of a linked picture. Its title stands in for a missing description.
-- An equation prints only its text, without its structure, after the paragraph that holds it.
+- An equation prints only its text, without its structure, after the paragraph that holds it. In a table it prints after the last row.
 - Notes have places of their own, such as `slide3.notes.p1`. The header, footer, date, and page number of a notes page are left out. `not_checked` names text that someone typed there. Notes and comments that several slides share print at the first of these slides.
 - A comment prints its author, its date as the file gives it, its text, and its replies. A reply to a reply is in the same list. A reply whose first comment is not in the file prints as a comment.
 - `edit --replace` does not search notes, comments, equations, or the text of fields. It finds no text across a field, a `<br>`, an element between two pieces of text that is named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
@@ -241,7 +241,8 @@ For PowerPoint files, `not_checked` names what Solstice does not print yet:
 - Sound, video, embedded files, controls, and ink. Their part is named with the slides that use it, or the slide names the address or the missing file.
 - Pictures that fill shapes, backgrounds, or bullets, and the text in pictures.
 - The words or shape that a comment is about, addresses of links in comments, reactions, tasks, comments without an author, and authors without a printed comment.
-- Tables inside other tables.
+- Tables inside a paragraph or another table.
+- Pictures that only a copy for older programs has, such as the preview of an embedded file.
 - Links and alt text on shapes, links that open on mouse over, and tips of links.
 - Custom shows, sections without slides, slides that the presentation does not list with their notes and comments, and any element that Solstice does not know.
 - Which shapes are hidden. Their text is printed.

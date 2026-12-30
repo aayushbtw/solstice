@@ -225,3 +225,11 @@ test "a whole deck prints as Markdown and as JSON, in the order of a slide" {
             """)
     }
 }
+
+@timeout(ms: 5000)
+test "a long author name at many comments stops with a clean fault" {
+    let authors = root_of("cmAuthorLst", "<p:cmAuthor id=\"0\" name=\"${std.text.repeat("x", 1_000_000)}\"/>")
+    let comments = many(100) { i => "<p:cm authorId=\"0\" idx=\"$i\"><p:text>a</p:text></p:cm>" }
+    let got = try { let _ = read_large("", comment_setup(root_of("cmLst", comments), authors))?; "" } catch { solstice.Fault { kind, part, .. } => if kind is .TooLarge { part } else { "other" }, _ => ? }
+    std.r#test.assert_eq_str("fault", got, COMMENTS)
+}

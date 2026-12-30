@@ -12,8 +12,9 @@ const EMPTY_SECTION_REASON: str = "Solstice prints no slide of this section, so 
 /// The most bytes of the word before a raised or lowered text.
 const MAX_BESIDE: u64 = 60
 
-/// What `mc:AlternateContent` holds so far, as the texts of its paragraphs.
-struct Copies { line: str = "", lines: std.BTreeSet<str> }
+/// What `mc:AlternateContent` holds so far, as the texts of its paragraphs. `has_picture` is whether a picture in it was printed.
+/// `skipped` are the relationships of the pictures in its later copies, with "" for alt text.
+struct Copies { line: str = "", lines: std.BTreeSet<str>, has_picture: bool = false, skipped: Vec<str> = [] }
 
 /// PowerPoint fills the copy of an equation with a no-break space.
 priv fn is_blank(text: str) -> bool {
@@ -29,7 +30,7 @@ fn Copies.end_line(mut c: Copies) {
 }
 
 /// Where a relationship goes. `to` is `#slide3`, the name of another part, or the address as written. `part` is the name of the part when the file has it.
-struct Target { to: str, part: str = "", is_outside: bool = false }
+struct Target { to: str, part: str = "", is_outside: bool = false, is_long: bool = false }
 
 /// A part that is not read, with why and the places that use it, each as the number of its slide and whether it is in the notes.
 struct Use { what: str, is_printed: bool = false, places: std.BTreeSet<(u64, bool)> }
@@ -95,8 +96,22 @@ struct Draft {
     after: Vec<solstice.Block> = []
 }
 
-/// The shape that is read, with what its text body needs. `alt`, `picture` and `why` are for a picture: its alt text, the part or address behind it, and why that one is missing. `below` is what its text takes from the layout, the master or the presentation. `empty` has the numbers of its paragraphs without content.
-struct Shape { holder: Option<Holder> = .None, own: ListStyle = ListStyle {}, below: Option<ListStyle> = .None, counts: Counts = Counts {}, has_content: bool = false, empty: Vec<u64> = [], alt: str = "", picture: str = "", why: str = NO_PICTURE_REASON, has_blip: bool = false }
+/// The shape that is read, with what its text body needs.
+struct Shape {
+    holder: Option<Holder> = .None
+    own: ListStyle = ListStyle {}
+    /// What its text takes from the layout, the master or the presentation.
+    below: Option<ListStyle> = .None
+    counts: Counts = Counts {}
+    has_content: bool = false
+    /// The numbers of its paragraphs without content.
+    empty: Vec<u64> = []
+    alt: str = ""
+    /// The part or the address of a picture, and why it is missing.
+    picture: str = ""
+    why: str = NO_PICTURE_REASON
+    has_blip: bool = false
+}
 
 fn Shape.is_title(s: Shape) -> bool { if s.holder is .Some(h) { family_of(h.kind) == "title" } else { false } }
 
@@ -127,6 +142,8 @@ struct ReadSlide {
     draft: Draft = Draft {}
     /// The author and the number of the comment that the current one is a reply to.
     parent: Option<(str, str)> = .None
+    /// The bytes of the author names of its comments.
+    name_bytes: u64 = 0
 }
 
 /// Ends a text that `edit` can find in one piece.
@@ -286,7 +303,7 @@ priv fn Deck.links(d: Deck, package: solstice.Package, part: str, tags: Vec<sols
 }
 
 /// The parts with the root element `root` that the relationships of this kind lead to. `tags` are those of `part`.
-priv fn Deck.sheets_behind(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>, kind: str, root: str) -> Vec<u64> {
+priv fn Deck.parts_behind(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>, kind: str, root: str) -> Vec<u64> {
     let folder = solstice.folder_of(part)
     let out: Vec<u64> = []
     for tag in tags {
@@ -296,7 +313,7 @@ priv fn Deck.sheets_behind(d: Deck, package: solstice.Package, part: str, tags: 
     out
 }
 
-priv fn Deck.sheet_behind(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>, kind: str, root: str) -> Option<u64> { d.sheets_behind(package, part, tags, kind, root).get_cloned(0) }
+priv fn Deck.sheet_behind(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>, kind: str, root: str) -> Option<u64> { d.parts_behind(package, part, tags, kind, root).get_cloned(0) }
 
 priv fn Deck.sheet(mut d: Deck, package: solstice.Package, index: u64) -> u64 fails { solstice.Fault } {
     if d.sheet_of.get_cloned(index) is .Some(known) { return known }
@@ -326,7 +343,7 @@ fn ReadSlide.new(move deck: Deck, package: solstice.Package, index: u64, section
     let (layout, master) = deck.layout(package, part, tags)?
     let links = deck.links(package, part, tags)
     let notes = deck.sheet_behind(package, part, tags, "notesSlide", "notes")
-    let comments = deck.sheets_behind(package, part, tags, "comments", "cmLst")
+    let comments = deck.parts_behind(package, part, tags, "comments", "cmLst")
     let reader = solstice.Reader.new(part, package.read_xml(index)?)?
     let s = ReadSlide { deck, part, section: section.clone(), number, reader, links, layout, master, notes, comments }
     while !(s.next()? is .Open) {}
@@ -346,6 +363,7 @@ fn ReadSlide.next(mut s: ReadSlide) -> solstice.Event fails { solstice.Fault } {
     if event is .Open && s.reader.tag().named(.Compatibility, "AlternateContent") { s.copies.push(Copies { lines: std.BTreeSet.new() }) }
     if s.copies.is_empty() { return event }
     let top = s.copies.len() - 1
+    if event is .Open && s.reader.repeats() { s.note_skipped() }
     if event is .Text { text } && !is_setting(s.reader) { s.copies[top].line.push(text) }
     if is_edge && (s.reader.tag().named(.Drawing, "p") || s.reader.tag().space is .Compatibility) { s.copies[top].end_line() }
     if event is .Close && s.reader.tag().named(.Compatibility, "AlternateContent") { s.close_copies() }
@@ -356,8 +374,10 @@ fn ReadSlide.next(mut s: ReadSlide) -> solstice.Event fails { solstice.Fault } {
 fn ReadSlide.close_copies(mut s: ReadSlide) {
     let top = s.copies.len() - 1
     let inner = std.mem.replace(mut s.copies[top].lines, std.BTreeSet.new())
+    let skipped = std.mem.take(mut s.copies[top].skipped)
     s.copies.truncate(top)
     if top == 0 { return }
+    s.copies[top - 1].skipped.append_move(skipped)
     if inner.len() > s.copies[top - 1].lines.len() { inner = std.mem.replace(mut s.copies[top - 1].lines, inner) }
     while inner.pop_first() is .Some(line) { s.copies[top - 1].lines.insert(line) }
 }
@@ -433,7 +453,7 @@ fn ReadSlide.read_element(mut s: ReadSlide) fails { solstice.Fault } {
         },
         .Paragraph => {
             let passage = s.read_paragraph()?
-            if !s.is_page_text(passage) { s.push(passage) }
+            if !s.leave_page_text(passage) { s.push(passage) }
         },
         .Table => s.read_table()?,
         .ListStyle => s.read_list_style()?,
@@ -755,12 +775,14 @@ fn ReadSlide.read_hover_link(mut s: ReadSlide) fails { solstice.Fault } {
     s.read_look()?
 }
 
-/// Reads a later branch of `mc:AlternateContent`, which is named when it has a paragraph that the earlier ones do not have.
+/// Reads a later branch of `mc:AlternateContent`, which is named when it has a paragraph that the earlier ones do not have, or the only picture.
 fn ReadSlide.read_copy(mut s: ReadSlide) fails { solstice.Fault } {
     let element = s.element()
     let top = s.copies.len() - 1
     let known = std.mem.replace(mut s.copies[top].lines, std.BTreeSet.new())
+    s.copies[top].skipped = []
     let characters = s.skip()?
+    s.name_skipped(top)
     let found = std.mem.replace(mut s.copies[top].lines, known)
     let has_more = false
     while found.pop_first() is .Some(line) {

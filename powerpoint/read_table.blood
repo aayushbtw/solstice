@@ -1,7 +1,7 @@
 namespace solstice.powerpoint
 
-/// `is_across` and `is_down` are whether the file says that a cell to the left or above covers it.
-struct ReadCell { span: u64 = 1, rows: u64 = 1, is_across: bool = false, is_down: bool = false, blocks: Vec<solstice.Block> = [] }
+/// `is_across` and `is_down` are whether the file says that a cell to the left or above covers it. `has_more` is whether something belongs to its paragraphs, such as an equation.
+struct ReadCell { span: u64 = 1, rows: u64 = 1, is_across: bool = false, is_down: bool = false, has_more: bool = false, blocks: Vec<solstice.Block> = [] }
 
 /// The columns of a cell. `is_covered` is whether the span of a cell to its left covers it.
 @derive(Copy)
@@ -77,7 +77,7 @@ priv fn Grid.meet(mut g: Grid, cells: Vec<ReadCell>, spots: Vec<Spot>) {
     }
 }
 
-/// Continues those areas and starts new ones.
+/// Continues the areas that `meet` found and starts new ones.
 priv fn Grid.join(mut g: Grid, cells: Vec<ReadCell>, spots: Vec<Spot>) {
     let open: Vec<OpenArea> = []
     let at: u64 = 0
@@ -130,7 +130,7 @@ fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } {
             let starts = grid.add(cells)
             let filled: Vec<(u64, Vec<solstice.Block>)> = []
             for i in 0..starts.len() {
-                if !cells[i].blocks.all({ b => is_blank_block(b) }) { filled.push((starts[i], std.mem.take(mut cells[i].blocks))) }
+                if cells[i].has_more || !cells[i].blocks.all({ b => is_blank_block(b) }) { filled.push((starts[i], std.mem.take(mut cells[i].blocks))) }
             }
             rows.push(s.table_passage(number, .Some(.Rows { first: grid.rows, last: grid.rows }), .Row(.Blocks(filled)), after))
         } else {
@@ -138,7 +138,7 @@ fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } {
         }
     }
     s.in_table = false
-    s.push(s.table_passage(number, .None, .Table { rows: grid.rows, columns: std.num.max(columns, grid.columns), merged: grid.merged() }, []))
+    s.push(s.table_passage(number, .None, .Table { rows: grid.rows, columns: std.num.max(std.num.min(columns, solstice.excel.MAX_COLUMN), grid.columns), merged: grid.merged() }, []))
     for row in move rows { s.push(row) }
 }
 
@@ -183,6 +183,7 @@ fn ReadSlide.read_cell(mut s: ReadSlide, mut after: Vec<solstice.Block>) -> Read
     let passages = std.mem.replace(mut s.titles, titles)
     passages.append_move(std.mem.replace(mut s.others, others))
     for passage in move passages {
+        if !passage.after.is_empty() { cell.has_more = true }
         cell.blocks.push(passage.block)
         after.append_move(passage.after)
     }

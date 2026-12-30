@@ -119,7 +119,7 @@ fn holder_of(tag: solstice.Tag) -> Holder { Holder { kind: tag.attr(.None, "type
 fn family_of(kind: str) -> str {
     match kind {
         "title" | "ctrTitle" => "title",
-        "dt" | "ftr" | "sldNum" | "hdr" => kind.clone(),
+        "dt" | "ftr" | "sldNum" | "hdr" | "sldImg" => kind.clone(),
         _ => "body",
     }
 }

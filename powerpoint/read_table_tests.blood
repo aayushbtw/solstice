@@ -42,7 +42,7 @@ test "the columns of the grid count, and a table needs none" {
     let one = tr([tc("", "a")])
     assert_reads([
         (frame_of("<a:tbl><a:tblGrid><a:gridCol w=\"1\"/><a:gridCol w=\"1\"><a:extLst><a:ext uri=\"{9D8B030D-6E8A-4147-A177-3AD203B41FA5}\"/></a:extLst></a:gridCol></a:tblGrid>$one</a:tbl>"), "t1 1x2\nt1!1 A(p1 a)", ""),
-        (frame_of("<a:tbl>$one</a:tbl>"), "t1 1x1\nt1!1 A(p1 a)", ""), (frame_of("<a:tbl/>"), "t1 0x0", ""),
+        (frame_of("<a:tbl>$one</a:tbl>"), "t1 1x1\nt1!1 A(p1 a)", ""), (frame_of("<a:tbl/>"), "t1 0x0", ""), (frame_of("<a:tbl><a:tblGrid>${std.text.repeat("<a:gridCol/>", 16_385)}</a:tblGrid></a:tbl>"), "t1 0x16384", ""),
     ])?
 }
 
@@ -65,7 +65,6 @@ test "many merged cells take no time that grows with their square" {
     std.r#test.assert_eq_str("long", long.lines[0], "t1 60000x1 merged A1:A60000")
 }
 
-/// A table with `inner` in its first cell.
 priv fn table_of(inner: str) -> str { tbl([tr(["<a:tc><a:txBody>$inner</a:txBody></a:tc>", tc("", "z")])]) }
 
 test "a cell keeps its paragraphs, lists, links and what belongs to them" {
@@ -75,7 +74,7 @@ test "a cell keeps its paragraphs, lists, links and what belongs to them" {
         (table_of("$numbered$numbered${p("")}"), "t1 1x2\nt1!1 A(p1 -1 \"1.\" a; p2 -1 \"2.\" a; p3 ) B(p4 z)", ""),
         (table_of("${list_style(1, "<a:buChar/>")}${p(r("a"))}"), "t1 1x2\nt1!1 A(p1 -1 a) B(p2 z)", ""),
         (table_of(p(linked("r:id=\"web\"", "a"))), "t1 1x2\nt1!1 A(p1 [a](https://example.com/tide%20x)) B(p2 z)", ""),
-        (table_of(p("${r("a")}$equation")), "t1 1x2\nt1!1 A(p1 a) B(p2 z)\nequation on p1: x+1", "a14:m 1 0"), (table_of(p(equation)), "t1 1x2\nt1!1 B(p2 z)\nequation on p1: x+1", "a14:m 1 0"),
+        (table_of(p("${r("a")}$equation")), "t1 1x2\nt1!1 A(p1 a) B(p2 z)\nequation on p1: x+1", "a14:m 1 0"), (table_of(p(equation)), "t1 1x2\nt1!1 A(p1 ) B(p2 z)\nequation on p1: x+1", "a14:m 1 0"),
         (table_of("${p("")}${p(r(""))}"), "t1 1x2\nt1!1 B(p3 z)", ""), (table_of(p("<a:fld type=\"slidenum\"/>")), "t1 1x2\nt1!1 A(p1 {slidenum }) B(p2 z)", ""),
         ("${sp(numbered)}${table_of(numbered)}${sp(numbered)}", "p1 -1 \"1.\" a\nt1 1x2\nt1!1 A(p2 -1 \"1.\" a) B(p3 z)\np4 -1 \"1.\" a", ""),
     ])?

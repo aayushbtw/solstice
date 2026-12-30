@@ -43,7 +43,7 @@ priv fn shown(content: Vec<solstice.Inline>) -> str {
     out
 }
 
-/// Such as `t1 2x3 merged A1:B1` for a table, `t1!1 A(p1 red) C(p2 gate)` for a row and `picture on slide1: a boat (ppt/media/boat.png)`.
+/// Such as `2x3 merged A1:B1` for a table, `A(p1 red) C(p2 gate)` for a row and `picture on slide1: a boat (ppt/media/boat.png)`.
 priv fn extra_line(body: solstice.Body) -> str {
     let on: fn(Option<solstice.Place>) -> str = { place => if place is .Some(at) { at.name().replace("slide1.", "") } else { "nothing" } }
     match body {
@@ -627,7 +627,6 @@ priv fn stretches_of(content: Vec<solstice.Inline>, mut out: Vec<str>) {
     }
 }
 
-/// The blocks and those in their cells.
 priv fn with_cells(blocks: Vec<solstice.Block>) -> Vec<solstice.Block> {
     let out: Vec<solstice.Block> = []
     for b in blocks {

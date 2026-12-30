@@ -7,6 +7,8 @@ const COMMENT_LINK_REASON: str = "Solstice does not print the addresses of links
 const COMMENT_LOOK_REASON: str = "Solstice prints the text of comments, not its lists and looks."
 const NO_AUTHOR_REASON: str = "The file does not have the author of this comment."
 const UNUSED_AUTHOR_REASON: str = "Solstice prints no comment of this author."
+/// A long name can stand at every comment.
+const MAX_NAME_BYTES: u64 = 67_108_864
 const COMMENT_DRAWING: str = "http://schemas.microsoft.com/office/drawing/2013/main/command"
 const COMMENT_SLIDE: str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command"
 
@@ -31,8 +33,8 @@ priv fn words_in(content: Vec<solstice.Inline>, has_fields: bool) -> str {
     out
 }
 
-/// Whether a paragraph of the notes has only the header, footer, date or number of the page. What someone typed there is named.
-fn ReadSlide.is_page_text(mut s: ReadSlide, passage: solstice.Passage) -> bool {
+/// Returns whether a paragraph of the notes has only the header, footer, date or number of the page. What someone typed there is named.
+fn ReadSlide.leave_page_text(mut s: ReadSlide, passage: solstice.Passage) -> bool {
     if !(s.section is .Notes(_)) || !passage.after.is_empty() { return false }
     let .Paragraph(p) = passage.block.body else { return false }
     if !p.content.is_empty() && p.content.all({ item => item is .Field { code, .. } && code == "slidenum" }) { return true }
@@ -43,7 +45,7 @@ fn ReadSlide.is_page_text(mut s: ReadSlide, passage: solstice.Passage) -> bool {
     true
 }
 
-/// Starts to read a part behind a slide, or names it when another slide has it too.
+/// Whether no slide before had this part. One that another slide has too is named.
 priv fn Deck.open_once(mut d: Deck, package: solstice.Package, index: u64) -> bool {
     let is_new = d.read.insert(index)
     if !is_new { d.survey.name(package.name(index), "", 0, SHARED_REASON) }
@@ -63,7 +65,6 @@ fn Deck.read_notes(mut d: Deck, package: solstice.Package, index: u64, number: u
     out
 }
 
-/// Reads the parts with the names of the authors.
 fn Deck.read_authors(mut d: Deck, file: solstice.Opened) fails { solstice.Fault } {
     for root in file.roots {
         let is_modern = root.space is .PowerPointComments
@@ -92,7 +93,7 @@ fn Deck.name_unused_authors(mut d: Deck) {
     }
 }
 
-/// The comment at the top of each thread. Comments whose parents lead back to them have none.
+/// The comment at the top of each thread. Comments whose parents lead back to them are their own.
 fn tops_of(parents: Vec<Option<u64>>) -> Vec<u64> {
     let tops: Vec<Option<u64>> = [.None for _ in parents]
     let walk: Vec<u64> = Vec.filled(parents.len(), 0)
@@ -151,6 +152,8 @@ fn ReadSlide.read_remark(mut s: ReadSlide) -> Remark fails { solstice.Fault } {
     let has_more = ["title", "assignedTo", "startDate", "dueDate", "likes", "tags"].any({ name => tag.attr(.None, name) != "" })
     if has_more { s.name_here("Solstice does not read the tasks, likes and tags of comments.") }
     if s.deck.authors.remove((is_modern, author.clone())) is .Some(known) {
+        s.name_bytes += known.name.len()
+        if s.name_bytes > MAX_NAME_BYTES { fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "The names of the authors of these comments take more than $MAX_NAME_BYTES bytes." } }
         remark.author = known.name.clone()
         known.is_used = true
         s.deck.authors.insert((is_modern, author), known)

@@ -2,7 +2,6 @@ namespace solstice.powerpoint
 
 const SOUND: str = "Solstice does not read sound and video."
 
-/// The reasons of a part that is not read.
 priv fn reasons_of(got: ReadResult, part: str) -> str { std.text.join([u.reason.clone() for u in got.survey.not_checked if u.part == part], " | ") }
 
 priv fn outside(id: str, kind: str, target: str) -> str { "<Relationship Id=\"$id\" Type=\"${solstice.REL}/$kind\" Target=\"$target\" TargetMode=\"External\"/>" }
@@ -71,6 +70,7 @@ test "a picture prints its alt text and its part" {
         ("descr=\"a boat\" title=\"sea\"", inside.clone(), "picture on slide1: a boat (ppt/more/Boat.png)", "p:cNvPr 1 0", "not its title"), ("descr=\"sea\" title=\"sea\"", inside.clone(), "picture on slide1: sea (ppt/more/Boat.png)", "", ""),
         ("", inside.clone(), "picture on slide1:  (ppt/more/Boat.png)", "", ""), ("", "<a:blip r:link=\"out\"/>", "picture on slide1:  (https://example.com/tide)", "", ""),
         ("", "<a:blip r:embed=\"in\" r:link=\"out\"/>", "picture on slide1:  (ppt/more/Boat.png)", "a:blip 1 0", "not the address"), ("", copies(inside, "<a:blip r:embed=\"lost\"/>"), "picture on slide1:  (ppt/more/Boat.png)", "", ""),
+        ("", "<a:blip r:embed=\"lost\" r:link=\"out\"/>", "picture on slide1:  (https://example.com/tide)", "", ""), ("", "<a:blip r:embed=\"none\" r:link=\"out\"/>", "picture on slide1:  (https://example.com/tide)", "", ""),
         ("", "<a:blip r:embed=\"lost\"/>", "picture on slide1:  (ppt/more/gone.bin)", "p:pic 1 0", "does not have this picture"), ("descr=\"a boat\"", "<a:blip/>", "picture on slide1: a boat ()", "p:pic 1 0", "does not have this picture"),
         ("", "<a:blip r:embed=\"none\"/>", "", "p:pic 1 0", "does not have this picture"), ("", "", "", "p:pic 1 0", "does not have this picture"),
         ("", "<a:blip r:link=\"long\"/>", "", "p:pic 1 0", "4,096 bytes"), ("descr=\"a boat\"", "<a:blip r:link=\"long\"/>", "picture on slide1: a boat ()", "p:pic 1 0", "4,096 bytes"),
@@ -126,4 +126,29 @@ test "an equation prints its text beside its paragraph or at its own place" {
         (sp("${p(r("a"))}${math(math_run("x"))}${p(r("b"))}"), "p1 a\nequation on slide1: x\np2 b", "m:oMath 1 0"), (sp(p("${math(math_run("x"))}${math(math_run("y"))}")), "p1 \nequation on p1: x\nequation on p1: y", "m:oMath 2 0"),
         (sp(p(math("<a:t>x</a:t>sea<n:odd>gate</n:odd>${copies(math_run("y"), math_run("y"))}"))), "p1 \nequation on p1: xy", "m:oMath 1 0, m:oMath 1 3, n:odd 1 4"), (sp(p(math(""))), "p1 ", "m:oMath 1 0"), (math(math_run("x")), "equation on slide1: x", "m:oMath 1 0"),
     ])?
+}
+
+test "a picture that only a later copy has is named" {
+    let first = frame_of("<p:oleObj r:id=\"in\"/>")
+    let object: fn(str) -> str = { inner => frame_of("<p:oleObj r:id=\"in\">$inner</p:oleObj>") }
+    let reason = "Solstice does not print a picture or its alt text when only a copy for older programs has it."
+    for (first_copy, later, want) in [
+        (first.clone(), pic("", "<a:blip r:embed=\"in\"/>"), ""), (first.clone(), pic("descr=\"boat\"", "<a:blip r:embed=\"in\"/>"), reason.clone()), (first.clone(), pic("", ""), ""),
+        (first.clone(), pic("", "<a:blip r:link=\"out\"/>"), "$reason Its address is https://example.com/tide"), (first.clone(), copies("", pic("", "<a:blip r:link=\"out\"/>")), "$reason Its address is https://example.com/tide"),
+        (pic("", "<a:blip r:embed=\"in\"/>"), pic("descr=\"boat\"", "<a:blip r:link=\"out\"/>"), ""),
+    ] {
+        let got = read_with(tree(copies(first_copy, object(later))), file_setup("boat.png"))?
+        std.r#test.assert_eq_str(later, std.text.join(got.reasons, " | "), want)
+    }
+    let setup = file_setup("clip.bin")
+    setup.links.push(solstice.link("still", "image", "../media/still.png"))
+    setup.parts.push(solstice.part("ppt/media/still.png", "x"))
+    std.r#test.assert_eq_str("part", reasons_of(read_with(tree(copies(first, object(pic("", "<a:blip r:embed=\"still\"/>")))), setup)?, "ppt/media/still.png"), "$reason slide1 uses it.")
+}
+
+@timeout(ms: 5000)
+test "a long address that many elements use is not copied for each of them" {
+    let setup = Setup { links: outside("long", "video", std.text.repeat("x", 2_000_000)) }
+    let clips = many(20_000) { _ => "<p:sp><p:nvSpPr><p:nvPr><a:videoFile r:link=\"long\"/></p:nvPr></p:nvSpPr></p:sp>" }
+    assert read_large(tree(clips), setup)?.named == "a:videoFile 20000 0"
 }
