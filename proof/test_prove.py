@@ -870,6 +870,8 @@ class Words(Case):
         self.assert_same(gone, output(*away))
         self.assert_different(gone, output(away[0]), 'the link "away" to "#gone" is lost')
         self.assert_same(word_file(p(f'<w:hyperlink r:id="rId9" w:anchor="_top">{r("away")}</w:hyperlink>')), output(*away))
+        odd = word_file(p('<w:bookmarkStart w:id="1" w:name="#quay"/>' + f'<w:hyperlink w:anchor="#quay">{r("away")}</w:hyperlink>'))
+        self.assert_different(odd, output(*away), 'the link "away" to "##quay" is lost')
         self.assert_same(word_file(p(f'<w:hyperlink w:anchor="_TOP">{r("away")}</w:hyperlink>')), output([para("p1", "away", links=[{"text": "away", "to": "#p1"}])]))
 
     def test_names_with_the_prefix_of_the_file(self) -> None:
