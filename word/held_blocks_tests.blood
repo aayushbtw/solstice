@@ -219,8 +219,8 @@ test "a header with a logo beside its text keeps its text" {
     let to_content = "Put the image in \"content\""
     let to_a_field = "Move what it holds to a field that fits."
     for (field, want) in [
-        (r#""image": "logo.png""#, to_content), (r#""logo": "logo.svg""#, to_content), (r#""type": "image", "path": "logo.png""#, to_a_field),
-        (r#""url": "https://example.com""#, to_a_field), (r#""file": "report.docx""#, to_a_field),
+        (r#""image": "logo.png""#, to_content.clone()), (r#""logo": "logo.svg""#, to_content.clone()), (r#""type": "image", "path": "logo.png""#, to_a_field.clone()),
+        (r#""url": "https://example.com""#, to_a_field.clone()), (r#""file": "report.docx""#, to_a_field.clone()),
     ] {
         for name in ["header", "footer"] {
             let d = solstice.Description.parse("{\"$name\": {\"left\": \"Harbour survey\", \"right\": [\"Page \", {\"field\": \"page_number\"}], $field}, \"content\": [{\"type\": \"paragraph\", \"text\": \"Dry\"}]}")?
