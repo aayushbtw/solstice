@@ -38,7 +38,7 @@ fn name_of(tag: solstice.Tag) -> str { solstice.qualified(tag.prefix, tag.local)
 
 fn Walker.leave(mut w: Walker, element: str, characters: u64, reason: str) { w.left.push(Leftover { element: element.clone(), characters, reason: reason.clone() }) }
 
-priv fn Walker.skip(mut w: Walker, reason: str) fails { solstice.Fault } {
+fn Walker.skip(mut w: Walker, reason: str) fails { solstice.Fault } {
     let element = name_of(w.reader.tag())
     let characters = w.reader.skip_element()?
     w.leave(element, characters, reason)
@@ -117,7 +117,7 @@ priv fn extension_role(tag: solstice.Tag) -> ElementRole {
 priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
     if parent.space is .Excel {
         match parent.local {
-            "si" | "is" | "r" | "rPr" => return text_role(parent, tag),
+            "si" | "is" | "text" | "r" | "rPr" => return text_role(parent, tag),
             "sheetData" => return if tag.named(.Excel, "row") { .Read } else { .Named(UNREAD_ELEMENT) },
             "ext" => if list_role(parent, tag) is .Some(role) { return role } else { return extension_role(tag) },
             _ => {},
@@ -125,6 +125,8 @@ priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
     }
     if tag.space is .Compatibility && (tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback") { return .Enter }
     if list_role(parent, tag) is .Some(role) { return role }
+    if comment_role(parent, tag) is .Some(role) { return role }
+    if drawing_role(parent, tag) is .Some(role) { return role }
     if !(parent.space is .Excel) { return .Named(UNREAD_ELEMENT) }
     match parent.local {
         "workbook" => if tag.named(.Excel, "calcPr") { calculation_role(tag) } else { book_role(tag) },
@@ -168,13 +170,22 @@ fn Walker.visit(mut w: Walker) -> Step fails { solstice.Fault } {
 }
 
 /// Goes to the next element that the caller must read up to its end. False at the end of the part.
-fn Walker.next(mut w: Walker) -> bool fails { solstice.Fault } {
+fn Walker.next(mut w: Walker) -> bool fails { solstice.Fault } { w.next_in(1)? }
+
+/// The same inside the element that opened at `depth`.
+fn Walker.next_in(mut w: Walker, depth: u64) -> bool fails { solstice.Fault } {
     while true {
         if w.child()? {
             if w.visit()? is .Read { return true }
-        } else if w.reader.depth() <= 1 { return false }
+        } else if w.reader.depth() <= depth { return false }
     }
     false
+}
+
+/// Goes to the end of the element that just opened. Its attributes say all that a caller needs, so it names any content that the roles do not know.
+fn Walker.pass(mut w: Walker) fails { solstice.Fault } {
+    let depth = w.reader.depth()
+    while w.next_in(depth)? { w.skip(UNREAD_ELEMENT)? }
 }
 
 /// The text of the open `si` or `is` with all its runs.

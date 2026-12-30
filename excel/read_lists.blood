@@ -32,6 +32,14 @@ struct SheetLists {
     page_text: Vec<solstice.Block> = []
     /// Rows that need a passage also when none of their cells is printed. `finish` adds more, and leaves out those with cells.
     extra: Vec<u64> = []
+    /// Comments, pictures and text boxes by their row, with 0 for those of the whole sheet.
+    beside: std.BTreeMap<u64, Vec<solstice.Block>> = std.BTreeMap.new()
+    comments: u64 = 0
+    replies: u64 = 0
+    /// The cells with threaded comments.
+    threads: std.BTreeSet<Cell> = std.BTreeSet.new()
+    /// The bytes that `SheetLists.repeat` counted.
+    repeated: u64 = 0
     priv extras_given: u64 = 0
     /// The row of each passage, in order.
     priv rows: Vec<u64> = []
@@ -44,16 +52,28 @@ struct SheetLists {
 
 fn columns_name(first: u64, last: u64) -> str { "${column_letters(first)}:${column_letters(last)}" }
 
-/// `leave` gets what was left out of each table and the index of its part.
-fn SheetLists.open(file: solstice.Opened, sheet: Sheet, move names: Vec<SheetItem>, leave: (mut Walker, u64) -> ()) -> SheetLists fails { solstice.Fault } {
+/// Threads come before notes, because a sheet stores each of them again as a note.
+const SIDE_PARTS: [(str, solstice.Space, str); 4] = [("table", .Excel, "table"), ("threadedComment", .ThreadedComments, "ThreadedComments"), ("comments", .Excel, "comments"), ("drawing", .SheetDrawing, "wsDr")]
+
+/// `leave` gets what was left out of each table, comments part and drawing, and the index of the part.
+fn SheetLists.open(file: solstice.Opened, sheet: Sheet, move names: Vec<SheetItem>, mut side: SideParts, leave: (mut Walker, u64) -> ()) -> SheetLists fails { solstice.Fault } {
     let l = SheetLists { on: .Some(solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }), targets: file.package.targets(sheet.part)?, items: names }
     let done: std.BTreeSet<u64> = std.BTreeSet.new()
-    for part in file.package.related_all(sheet.part, "table")? {
-        let .Some(index) = file.package.find(part) else { continue }
-        if !file.roots.any({ r => r.index == index && r.space == .Excel && r.local == "table" }) || !done.insert(index) { continue }
-        let w = Walker.open(file.package, index)?
-        l.read_table(mut w)?
-        leave(mut w, index)
+    let links = file.package.relationships(sheet.part)?
+    for (kind, space, root) in SIDE_PARTS {
+        for link in links {
+            if !link.kind.ends_with("/relationships/$kind") { continue }
+            let .Some(index) = side.find(file.package, link.target) else { continue }
+            if !done.insert(index) || !file.roots.any({ r => r.index == index && r.space == space && r.local == root }) { continue }
+            let w = Walker.open(file.package, index)?
+            match root {
+                "table" => l.read_table(mut w)?,
+                "ThreadedComments" => l.read_threads(mut w, mut side)?,
+                "comments" => l.read_notes(mut w)?,
+                _ => l.read_drawing(mut w, file.package, mut side)?,
+            }
+            leave(mut w, index)
+        }
     }
     l
 }
@@ -197,6 +217,7 @@ priv fn SheetLists.list_blocks(l: SheetLists, items: Vec<(solstice.ListKind, sol
 fn SheetLists.sheet_blocks(l: SheetLists) -> Vec<solstice.Block> {
     let out = l.page_text.clone()
     if l.rows.is_empty() { out.append_move(l.list_blocks([(i.kind, i.item.clone()) for i in l.items])) }
+    out.append_move(l.beside.get_cloned(0) ?? [])
     out
 }
 
@@ -212,7 +233,9 @@ fn SheetLists.row_blocks(mut l: SheetLists, row: u64, move items: Vec<(solstice.
     for i in found { items.push((l.items[i].kind, l.items[i].item.clone())) }
     // An extra row has all the hidden rows from it on in one item.
     if has_row(l.hidden, row) && !has_row(l.extra, row) { items.push((.Hidden, solstice.ListItem { range: "$row:$row" })) }
-    l.list_blocks(items)
+    let out = l.list_blocks(items)
+    out.append_move(l.beside.remove(row) ?? [])
+    out
 }
 
 /// The next row above `before` that has a passage only for what belongs to it.

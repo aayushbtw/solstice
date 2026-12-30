@@ -16,6 +16,8 @@ const UNKNOWN_RICH_VALUE: str = "The file does not say what value this error sta
 const FORMULAS: u64 = 0
 const HIDDEN_ROW_COUNT: u64 = 2
 const HIDDEN_COLUMN_COUNT: u64 = 3
+const COMMENT_COUNT: u64 = 4
+const REPLY_COUNT: u64 = 5
 
 const UNUSED_TEXT: str = "No printed cell uses this shared text, so Solstice does not print it."
 const UNLISTED_SHEET: str = "The workbook does not list this sheet, so Solstice does not read it."
@@ -131,7 +133,11 @@ priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
         if r.local == "worksheet" { return .Named(UNLISTED_SHEET) }
         if r.local == "sst" { return .Named(UNUSED_TEXTS) }
         if r.local == "calcChain" { return .NoContent }
+        if r.local == "comments" { return .Named(UNLISTED_COMMENTS) }
     }
+    if root is .Some(r) && r.space is .ThreadedComments && r.local == "ThreadedComments" { return .Named(UNLISTED_COMMENTS) }
+    if root is .Some(r) && r.space is .SheetDrawing && r.local == "wsDr" { return .Named(UNLISTED_DRAWING) }
+    if name.ends_with(".vml") { return .Named(VML_DRAWING) }
     solstice.shared_role(name, root)
 }
 
@@ -216,6 +222,8 @@ priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u
     scan.finish(mut walker.lists)
     survey.holds[HIDDEN_ROW_COUNT].count += walker.lists.hidden.len()
     for (first, last) in walker.lists.columns { survey.holds[HIDDEN_COLUMN_COUNT].count += last - first + 1 }
+    survey.holds[COMMENT_COUNT].count += walker.lists.comments
+    survey.holds[REPLY_COUNT].count += walker.lists.replies
     if walker.lists.is_short { survey.name(part, "", 0, LISTED_ONCE) }
 }
 
@@ -232,10 +240,14 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     }
     survey.extent = solstice.extent_of(survey.places.len(), "sheet", "sheets")
     survey.holds = [solstice.Held { one: "formula", many: "formulas", count: 0 }]
-    for (one, many, count) in [("hidden sheet", "hidden sheets", hidden), ("hidden row", "hidden rows", 0), ("hidden column", "hidden columns", 0)] { survey.holds.push(solstice.Held { one: one.clone(), many: many.clone(), count }) }
+    for (one, many, count) in [("hidden sheet", "hidden sheets", hidden), ("hidden row", "hidden rows", 0), ("hidden column", "hidden columns", 0), ("comment", "comments", 0), ("reply", "replies", 0)] { survey.holds.push(solstice.Held { one: one.clone(), many: many.clone(), count }) }
     let names = BookNames.read(file, book) { mut w => w.drain(mut survey, file.main) }?
     done.insert(file.roots[0].index)
     let reader = CellReader.read(file, book) { mut w, part => w.drain(mut survey, part) }?
+    let side = SideParts.read(file) { mut w, part =>
+        done.insert(part)
+        w.drain(mut survey, file.package.name(part))
+    }?
     let used = Vec.filled(reader.texts.ends.len(), false)
     let shared = shared_part(file)?
     if shared is .Some(index) { done.insert(index) }
@@ -247,7 +259,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
             let (element, characters) = if is_xml { solstice.measure(file.package, index)? } else { ("", 0u64) }
             survey.name(file.package.name(index), element, characters, sheet.why)
         } else if !done.contains(index) {
-            let lists = SheetLists.open(file, sheet, names.take(i)) { mut w, part => if done.insert(part) { w.drain(mut survey, file.package.name(part)) } }?
+            let lists = SheetLists.open(file, sheet, names.take(i), mut side) { mut w, part => if done.insert(part) { w.drain(mut survey, file.package.name(part)) } }?
             name_unread(mut survey, file, index, lists, reader, mut used)?
         }
         done.insert(index)
@@ -257,7 +269,8 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
             if !used[i] && reader.texts.size(i) > 0 { survey.name(file.package.name(index), reader.texts.element, characters_in(reader.texts.get(i)), UNUSED_TEXT) }
         }
     }
-    survey.name_parts(file) { name, root => if root is .Some(r) && done.contains(r.index) { .Read } else { part_role(name, root) } }?
+    side.name_unused(mut survey, file.package)
+    survey.name_parts(file) { name, root => if root is .Some(r) && done.contains(r.index) { .Read } else if side.pictures.contains(name) { .Named(solstice.powerpoint.PICTURE_REASON) } else { part_role(name, root) } }?
     survey
 }
 
@@ -273,13 +286,14 @@ priv fn OpenSheet.links(mut s: OpenSheet, origin: Origin, formula: str) -> Vec<s
 }
 
 /// The second pass. It keeps one sheet open at a time.
-pub struct Blocks { priv book: Book, priv reader: CellReader, priv names: BookNames, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
+pub struct Blocks { priv book: Book, priv reader: CellReader, priv names: BookNames, priv side: SideParts, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
 
 pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } {
     let book = Book.read(file)?
     let reader = CellReader.read(file, book) { mut w, _ => w.left.clear() }?
     let names = BookNames.read(file, book) { mut w => w.left.clear() }?
-    Blocks { book, reader, names }
+    let side = SideParts.read(file) { mut w, _ => w.left.clear() }?
+    Blocks { book, reader, names, side }
 }
 
 priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, index: u64) -> solstice.Passage fails { solstice.Fault } {
@@ -287,7 +301,7 @@ priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, ind
     let place = solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }
     let scan = SheetScan.new()
     let walker = Walker.open(file.package, index)?
-    walker.lists = SheetLists.open(file, sheet, b.names.take(number)) { mut w, _ => w.left.clear() }?
+    walker.lists = SheetLists.open(file, sheet, b.names.take(number), mut b.side) { mut w, _ => w.left.clear() }?
     while walker.next_row()? is .Some(row) {
         walker.left.clear()
         scan.learn(row, [b.reader.content(c).0 is .Nothing for c in row.cells])

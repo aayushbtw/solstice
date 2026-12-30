@@ -1,0 +1,112 @@
+namespace solstice.excel
+
+const NOTES: str = "xl/comments1.xml"
+const THREADS: str = "xl/threadedComments/threadedComment1.xml"
+const PERSONS: str = "xl/persons/person.xml"
+
+/// The namespace is not declared by `root`, so each of these parts does it.
+fn threaded(name: str, inner: str) -> str { "<$name xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments\" xmlns:x=\"${solstice.SHEET_NS}\">$inner</$name>" }
+
+fn note_xml(cell: str, author: u64, text: str) -> str { "<comment ref=\"$cell\" authorId=\"$author\"><text><r><rPr><b/></rPr><t>$text</t></r></text></comment>" }
+
+fn notes(authors: Vec<str>, inner: str) -> str { root("comments", "<authors>${std.text.join(["<author>$a</author>" for a in authors], "")}</authors><commentList>$inner</commentList>") }
+
+/// `more` holds other attributes, such as the parent.
+fn said(cell: str, id: str, person: str, text: str, more: str) -> str { "<threadedComment ref=\"$cell\" dT=\"2026-05-0$id\" personId=\"$person\" id=\"$id\" $more><text>$text</text></threadedComment>" }
+
+fn people() -> str { threaded("personList", "<person displayName=\"Mira Holt\" id=\"m\" userId=\"mira\" providerId=\"None\"/><person displayName=\"Tom Reed\" id=\"t\"/>") }
+
+/// The sheet Costs with a 1 in A1 and these parts. A part with "" as its text is left out.
+fn commented(move notes: str, move threads: str, persons: str) -> Vec<solstice.testdata.Part> {
+    let more: Vec<(str, str, str)> = []
+    let extra = ""
+    for (kind, name, text) in [("comments", "comments1.xml", notes), ("threadedComment", "threadedComments/threadedComment1.xml", threads)] {
+        if text == "" { continue }
+        extra.push(solstice.link("c$kind", kind, "../$name"))
+        more.push(("", name.clone(), text.clone()))
+    }
+    if persons != "" { more.push(("person", "persons/person.xml", persons.clone())) }
+    workbook([Page { name: "Costs", body: number_rows([1]), extra }], "", "", more)
+}
+
+test "a note prints with its author after the rows, and the thread of a cell once" {
+    let old = notes(["Ann Lee", "tc={1}"], "${note_xml("B2", 0, "Ann Lee:\nCheck this")}${note_xml("C3", 1, "[Threaded comment] a")}")
+    let threads = "${said("C3", "1", "m", "Is this right?", "done=\"1\"")}${said("C3", "2", "t", "Yes", "parentId=\"1\"")}${said("C3", "3", "m", "Good", "parentId=\"2\"")}"
+    let parts = commented(old, threaded("ThreadedComments", threads), people())
+    let want = """
+        <!-- sheet Costs, A1 -->
+        | | A |
+        | --- | --- |
+        | 1 | 1 |
+        <!-- comment on Costs!B2 by Ann Lee: Ann Lee: Check this -->
+        <!-- comment on Costs!C3 by Mira Holt, 2026-05-01, resolved: Is this right? -->
+        <!-- reply by Tom Reed, 2026-05-02: Yes -->
+        <!-- reply by Mira Holt, 2026-05-03: Good -->
+
+        """
+    std.r#test.assert_eq_str("Markdown", body_of(parts, [])?, want)
+    std.r#test.assert_eq_str("Strict", body_of(solstice.strict_parts(parts), [])?, want)
+    let text = text_of_file(parts, [])?
+    std.r#test.assert_msg(text.contains("<!-- the file holds: 2 comments, 2 replies -->") && !text.contains("not checked: xl/"), text)
+    let json = text_of_file(parts, ["--json"])?
+    let _ = std.json.Value.parse(json)?
+    std.r#test.assert_eq_str("JSON", std.text.join([l.clone() for l in solstice.block_lines(json) if l.contains("\"comment\"")], "\n"), """
+        {"type": "comment", "on": "Costs!B2", "author": "Ann Lee", "text": "Ann Lee:\\nCheck this", "edit": false}
+        {"type": "comment", "on": "Costs!C3", "author": "Mira Holt", "date": "2026-05-01", "text": "Is this right?", "replies": [{"author": "Tom Reed", "date": "2026-05-02", "text": "Yes"}, {"author": "Mira Holt", "date": "2026-05-03", "text": "Good"}], "resolved": true, "edit": false}
+        """.trim())
+}
+
+test "a note that stands for a thread prints when the thread is not in the file" {
+    let old = notes(["tc={1}"], "${note_xml("B2", 0, "a")}${note_xml("B3", 0, "b")}")
+    std.r#test.assert_eq_str("one cell", lists_of(commented(old.clone(), threaded("ThreadedComments", said("B2", "1", "m", "real", "")), people()), [])?, "<!-- comment on Costs!B2 by Mira Holt, 2026-05-01: real -->\n<!-- comment on Costs!B3 by tc={1}: b -->")
+    std.r#test.assert_eq_str("no thread", lists_of(commented(old, "", ""), [])?, "<!-- comment on Costs!B2 by tc={1}: a -->\n<!-- comment on Costs!B3 by tc={1}: b -->")
+}
+
+test "every comment prints when parents, persons or cells are not right, and the report says what is wrong" {
+    for (threads, want, why) in [
+        (said("B2", "1", "x", "a", ""), "comment on Costs!B2, 2026-05-01: a", "threadedComment 1 0 ${solstice.powerpoint.NO_AUTHOR_REASON}"),
+        (said("B2", "1", "m", "a", "parentId=\"9\""), "comment on Costs!B2 by Mira Holt, 2026-05-01: a", ""),
+        ("${said("B2", "1", "m", "a", "parentId=\"2\"")}${said("B2", "2", "m", "b", "parentId=\"1\"")}", "comment on Costs!B2 by Mira Holt, 2026-05-01: a -->\n<!-- comment on Costs!B2 by Mira Holt, 2026-05-02: b", ""),
+        ("${said("B2", "1", "m", "a", "")}${said("B2", "1", "m", "b", "")}", "comment on Costs!B2 by Mira Holt, 2026-05-01: a -->\n<!-- comment on Costs!B2 by Mira Holt, 2026-05-01: b", "threadedComment 1 0 $TWIN_COMMENT"),
+        (said("?", "1", "m", "a", ""), "comment on Costs by Mira Holt, 2026-05-01: a", "threadedComment 1 0 $BAD_COMMENT_CELL"),
+        (said("B2", "1", "m", "@Tom see https://a.b", "").replace("</threadedComment>", "<mentions><mention mentionpersonId=\"t\"/></mentions><extLst><x:ext uri=\"a\"><n:checksum xmlns:n=\"n\">12</n:checksum><n:hyperlink xmlns:n=\"n\" url=\"a\"/></x:ext></extLst><odd>c</odd></threadedComment>"), "comment on Costs!B2 by Mira Holt, 2026-05-01: @Tom see https://a.b", "mention 1 0 $MENTION\nn:hyperlink 1 0 ${solstice.powerpoint.COMMENT_LINK_REASON}\nodd 1 1 $UNREAD_ELEMENT"),
+    ] {
+        let parts = commented("", threaded("ThreadedComments", threads), people())
+        std.r#test.assert_eq_str(threads, lists_of(parts, [])?, "<!-- $want -->")
+        std.r#test.assert_eq_str(threads, unread(opened(parts)?, THREADS)?, why)
+    }
+    let twins = threaded("personList", "<person displayName=\"Mira Holt\" id=\"m\"/><person displayName=\"Ann\" id=\"m\"/><person displayName=\"Tom\" id=\"t\"/>")
+    std.r#test.assert_eq_str("persons", unread(opened(commented("", threaded("ThreadedComments", said("B2", "1", "m", "a", "")), twins))?, PERSONS)?, "person 1 0 $TWIN_PERSON\nperson 1 0 $UNUSED_PERSON")
+    std.r#test.assert_eq_str("authors", unread(opened(commented(notes(["Ann", "Bo"], "${note_xml("B2", 0, "a")}${note_xml("B2", 7, "b")}"), "", ""))?, NOTES)?, "comment 1 0 ${solstice.powerpoint.NO_AUTHOR_REASON}\nauthor 1 0 ${solstice.powerpoint.UNUSED_AUTHOR_REASON}")
+}
+
+test "a comment on a blank cell far below the data prints with its row" {
+    let parts = commented(notes(["Ann"], "${note_xml("C50", 0, "far")}${note_xml("D50", 0, "beside")}"), "", "")
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("costs.xlsx", solstice.pack(parts)?.to_bytes())?
+        assert solstice.run(["read", "costs.xlsx", "--only", "Costs!C50"]) == 0
+        std.r#test.assert_eq_str("one cell", std.sys.Stdio.Capture.stdout_text()?, "<!-- solstice read costs.xlsx: Excel workbook, Costs!C50 of 1 sheet -->\n<!-- the file holds: 2 comments -->\n<!-- not checked: ppt/media/Größe.PNG: Solstice does not read pictures, sound or video yet. -->\n<!-- sheet Costs, A1, row 50 -->\n<!-- comment on Costs!C50 by Ann: far -->\n")
+    }
+    std.r#test.assert_eq_str("another cell", body_of(parts, ["--only", "Costs!B50"])?, "<!-- sheet Costs, A1 -->\n")
+    std.r#test.assert_eq_str("from", lists_of(parts, ["--from", "Costs!20"])?, "<!-- comment on Costs!C50 by Ann: far -->\n<!-- comment on Costs!D50 by Ann: beside -->")
+}
+
+test "each sheet prints its own comments, and those of no listed sheet are named" {
+    let more: Vec<(str, str, str)> = [("", "comments1.xml", notes(["Ann"], note_xml("A1", 0, "one"))), ("", "comments2.xml", notes(["Bo"], note_xml("A1", 0, "two"))), ("", "comments3.xml", notes(["Cy"], note_xml("A1", 0, "lost"))), ("", "drawings/vmlDrawing1.vml", "<xml/>")]
+    let pages: Vec<Page> = [Page { name: "Costs", body: number_rows([1, 1]), extra: solstice.link("c", "comments", "../comments1.xml") }, Page { name: "Last", body: "", extra: solstice.link("c", "comments", "/xl/comments2.xml") }]
+    let parts = workbook(pages, "", "", more)
+    std.r#test.assert_eq_str("lists", lists_of(parts, [])?, "<!-- comment on Costs!A1 by Ann: one -->\n<!-- comment on Last!A1 by Bo: two -->")
+    std.r#test.assert_eq_str("lost", unread(opened(parts)?, "xl/comments3.xml")?, "comments 1 6 $UNLISTED_COMMENTS")
+    std.r#test.assert_eq_str("VML", unread(opened(parts)?, "xl/drawings/vmlDrawing1.vml")?, " 0 0 $VML_DRAWING")
+}
+
+@timeout(ms: 10000)
+test "many comments are read in time, and a long name at many of them stops with a clean fault" {
+    let list = std.bytes.Bytes.new()
+    for i in 1..=20_000 { list.push_str("<threadedComment ref=\"B$i\" personId=\"m\" id=\"$i\" parentId=\"${if i % 2 == 0 { i - 1 } else { 0 }}\"><text>a</text></threadedComment>") }
+    let got = survey(opened(commented("", threaded("ThreadedComments", list.to_str()?), people()))?)?
+    assert got.holds[COMMENT_COUNT].count == 10_000 && got.holds[REPLY_COUNT].count == 10_000
+    let long = notes([std.text.repeat("x", 1_000_000)], std.text.repeat(note_xml("B2", 0, "a"), 100))
+    let fault = try { let _ = survey(opened(commented(long, "", ""))?)?; "" } catch { solstice.Fault { kind, part, .. } => if kind is .TooLarge { part } else { "other" }, _ => ? }
+    std.r#test.assert_eq_str("fault", fault, NOTES)
+}

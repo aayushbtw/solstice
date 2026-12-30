@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
-`read` prints the text, tables, headers, footers, notes, and comments of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text, tables, headers, footers, notes, and comments of Word files, the cells, formulas, comments, pictures, text boxes, and lists of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -60,7 +60,7 @@ See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 
 The first line says what is shown, such as `all of p1 to p16`, `Costs!B2:D9 of 2 sheets`, or `none of p1 to p6` when nothing is shown. It names at most 5 places, then says how many more there are. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
-Today, the second line counts tables, footnotes, endnotes, comments, replies, headers, and footers in Word files, formulas and hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. What building blocks hold is not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+Today, the second line counts tables, footnotes, endnotes, comments, replies, headers, and footers in Word files, formulas, hidden sheets, hidden rows, hidden columns, comments, and replies in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. What building blocks hold is not counted. A note in an Excel file counts as a comment. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
 For Word files, `read` prints:
 
@@ -135,18 +135,19 @@ JSON fields:
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them. It is `[]` when the file has none or could not be read.
 - `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
 - `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
-- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, and `comment`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
+- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word or Excel does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, and `comment`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. For Excel, each sheet is a block with `type` `sheet`, `name`, and optional `range` and `hidden`. Excel files can also have `header`, `footer`, `comment`, `picture`, `text_box`, and the lists below. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A paragraph has the places of its footnotes and endnotes in `notes`. A `footnote` or `endnote` has `mark`, `on` with the paragraph or cell that refers to it, and optional `label` and `remark`. The block before a note that holds only tables has no `at` and no `text`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
-  - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
-  - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
+  - A row has `at`, such as `t1!2` or `Costs!2`, and `cells`. In Word and PowerPoint files, `cells` has a list of blocks for each column letter, and in Excel files a value. A blank cell is left out. A sheet row without values has `"cells": {}` when a comment or a list belongs to it. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
+  - A `picture` has `on`, `alt`, and `part`. A `text_box` has `on`, and its paragraphs follow. An `equation` has `on`, `part`, and `text`.
   - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
   - A `comment` has `on`, `author`, `date`, `text`, `replies` (`author`, `date`, `text`), and `resolved` when it is done. In a Word file, `about` has the words that it is about, and `"about_cut": true` means that `about` is only the start of the words. A comment in a Word file has `at` when nothing refers to it.
-- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
+  - A list of a sheet has `on` with the sheet and `items`. Its `type` is `number_formats`, `merged`, `hidden`, `names`, `tables`, or `links`. An item has `range`, such as `B2:B9`, `5:9`, or `C:D`, and optional `name` and `value`. `value` is a number format or the address of a link. A `names` block without `on` belongs to the workbook. Its items have `name` and `value`, and no `range`.
+- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, `hidden_rows`, `hidden_columns`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 
-A row whose shared texts and formulas take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a part of footnotes, endnotes, or comments that takes more than 64 MiB. So does a single block that is over the 64 MiB of one run.
+A row whose shared texts and formulas take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a part of footnotes, endnotes, or comments that takes more than 64 MiB. In an Excel file, so does a sheet whose comments and drawings repeat more than 64 MiB of author, sheet, and part names. So does a single block that is over the 64 MiB of one run.
 
 ### Places
 
@@ -162,6 +163,8 @@ A row whose shared texts and formulas take more than 64 MiB exits `2` with the k
 
 - A sheet name works with or without its quotes, and in capitals or small letters.
 - `--only` prints a block with everything that belongs to it, such as its notes and comments. A paragraph in a table prints with its whole row.
+- In an Excel file, a comment, a picture, or a text box belongs to its cell, also when that cell is blank. `--only Costs!C50` prints a comment on C50 even when the data ends at row 9.
+- In an Excel file, a cell with nothing in it is not an error. `--only` then prints only the line of its sheet.
 - When every `--only` for a table or sheet names cells, only the columns from the leftmost to the rightmost of these cells print.
 - `--from` takes one place, not a range. For a cell, it starts at the row of that cell.
 - When `--from` names a paragraph that is not printed, such as one in a text box that Solstice does not read yet, printing starts at the next higher one. In footnotes, endnotes, and comments, this counts only those that print at the end of the file.
@@ -179,7 +182,7 @@ The limit counts the characters of the blocks, in Markdown and in JSON. It does 
 
 The text after `Continue with` is quoted for a shell. When it ends with `and the same --only`, give the same `--only` and `--slide` again.
 
-- The formulas of a sheet count towards the limit.
+- The formulas, comments, and lists of a sheet count towards the limit. Each output lists only what belongs to the rows and columns that it shows.
 - A single paragraph, cell, or row of a Word or PowerPoint table that is over the limit prints whole.
 - A sheet row that is over the limit prints with the columns that fit, but at least one. A comment below it gives the `--only` that prints the other cells: `<!-- row 5: columns F to Z are not shown. Show them with --only 'Costs!F5:Z5' -->`. `--from` does not reach these cells, so run that `--only` too.
 - A row whose number is not above all earlier rows of its sheet stays in one output with the row before it.
@@ -198,7 +201,7 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 | 3 | '007 | 1234.5 | TRUE |
 ```
 
-- Empty rows and columns are left out. A cell or row without a reference is counted from the one before it.
+- Empty rows and columns are left out. A row without values still counts as shown when a comment or a list belongs to it, but Markdown has no line for it in the table. A cell or row without a reference is counted from the one before it.
 - Markdown shows a number with at most 15 significant digits. JSON has the digits of the file.
 - In Markdown, text has a `'` in front when `edit --set` would refuse it or read it as another type, and when it starts with `'` or `=`. JSON has the exact text.
 - A cell with a formula shows the last stored value. Without one, it shows `<!-- not computed -->`. Empty text is a value and shows as `'`.
@@ -220,17 +223,87 @@ After the rows of a sheet, Markdown has one comment with the formulas of the cel
 - Formulas use the form that `edit --set` takes, without the `_xlfn.` and `_xlpm.` prefixes that Excel stores. `edit --set` still refuses some formulas that a file can hold. `ANCHORARRAY(A1)` stands for `A1#`, and `SINGLE(A1)` stands for `@A1`. JSON has the exact text. In the Markdown comment, an entry with `; ` in its formula has quotes, `-->` prints as `--\>`, and a line break prints as a space.
 - In JSON, each cell with a formula is an object such as `{"value": 20, "formula": "=A3*$B3"}` with its own formula worked out. A date, time, duration, error, or rich value keeps its key beside `formula`. Without `value` or another value key, the file holds no result. Each cell of an array or a data table also has `"array": "E12:F13"` or `"data_table": "B15:D19"`. Only the first cell has `formula`. JSON has no separate block for formulas.
 
-In a worksheet, in the list of shared texts, and in the workbook part, `not_checked` names each kind of element that Solstice does not read, with its count. It names:
+### Excel comments, drawings, and lists
+
+What belongs to a sheet besides its cells follows its rows and formulas:
+
+```markdown
+<!-- sheet Costs, A1:C3 -->
+| | A | B | C |
+| --- | --- | --- | --- |
+| 1 | Item | Price | Share |
+| 2 | Rope | 12.5 | 0.2 |
+| 3 | Lamp | 40 | 0.3 |
+<!-- page footer, left, all pages -->
+Costs
+<!-- page footer, right, all pages -->
+Page  <!-- field PAGE -->
+<!-- comment on Costs!B2 by Mira, 2026-05-01T10:00:00.00, resolved: Is this right? -->
+<!-- reply by Mira, 2026-05-02T09:30:00.00: Yes. -->
+![a rope](xl/media/image1.png) <!-- picture on Costs!E2 -->
+<!-- text box on Costs!E3 -->
+Ask first <!-- Costs!E3 -->
+<!-- comment on Costs!C50 by Tom Reed: Add the tax here -->
+<!-- number formats: B2:B3 0.00" EUR"; C2:C3 0% -->
+<!-- merged: A5:C5 -->
+<!-- hidden: D:E; 3:3 -->
+<!-- names: Rate C2 -->
+<!-- tables: Prices A1:C3 -->
+<!-- links: A2 https://example.com/rope -->
+<!-- names: Tax =0.2 -->
+```
+
+In JSON, page headers and footers follow the block of the sheet, and comments, pictures, and text boxes follow their row. The lists come after the rows in both.
+
+Page headers and footers:
+
+- Each of the left, the center, and the right part prints on its own when it has content. The comment above the text names the pages, such as `odd pages` or `all pages but the first`. `not shown` means that Excel does not use it.
+- The number, the page count, the date, the time, the file, the folder, the sheet name, and a picture are fields without text: `PAGE`, `PAGES`, `DATE`, `TIME`, `FILE`, `PATH`, `SHEET`, and `PICTURE`. Fonts, sizes, and colours are left out.
+
+Comments:
+
+- Notes and threaded comments both print as comments. A thread has its replies below it, the dates that the file gives, and `resolved` when it is done. A note has no date.
+- Excel stores each thread again as a note for older programs. That copy prints only when the file does not have the thread.
+- A reply whose first comment is not in the file prints as a comment.
+- Excel often puts the name of the author at the start of a note, so the name can print twice.
+
+Pictures and text boxes:
+
+- A picture or a text box belongs to the cell under its top left corner. One without a cell belongs to the whole sheet, as in `<!-- text box on Costs -->`. Groups are opened.
+- A picture prints its alt text and its part, or the address of a linked picture. Its title stands in for a missing description.
+- Any shape with text prints as a text box. Blank paragraphs are left out. Text that comes from a cell prints as the file stores it.
+
+Lists:
+
+- `number formats` has the format of cells that show a number, a date, or a time, and of formulas without a stored value. It leaves out the General format. A format without a code in the file has the code of the English version of Excel, or a number such as `built-in 27`. Blank cells and text between two such cells can be inside a range.
+- `merged` has merged cells. Text in a cell that a merged cell covers is printed in its own column.
+- `hidden` has hidden rows and columns, also those with a height or width of 0. Their cells are printed.
+- `names` has the defined names that are one range of the sheet. All other names print at the end of the file with their formula, such as `Tax =0.2`. A name that belongs to one sheet has that sheet in front, such as `Costs!Rate`.
+- `tables` has the name and the range of each table.
+- `links` has the address of each link, or a place in the file such as `#Costs!B2`. A `HYPERLINK` formula is listed when its address is a plain text. An address of more than 4,096 bytes is named under `not_checked` instead.
+- An item that covers several rows is listed with any of its rows. When the ranges of a sheet would take too long to list, some are listed only at their first row, and `not_checked` says so.
+
+Two things are not printed and not named. The first is the display text that a link stores besides the text of its cell. The second is the column names that a table stores besides its header cells.
+
+### What `not_checked` names in Excel files
+
+In the parts that Solstice reads, `not_checked` names each kind of element that Solstice leaves out, with its count. It names:
 
 - Formulas whose text the file does not hold, cells whose date or time prints as a number, and cells whose place or value is not valid.
 - Stored values that can be old when the file asks for a new calculation, such as after `edit --set`.
-- Merged cells, hidden rows and columns, links, defined names, and page headers and footers.
-- Rules for data validation, conditional formats, filters, sparklines, embedded objects, and form controls.
-- Text that is struck through, raised, or lowered inside a cell. The text is printed, but not its look. A look that the style of a whole cell gives is not named.
+- Rules for data validation, conditional formats, filters, sparklines, embedded objects, form controls, and scenarios.
+- A sheet that hides all rows that do not say otherwise. Its rows are printed, but not listed as hidden.
+- Tips of links, links without an address, `HYPERLINK` formulas that work out their address, and number formats of more than 1,024 bytes.
+- Comments on defined names and tables, the formulas that a table stores for its columns, and the column names of a table without a header row.
+- Comments whose author or cell is not valid, authors without a printed comment, two comments or persons with the same id, the accounts behind mentions, and the addresses of links in comments.
+- Charts, diagrams, slicers, timelines, ink, and equations in drawings.
+- Links and alt text on shapes, which shapes are hidden, the cell that the text of a shape comes from, bullets and numbers in shapes, and pictures that fill shapes. The text of these shapes is printed.
+- Pictures that the file does not have. The part of a printed picture is named too, because Solstice does not read text in pictures.
+- Text that is struck through, raised, or lowered inside a cell, a note, or a shape. The text is printed, but not its look. A look that the style of a whole cell gives is not named.
 - Shared texts that no printed cell uses, with the number of their characters. They can be left over from deleted cells.
-- Reading aids over East Asian text, and any element that Solstice does not know.
+- Reading aids over East Asian text, copies for older programs, and any element that Solstice does not know.
 
-Chart sheets, dialog sheets, and macro sheets are named and not printed. Comments, tables, drawings, charts, pivot tables, and styles are parts of their own, and `not_checked` names each part.
+Chart sheets, dialog sheets, and macro sheets are named and not printed. Charts, pivot tables, styles, and VML drawings are parts of their own, and `not_checked` names each part. Excel stores the boxes of notes as VML, and the text of the notes comes from another part. Comments and drawings of a sheet that is not printed are named too.
 
 ### PowerPoint slides
 
