@@ -25,10 +25,16 @@ If you build an agent that needs to make or edit Office docs, you usually end up
 
 All commands accept `--json` and exit `0` when clean or done, `1` when problems are found or an edit is refused, and `2` on unreadable files or bad arguments. See [docs/cli.md](docs/cli.md) for the full flag, JSON, and edge-case reference, and [testdata/README.md](testdata/README.md) for the test corpus.
 
+### Creating Word files
+
+`solstice build --help` prints the whole description format with a complete example, so an agent needs nothing else to write a document. `build` leaves out merged cells, blocks inside a cell or list item, pages of different sizes in one file, text boxes, charts, equations, comments, tracked changes, existing `.docx` templates, and right-to-left languages.
+
+After each build, `not_checked` lists what to check yourself: the page layout, the fonts, and, if the document has them, table of contents page numbers, web and mail links, alt texts, and data inside the images such as their location. Solstice names fonts and does not embed them.
+
 ## What comes next
 
 - Open edited files in real Word, Excel, and PowerPoint to confirm that no repair prompt appears ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
-- `build --help` and a check of built files in real Word, followed by `build` for Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
+- A check of built files in real Word, followed by `build` for Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
 - `read` for the tables, notes, and comments of Word and PowerPoint files, for the formulas and comments of Excel files, and for PDF files.
 - PDF pages, forms, checks, and direct rendering.
 

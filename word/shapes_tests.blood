@@ -1,0 +1,67 @@
+namespace solstice.word
+
+fn all_shapes() -> Vec<solstice.Shape> fails { solstice.Mistake } {
+    let d = solstice.Description.parse(b"{}")?
+    let note = note_shape("footnote", "", "")
+    let page_field = page_field_shape([], "")
+    let items_of_their_own: Vec<str> = [note.fields[0].name.clone(), page_field.fields[0].name.clone()]
+    let span = solstice.Shape { fields: [f.clone() for f in span_shape().fields if !items_of_their_own.contains(f.name)], ..span_shape() }
+    let all = [document_shape(), page_shape(d, d.root()), page_text_shape("header"), page_text_shape("footer"), item_shape(), column_shape(), span, note, page_field]
+    all.append_cloned(block_shapes())
+    all
+}
+
+fn fields_in_help() -> std.BTreeMap<str, Vec<str>> {
+    let out: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let names: Vec<str> = []
+    for line in solstice.BUILD_HELP.lines() {
+        if !line.starts_with(" ") {
+            let parts = line.split(": ")
+            if parts.len() > 1 { names = parts[0].split(", ") }
+        }
+        if !line.starts_with("  ") || line.starts_with("   ") { continue }
+        let words = [word.clone() for word in line.split(" ") if word != ""]
+        if words.len() < 3 || words[1] != "required" && words[1] != "optional" { continue }
+        for name in names {
+            let fields = out.get_cloned(name) ?? []
+            fields.push("${words[0]} ${words[1]}")
+            out.insert(name.clone(), fields)
+        }
+    }
+    out
+}
+
+test "every shape in the source is in the list that the help is checked against" {
+    let listed = [shape.name.clone() for shape in all_shapes()?]
+    let found: Vec<str> = []
+    provide { std.sys.SystemFs } {
+        for file in std.sys.Fs.list("word")? {
+            if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+            for after in std.sys.Fs.read_text("word/${file.name}")?.split("solstice.Shape {") {
+                let start = after.trim()
+                if !start.starts_with("name: \"") { continue }
+                let name = start.split("\"")[1].clone()
+                std.r#test.assert_msg(listed.contains(name), "word/${file.name} has a shape named \"$name\" that all_shapes() leaves out. Add it to all_shapes() in word/shapes_tests.blood and its fields to BUILD_HELP.")
+                found.push(name)
+            }
+        }
+    }
+    for name in ["column", "document"] { std.r#test.assert_msg(found.contains(name), "The scan of word/ did not find the shape \"$name\". Make the scan match how shapes are written.") }
+}
+
+test "the help names exactly the fields that the readers know, and which ones are required" {
+    let help = fields_in_help()
+    let shapes = all_shapes()?
+    for shape in shapes {
+        let read = ["${field.name} ${if field.required { "required" } else { "optional" }}" for field in shape.fields]
+        let told = help.get_cloned(shape.name) ?? []
+        read.sort()
+        told.sort()
+        std.r#test.assert_eq_str(shape.name, std.text.join(told, "\n"), std.text.join(read, "\n"))
+    }
+    std.r#test.assert_eq("objects in the help", help.len(), shapes.len())
+}
+
+test "the example in the help has every kind of block" {
+    for shape in block_shapes() { std.r#test.assert_msg(solstice.BUILD_EXAMPLE.contains("\"type\": \"${shape.name}\""), "The example has no ${shape.name}.") }
+}

@@ -1,0 +1,31 @@
+namespace solstice
+
+test "the example in the help builds into a good file with every kind of block, in both themes" {
+    let start = std.text.find(BUILD_HELP, "\n{\n")? + 1
+    let example = BUILD_HELP[start..std.text.find_from(BUILD_HELP, "\n}\n", start)? + 2].clone()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("wall.png", small_png())?
+        for theme in ["clean", "classic"] {
+            std.sys.Fs.write("in.json", std.bytes.of_str(example.replace("\"theme\": \"clean\"", "\"theme\": \"$theme\"")))?
+            let report = build_file(build_job("in.json", "out.docx"), 0)
+            std.r#test.assert_eq_str(theme, problem_lines(report), "")
+            let data = std.sys.Fs.read("out.docx")?
+            std.r#test.assert_eq_str(theme, std.text.join(file_checks(data), "\n"), "")
+            assert check("out.docx", data).exit == 0
+            assert report.text().ends_with("out.docx: written. A4 portrait, 3 headings, 4 paragraphs, 1 list, 1 table, 1 quote, 1 code block, 1 image, 2 links, 1 footnote.\n")
+            assert [n.check.clone() for n in report.not_checked] == ["layout", "alt_text", "image_metadata", "fonts", "contents", "links"]
+        }
+    }
+}
+
+test "--help prints the format, whatever the other arguments are" {
+    let calls: Vec<Vec<str>> = [["build", "--help"], ["build", "gone.json", "--help"], ["build", "--theme", "-o", "--help", "-o"]]
+    for args in calls {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            assert run(args) == 0
+            std.r#test.assert_eq_str("stdout", std.sys.Stdio.Capture.stdout_text()?, BUILD_HELP)
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    }
+    for line in BUILD_HELP.lines() { std.r#test.assert_msg(std.text.char_count(line) <= 115, "This line is too long: $line") }
+}
