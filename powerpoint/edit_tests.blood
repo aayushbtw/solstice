@@ -343,7 +343,7 @@ test "a phrase that differs only in spaces, hyphens or marks from read is named 
         ("double space", "red  gate", "red gate", "The file has \"red  gate\" with a different number of spaces.", "Give OLD as 'red  gate'.", "red  gate"),
         ("line break in the text", "red\ngate", "red<br>gate", "The file has \"red\ngate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
         ("carriage return in the text", "red&#13;gate", "red gate", "The file has \"red\rgate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
-        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'.", "a_b*"),
+        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'. Leave out the \\ in NEW too.", "a_b*"),
     ]
     for (label, text, old, message, fix, given) in cases { assert_miss(label, p(r(text)), old, message, fix, given)? }
 }
@@ -375,7 +375,7 @@ test "a phrase that is nowhere keeps the general reason, and marks from read are
     let cases: Vec<(str, str, str, str)> = [
         ("two paragraphs", sp(two), "red gate", PLAIN), ("two cells", table(p(r("red"))), "redgate", PLAIN), ("two paragraphs of a cell", table(two), "red<br>gate", breaks),
         ("different in a fallback copy", sp(p(copies(r("in"), r("red\u{A0}gate")))), "red gate", PLAIN), ("edge in a fallback copy", sp(p(copies("", "${r("red")}<a:br/>${r("gate")}"))), "red gate", PLAIN),
-        ("properties", sp(p("<a:pPr><a:t>red</a:t></a:pPr>${r("gate")}")), "red", PLAIN), ("slash", sp(two), "a\\_b", "If you copied it from read, leave out the \\ that it adds. Otherwise, give it exactly as it is in the file."),
+        ("properties", sp(p("<a:pPr><a:t>red</a:t></a:pPr>${r("gate")}")), "red", PLAIN), ("slash", sp(two), "a\\_b", "If you copied it from read, leave out the \\ that it adds, in OLD and NEW. Otherwise, give it exactly as it is in the file."),
     ]
     for (label, tree, old, fix) in cases {
         let e = edit_deck([solstice.part(FIRST, page("sld", tree))], [(old.clone(), "new")], .None)?

@@ -512,6 +512,7 @@ fn differing(exact: str, p: Phrase, app: str) -> (str, str) {
     } else {
         "In bash or zsh, give OLD as $word."
     }
+    if !added.is_empty() { fix.push(" Leave out ${joined_words(added)} in NEW too.") }
     (message, fix)
 }
 
@@ -536,7 +537,7 @@ fn Near.problem(n: Near, number: u64, app: str) -> Option<Problem> {
     } else {
         differing(hit.exact, phrase, app)
     }
-    if n.kind == 1 && phrase.has_slash { fix.push(" Leave out the \\ that read adds.") }
+    if n.kind == 1 && phrase.has_slash { fix.push(" Leave out the \\ that read adds, in OLD and NEW.") }
     if n.count > 1 { message.push(if n.count == 2 { " There is 1 other near match." } else { " There are ${n.count - 1} other near matches." }) }
     let problem = edit_problem("not_found", .Some(number), message, fix)
     problem.part = hit.part.clone()
@@ -548,7 +549,7 @@ fn unfound_fix(old: str) -> str {
     let p = without_marks(old)
     let steps: Vec<str> = []
     if p.has_break { steps.push("<br> stands for a line break or a new paragraph in a table cell, so edit the text on each side of it on its own") }
-    if p.has_slash { steps.push("leave out the \\ that it adds") }
+    if p.has_slash { steps.push("leave out the \\ that it adds, in OLD and NEW") }
     if steps.is_empty() { return "Give it exactly as it is in the file, or leave out this edit." }
     "If you copied it from read, ${joined_words(steps)}. Otherwise, give it exactly as it is in the file."
 }

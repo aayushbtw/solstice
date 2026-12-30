@@ -342,17 +342,17 @@ test "a phrase that differs only in spaces, hyphens or marks from read is named 
         ("line break in the text from read", "red gate, red\ngate", "red<br>gate", "The file has \"red\ngate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
         ("hidden characters", "5\u{200E}\u{A0}km!", "5\u{200E} km!", "The file has \"5\u{200E}\u{A0}km!\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'5\\xe2\\x80\\x8e\\xc2\\xa0km\\x21'.", "5\u{200E}\u{A0}km!"),
         ("only a hidden character", "5\u{202E}  km", "5\u{202E} km", "The file has \"5\u{202E}  km\" with a different number of spaces.", "In bash or zsh, give OLD as $$'5\\xe2\\x80\\xae  km'.", "5\u{202E}  km"),
-        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'.", "a_b*"),
-        ("slash at the start", "3. red", "3\\. red", "The file has \"3. red\" without the \\ that read adds.", "Give OLD as '3. red'.", "3. red"),
-        ("slash before blanks", "a    red", "\\    red", "The file has \"    red\" without the \\ that read adds.", "Give OLD as '    red'.", "    red"),
-        ("slash before a tag", "a &lt;br> b", "a \\<br> b", "The file has \"a <br> b\" without the \\ that read adds.", "Give OLD as 'a <br> b'.", "a <br> b"),
-        ("slash and space", "a_b\u{A0}c", "a\\_b c", "The file has \"a_b\u{A0}c\" with a no-break space (U+00A0), without the \\ that read adds.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'a_b\\xc2\\xa0c'.", "a_b\u{A0}c"),
+        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'. Leave out the \\ in NEW too.", "a_b*"),
+        ("slash at the start", "3. red", "3\\. red", "The file has \"3. red\" without the \\ that read adds.", "Give OLD as '3. red'. Leave out the \\ in NEW too.", "3. red"),
+        ("slash before blanks", "a    red", "\\    red", "The file has \"    red\" without the \\ that read adds.", "Give OLD as '    red'. Leave out the \\ in NEW too.", "    red"),
+        ("slash before a tag", "a &lt;br> b", "a \\<br> b", "The file has \"a <br> b\" without the \\ that read adds.", "Give OLD as 'a <br> b'. Leave out the \\ in NEW too.", "a <br> b"),
+        ("slash and space", "a_b\u{A0}c", "a\\_b c", "The file has \"a_b\u{A0}c\" with a no-break space (U+00A0), without the \\ that read adds.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'a_b\\xc2\\xa0c'. Leave out the \\ in NEW too.", "a_b\u{A0}c"),
         ("more than one", "a\u{A0}b, a\u{A0}b, a\u{A0}b", "a b", "The file has \"a\u{A0}b\" with a no-break space (U+00A0). There are 2 other near matches.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'a\\xc2\\xa0b'.", ""),
     ]
     for (label, text, old, message, fix, given) in cases { assert_miss(label, p("<w:r><w:t$KEEP>$text</w:t></w:r>"), old, message, fix, given)? }
     assert_miss("over runs", p("${r("the no")}${r("rth\u{A0}")}${r("wall")}"), "north wall", "The file has \"north\u{A0}wall\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xc2\\xa0wall'.", "north\u{A0}wall")?
     let noted = p("${r("red")}<w:r><w:footnoteReference/></w:r>")
-    assert_miss("note mark at the end", noted, "red[^1]", "The file has \"red\" without the note mark that read adds.", "Give OLD as 'red'.", "red")?
+    assert_miss("note mark at the end", noted, "red[^1]", "The file has \"red\" without the note mark that read adds.", "Give OLD as 'red'. Leave out the note mark in NEW too.", "red")?
 }
 
 test "a phrase that crosses an edge is named with the edge" {
@@ -392,7 +392,7 @@ test "a phrase that crosses an edge is named with the edge" {
     assert_miss("only in a control of paragraphs", block, "out", "\"out\" is only in $control, which Solstice does not search.", "Change it in Word.", "")?
     assert_miss("only an element", between("red", "<w:r><w:noBreakHyphen/></w:r>"), "-", "\"-\" is only in a no-break hyphen that Word stores as an element, which Solstice does not search.", "Change it in Word.", "")?
     assert_miss("at the end", between("red", "<w:r><w:tab/></w:r>"), "red ", "\"red \" is there, but it starts or ends with a tab, which a match cannot hold.", "Leave that out of OLD and NEW.", "")?
-    assert_miss("slash and tab", between("a_b", "<w:r><w:tab/></w:r>"), "a\\_b gate", "\"a\\_b gate\" is there, but it crosses a tab, which a match cannot cross.", "$SIDES Leave out the \\ that read adds.", "")?
+    assert_miss("slash and tab", between("a_b", "<w:r><w:tab/></w:r>"), "a\\_b gate", "\"a\\_b gate\" is there, but it crosses a tab, which a match cannot cross.", "$SIDES Leave out the \\ that read adds, in OLD and NEW.", "")?
     assert_miss("a match without an edge wins", "${between("red", "<w:r><w:tab/></w:r>")}${p(r("red\u{A0}gate"))}", "red gate", "The file has \"red\u{A0}gate\" with a no-break space (U+00A0). There is 1 other near match.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'red\\xc2\\xa0gate'.", "red\u{A0}gate")?
     assert_miss("the text as given wins", "${p(r("a_b\u{A0}c"))}${between("a\\_b", "<w:r><w:tab/></w:r>").replace("gate", "c")}", "a\\_b c", "\"a\\_b c\" is there, but it crosses a tab, which a match cannot cross.", SIDES, "")?
 }
@@ -439,8 +439,8 @@ test "a phrase that is nowhere keeps the general reason, and marks from read are
         ("edge in a fallback copy", p("<w:r><mc:AlternateContent><mc:Choice Requires=\"n\"/><mc:Fallback><w:t>red</w:t><w:tab/><w:t>gate</w:t></mc:Fallback></mc:AlternateContent></w:r>"), "red gate", PLAIN),
         ("two paragraphs of a cell", "${p(r("red"))}${p(r("gate"))}", "red<br>gate", "If you copied it from read, $breaks. $last"),
         ("a space for a line break", p(r("red gate")), "red<br>gate", "If you copied it from read, $breaks. $last"),
-        ("slash", p(r("red")), "a\\_b", "If you copied it from read, leave out the \\ that it adds. $last"),
-        ("both", p(r("red")), "a\\_b<br>c", "If you copied it from read, $breaks and leave out the \\ that it adds. $last"),
+        ("slash", p(r("red")), "a\\_b", "If you copied it from read, leave out the \\ that it adds, in OLD and NEW. $last"),
+        ("both", p(r("red")), "a\\_b<br>c", "If you copied it from read, $breaks and leave out the \\ that it adds, in OLD and NEW. $last"),
     ]
     for (label, body, old, fix) in cases {
         let e = edit_body(body, [(old.clone(), "new")])?

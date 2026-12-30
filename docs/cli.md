@@ -326,7 +326,7 @@ Searches the slides that the presentation lists, in shapes, groups, tables, plac
 When `OLD` has no match in a Word or PowerPoint file, Solstice searches again for text that looks the same. This second search never replaces anything. The exit status stays `1`, and the kind stays `not_found`. The message and the fix give the reason, and `part` names the part that has the text.
 
 - **Other characters.** The file has a no-break space, a no-break hyphen, a soft hyphen, a tab, a line break inside a piece of text, or a different number of spaces where `OLD` does not, or the other way round. The message names the character and its code. The fix gives the text to use, as `$'north\xc2\xa0wall'` for bash or zsh when it has a character that you cannot see. When the text has a line break, or a tab in Word, the fix asks for a shorter phrase, because `OLD` cannot hold those.
-- **Marks from `read`.** `OLD` has a `\` or a note mark such as `[^1]` that `read` added. The fix gives the text without it.
+- **Marks from `read`.** `OLD` has a `\` or a note mark such as `[^1]` that `read` added. The fix gives the text without it. Leave it out of `NEW` too, because `edit` writes `NEW` as it is.
 - **Something in between.** The phrase crosses a tab, line break, note mark, picture, symbol, field, or another element that a match cannot cross. Edit the text on each side on its own. `OLD` may leave a symbol out or have `�` for it.
 - **Text that is not searched.** The phrase, or a part of it, is in a PowerPoint field, an equation, or a data-bound content control.
 
