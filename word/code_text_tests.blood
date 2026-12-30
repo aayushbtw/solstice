@@ -18,8 +18,15 @@ test "each mistake in code has a fix" {
         (r#"["if a:", "\tb()", "", "c"]"#, r#""if a:\n\tb()\n\nc""#), (r#"["if a:\n", "  b()"]"#, r#""if a:\n  b()""#), (r#"["a\nb", "c\r\n", "d", ""]"#, r#""a\nb\nc\nd\n""#),
         (r#"["a = ", {"text": "1", "bold": true}]"#, r#""a = 1""#), (r#"[{"text": "a"}, {"type": "br"}, {"type": "span", "text": "b", "bold": true}]"#, r#""a\nb""#),
     ] { rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $want. A code block has no styles of its own." }) }
-    for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "type": "b()"}]"#, r#"[{"text": "a", "break": true}, "b"]"#, r#"[{"text": "a", "footnote": "b"}, "c"]"#, r#"["a", {"text": "b", "link": "https://example.com"}]"#, "[\"${"a".repeat(2_100)}\"]"] {
+    for (json, lines, line) in [
+        (r#"["if a:", {"text": "    b()", "bold": true}, "c()"]"#, r#""if a:\n    b()\nc()""#, r#""if a:    b()c()""#), (r#"["f(", {"text": "1"}, ")"]"#, r#""f(\n1\n)""#, r#""f(1)""#),
+        (r#"["run ", {"text": "a"}, "b"]"#, r#""run a\nb""#, r#""run ab""#),
+    ] { rows.push(Row { json: json.clone(), want: "$is_list | Write the code as one text in quotes: $lines. If the items are parts of one line, write $line. A code block has no styles of its own." }) }
+    for json in ["[]", r#"["", " "]"#, r#"["a", 1]"#, r#"["a", null]"#, r#"["a", ["b"]]"#, r#"["a\u0001"]"#, r#"[{"code": "a"}]"#, r#"[{"text": 1}]"#, r#"[{"text": "a", "bold": "b"}]"#, r#"[{"text": "a", "type": "b()"}]"#, r#"[{"text": "a", "break": true}, "b"]"#, "[\"${"a".repeat(2_100)}\"]"] {
         rows.push(Row { json: json.clone(), want: "$is_list | $generic" })
+    }
+    for json in [r#"[{"text": "a", "footnote": "b"}, "c"]"#, r#"["a", {"text": "b", "link": "https://example.com"}]"#] {
+        rows.push(Row { json: json.clone(), want: "$is_list | $generic Put its links and footnotes in a paragraph block after the code." })
     }
     rows.push(Row { json: r#"{"text": "a"}"#, want: "$is_object | Write the code as one text in quotes: \"a\". A code block has no styles of its own." })
     rows.push(Row { json: r#"{"a": "b"}"#, want: "$is_object | $generic" })

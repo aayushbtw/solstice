@@ -149,6 +149,8 @@ priv fn text_hints() -> Vec<solstice.Hint> {
     ])
 }
 
+const SPACE_TYPES: Vec<str> = ["horizontalrule", "hr", "rule", "line", "divider", "separator", "thematicbreak", "spacer", "space"]
+
 priv fn block_shapes() -> Vec<solstice.Shape> {
     [
         solstice.Shape { name: "heading", fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true), field("id", "\"findings\"", false)], hints: all_hints([renamed(["depth", "heading_level"], "level"), renamed(["heading"], "text"), renamed(["anchor", "slug", "bookmark"], "id"), advised(["style"], LOOKS), advised(LINK_NAMES, PUT_LINK_IN_PARAGRAPH), advised(NOTE_NAMES, PUT_NOTE_IN_PARAGRAPH), text_hints()]) },
@@ -312,6 +314,16 @@ priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after:
     d.wrong_type(v, "an object in { }", fix)
 }
 
+/// Reports a block that only draws a line or makes room, and says whether `v` is one.
+priv fn refuse_space(mut d: solstice.Description, v: solstice.Value) -> bool {
+    let types = [field for field in d.children(v) if name_of(d, field) == "type"]
+    if !(d.kind(v) is .Object) || types.len() != 1 || d.children(v).any({ field => name_of(d, field) != "type" && has_words(raw_words(d, field)) }) { return false }
+    let word = d.string(types[0]) ?? ""
+    if !SPACE_TYPES.contains(word.lower().replace("_", "").replace("-", "")) { return false }
+    d.mistake(types[0], .BadValue, "There is no type ${solstice.quoted(word)}.", "Leave out this block, because the theme sets the space between blocks.")
+    true
+}
+
 priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>, mut outline: Outline) -> Vec<Block> {
     let shapes = block_shapes()
     let blocks: Vec<Block> = []
@@ -319,7 +331,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     let is_page_empty = !show_title
     let contents: Option<solstice.Value> = .None
     for v in items {
-        let o: Option<solstice.Object> = if d.kind(v) is .Object { d.block(v, shapes) } else { .None }
+        let o: Option<solstice.Object> = if refuse_space(mut d, v) { .None } else if d.kind(v) is .Object { d.block(v, shapes) } else { .None }
         if o is .Some(found) && found.shape.name == "page_break" {
             if page_break is .Some(_) {
                 d.mistake(v, .BadValue, "This page break comes right after another one, which would leave an empty page.", "Keep one of the two, or put the blocks of the page between them.")

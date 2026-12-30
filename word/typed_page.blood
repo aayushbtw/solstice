@@ -273,7 +273,7 @@ priv fn with_fields(pieces: Vec<Chunk>, parts: Vec<TypedPart>, rule: TextRule) -
         while at < end {
             let to = if next < parts.len() { std.num.min(end, std.num.max(at, parts[next].from)) } else { end }
             let words: Vec<Span> = []
-            add_text(mut words, Span { text: "" }, text[at - start..to - start])
+            add_text(mut words, Span { text: "", ..p.span.clone() }, text[at - start..to - start])
             for span in words { out.push(as_item(Chunk { at: p.at, span: span.clone(), plain: true }, rule)) }
             at = to
             if at == end { break }
@@ -309,6 +309,20 @@ priv fn with_all_fields(pieces: Vec<Chunk>, parts: Vec<TypedPart>, rule: TextRul
     while !more.is_empty() {
         new = with_fields(new, more, rule)
         more = typed_parts(whole_text(new))
+    }
+    new
+}
+
+/// `pieces` of corrected Markdown with a field for each typed page number, such as the "1" in "Page **1**". `before` and `after` are the text around them.
+priv fn with_typed_fields(pieces: Vec<Chunk>, before: str, after: str, rule: TextRule) -> Vec<Chunk> {
+    let new = pieces.clone()
+    let all = [Chunk { plain: true, ..p.clone() } for p in pieces]
+    while true {
+        let text = whole_text(all)
+        let parts = [TypedPart { from: p.from - before.len(), to: p.to - before.len(), field: p.field } for p in typed_parts("$before$text$after") if p.from >= before.len() && p.to <= before.len() + text.len()]
+        if parts.is_empty() { return new }
+        new = with_fields(all, parts, rule)
+        all = [Chunk { plain: p.special is .None, ..p.clone() } for p in new]
     }
     new
 }

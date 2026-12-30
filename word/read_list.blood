@@ -79,8 +79,51 @@ priv fn read_start(mut d: solstice.Description, o: solstice.Object, style: Optio
 
 priv fn read_style(mut d: solstice.Description, o: solstice.Object) -> Option<ListStyle> { pick(mut d, o, "style", [("bullet", ListStyle.Bullet), ("number", ListStyle.Number)]) }
 
+/// The number typed at the start of a line without its bullet, also inside bold words. 0 stands for one that no list counts to.
+priv fn number_in(line: str) -> Option<u64> {
+    let text = line.replace("*", "").replace("[", "")
+    if number_mark(text) == 0 { .None } else { .Some(typed_number(text) ?? 0) }
+}
+
+/// The numbers typed in the items that `v` stands for.
+priv fn numbers_of(d: solstice.Description, v: solstice.Value) -> Vec<Option<u64>> {
+    let text = v
+    if d.kind(v) is .Object { if d.children(v).find({ field => known_name(d, field, []) == "text" }) is .Some(own) { text = own } }
+    let is_list = d.kind(text) is .Array
+    if is_list && !d.children(text).is_empty() { text = d.children(text)[0] }
+    let written = (d.string(text) ?? "").replace("\r\n", "\n")
+    if !is_list && text.index == v.index && written.len() <= 4 * MAX_FIXED && item_lines(written) is .Some(lines) && !lines.is_empty() { return [number_in(line.numbered) for line in lines] }
+    // The words of a list can follow in its next item.
+    [number_in("${unmarked(without_empty_start(written), false)}${if is_list { "x" } else { "" }}")]
+}
+
+/// The rule for each of `items`, with what becomes of the numbers typed in them.
+priv fn item_rules(d: solstice.Description, items: Vec<solstice.Value>, style: Option<ListStyle>, start: Option<u64>) -> Vec<TextRule> {
+    let typed = [numbers_of(d, item) for item in items]
+    let all: Vec<Option<u64>> = []
+    for numbers in typed { all.append_cloned(numbers) }
+    let is_number = style is .Some(.Number)
+    // Markdown counts on from a first "1.", so many people type only that.
+    if (start ?? 1u64) == 1 && all.all({ n => n == .Some(1) || is_number && n is .None }) { all = [if all[i] is .None { .None } else { .Some(i + 1) } for i in 0..all.len()] }
+    let first = if all.is_empty() { 0 } else { all[0] ?? 0 }
+    let is_run = first > 0 && start is .None && [i for i in 0..all.len() if all[i] != .Some(first + i) && !(is_number && all[i] is .None)].is_empty()
+    let fields = "${if is_number { "" } else { "\"style\": \"number\"" }}${if is_number || first == 1 { "" } else { ", " }}${if first == 1 { "" } else { "\"start\": $first" }}"
+    let rules: Vec<TextRule> = []
+    let at: u64 = 0
+    for numbers in typed {
+        let to = at + numbers.len()
+        let is_plain = [i for i in at..to if all[i] is .Some(_)].is_empty()
+        let is_drawn = is_number && [i for i in at..to if all[i] is .Some(n) && n != (start ?? 1) + i].is_empty()
+        at = to
+        rules.push(if is_plain || is_drawn { item_rule() } else if is_run { TextRule { number_advice: " To keep the numbers, write $fields on the list.", ..item_rule() } } else {
+            TextRule { keeps_number: true, number_advice: " The number stays as text, because the list does not count to it.", ..item_rule() }
+        })
+    }
+    rules
+}
+
 /// `style` is the one of this list, and `level` counts from 1.
-priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, level: u64) -> Vec<ListItem> {
+priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, start: Option<u64>, level: u64) -> Vec<ListItem> {
     let such_as = "Write a list of items, such as $LIST_ITEMS."
     match d.kind(v) {
         .Array => {
@@ -90,7 +133,8 @@ priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option
                 d.mistake(v, .BadValue, "${d.subject(v)} holds no items.", "Write at least one item, such as $LIST_ITEMS. $none")
             }
             let all: Vec<ListItem> = []
-            for item in items { if read_item(mut d, item, style, level) is .Some(it) { all.push(it) } }
+            let rules = item_rules(d, items, style, start)
+            for i in 0..items.len() { if read_item(mut d, items[i], style, level, rules[i]) is .Some(it) { all.push(it) } }
             all
         },
         .Object => {
@@ -99,8 +143,11 @@ priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option
             []
         },
         .Str => {
-            let shown: Option<str> = if item_lines((d.string(v) ?? "").replace("\r\n", "\n")) is .Some(lines) { accepted(mut d, std.text.join([std.json.encode(line) for line in lines], ", "), style, level) } else { .None }
-            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Write this in its place: [$json]." } else { such_as })
+            let rule = item_rules(d, [v], style, start)[0]
+            let lines = item_lines((d.string(v) ?? "").replace("\r\n", "\n")) ?? []
+            let shown = accepted(mut d, std.text.join([std.json.encode(line.words) for line in lines], ", "), style, level)
+            if rule.keeps_number && shown.is_some() { shown = accepted(mut d, std.text.join(["[{\"text\": ${std.json.encode(line.numbered)}}]" for line in lines], ", "), style, level) }
+            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) && !lines.is_empty() { "Write this in its place: [$json].${rule.number_advice}" } else { such_as })
             []
         },
         _ => {
@@ -115,7 +162,7 @@ priv fn accepted(mut d: solstice.Description, json: str, style: Option<ListStyle
     if json.len() > 4 * MAX_FIXED { return .None }
     let again = (try solstice.Description.parse("[$json]")).ok()?
     std.mem.swap(mut d.link_ids, mut again.link_ids)
-    read_items(mut again, again.root(), style, level)
+    read_items(mut again, again.root(), style, .None, level)
     std.mem.swap(mut d.link_ids, mut again.link_ids)
     if again.count() == 0 { fitting(json, MAX_FIXED) } else { .None }
 }
@@ -132,21 +179,21 @@ priv fn opens_list(d: solstice.Description, v: solstice.Value, hints: [solstice.
     false
 }
 
-priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, level: u64) -> Option<ListItem> {
+priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<ListStyle>, level: u64, rule: TextRule) -> Option<ListItem> {
     if d.kind(v) is .Object {
         if is_list_block(d, v) {
             d.mistake(v, .WrongType, "An item cannot be a list block.", "An inner list belongs in \"items\" of the item above it, such as $INNER_LIST.")
             return .None
         }
         let shape = item_shape()
-        if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level) }
+        if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level, rule) }
         let texts = [field for field in d.children(v) if known_name(d, field, shape.hints) == "text"]
         if texts.len() == 1 && d.kind(texts[0]) is .Array | .Object {
             report_wrapped_text(mut d, v, texts[0], style, level)
             return .None
         }
     }
-    .Some(ListItem { text: read_inline(mut d, v, item_rule()) })
+    .Some(ListItem { text: read_inline(mut d, v, rule) })
 }
 
 /// An item written as an object whose text is a list or a span, but without an inner list.
@@ -163,13 +210,13 @@ priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text
     let advice = "Write what ${d.subject(text)} holds as the item itself${if notes.is_empty() { "" } else { ", with the footnote after the words it belongs to" }}"
     let beside: Vec<str> = []
     let hints = span_shape().hints
-    if d.children(v).any({ field => STYLES.contains(known_name(d, field, hints)) }) { beside.push("the styles") }
+    if d.children(v).any({ field => STYLES.contains(known_name(d, field, hints)) && style_words(d, field, known_name(d, field, hints)) is .None }) { beside.push("the styles") }
     if d.children(v).any({ field => means(known_name(d, field, []), LINK_NAMES) }) { beside.push("the link") }
     let styles = if beside.is_empty() { "" } else { " Put ${std.text.join(beside, " and ")} that ${if beside == ["the link"] { "stands" } else { "stand" }} beside it on the spans in that list." }
     let strays: Vec<str> = []
     for field in d.children(v) {
         let name = known_name(d, field, hints)
-        if field.index != text.index && !STYLES.contains(name) && !means(name, LINK_NAMES) && !means(name, NOTE_NAMES) { strays.push(d.subject(field)) }
+        if field.index != text.index && (!STYLES.contains(name) || style_words(d, field, name) is .Some(_)) && !means(name, LINK_NAMES) && !means(name, NOTE_NAMES) { strays.push(d.subject(field)) }
     }
     if strays.len() == 1 { styles.push(" Leave out ${strays[0]}, because an item has no such field. If it holds words to print, put them in that list.") }
     if strays.len() > 1 { styles.push(" Leave out ${std.text.join(strays, " and ")}, because an item has no such fields. If they hold words to print, put them in that list.") }
@@ -177,8 +224,8 @@ priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text
 }
 
 /// An item with an inner list, which has the style of the list around it unless it names one.
-priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, outer: Option<ListStyle>, level: u64) -> Option<ListItem> {
-    let rule = TextRule { empty: "Write the words of the item, such as \"Close the gate\". If it has none, put its inner items in the list around it.", ..item_rule() }
+priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, outer: Option<ListStyle>, level: u64, item_text: TextRule) -> Option<ListItem> {
+    let rule = TextRule { empty: "Write the words of the item, such as \"Close the gate\". If it has none, put its inner items in the list around it.", ..item_text.clone() }
     let text = if o.get("text") is .Some(at) { read_inline(mut d, at, rule) } else { [] }
     if level == MAX_LIST_LEVELS && o.get("items") is .Some(items) {
         let shown: Option<str> = if o.get("text") is .Some(at) && d.kind(items) is .Array && o.get("style") is .None && o.get("start") is .None {
@@ -199,7 +246,7 @@ priv fn read_outer_item(mut d: solstice.Description, v: solstice.Value, o: solst
 
 priv fn read_block_list(mut d: solstice.Description, o: solstice.Object, style: Option<ListStyle>, level: u64) -> Option<ListBlock> {
     let start = read_start(mut d, o, style)
-    let items = read_items(mut d, o.get("items")?, style, level)
+    let items = read_items(mut d, o.get("items")?, style, start, level)
     .Some(ListBlock { style: style?, start: start ?? 1, items })
 }
 
