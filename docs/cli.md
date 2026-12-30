@@ -274,9 +274,10 @@ Solstice does not evaluate formulas yet, so a new formula has no value until Exc
 
 ```sh
 ./solstice build IN.json -o OUT.docx [--json]
+./solstice build --help
 ```
 
-Builds a new `.docx` file from a UTF-8 JSON description.
+Builds a new `.docx` file from a UTF-8 JSON description. `--help` prints the whole format with a complete example and exits `0`, whatever the other arguments are.
 
 `OUT` must end in `.docx` (case-insensitive) and cannot be the same file as `IN` or an existing non-regular file. Solstice replaces an existing `OUT` only after a successful build, and gives `OUT` the read and write permissions of `IN`. You can always read and write `OUT` yourself.
 
@@ -311,7 +312,7 @@ Document fields:
 | Field | Required | Value |
 | --- | --- | --- |
 | `format` | Yes | `"word/1"`. |
-| `title` | Yes | Plain string without line breaks. Shown in the Title style when `show_title` is `true` and stored in document properties. |
+| `title` | Yes | Plain string without spans or line breaks. Shown in the Title style when `show_title` is `true` and stored in document properties. |
 | `show_title` | No | Boolean. Defaults to `true`. Must be `true` when `subtitle` is set. |
 | `subtitle` | No | String or list of spans without line breaks. Shown under the title in the Subtitle style. |
 | `language` | Yes | BCP 47 tag for a left-to-right language and script, such as `"en-GB"` or `"de"`, of at most 84 characters. |
@@ -330,12 +331,12 @@ Blocks supported today:
 | `quote` | `type`, `text` | `text` is a string or list of spans and footnotes, with the same rules for line breaks as `paragraph`. To name a source, write it in `text` on a new line after the words. |
 | `code` | `type`, `text` | `text` is one plain string. Spaces, tabs, empty lines, and Markdown marks print as written. `\r\n` becomes `\n`. Other control characters are refused. |
 | `list` | `type`, `style`, `items`, optional `start` | `style` is `"bullet"` or `"number"`. `start` is `1` to `32767`, for `"number"` lists only, and defaults to `1`. |
-| `page_break` | `type` | Starts the next block on a new page. Refused at the start of an empty page, after another `page_break`, or at the end of `content`. |
+| `page_break` | `type` | Starts the next block on a new page. Refused at the start of an empty page, after another `page_break`, or at the end of `content`. `content` may start with one only when the title is shown. |
 | `table` | `type`, `header`, `rows`, optional `caption`, optional `columns` | `header` lists one non-empty string or list of spans and footnotes per column. `rows` holds at least one row with as many cells as `header`. Each cell is a string or list of spans and footnotes. Header cells and body cells allow `\n` line breaks. Use `""` for an empty cell, and put numbers in quotes so `95.50` keeps its trailing zero. `caption` is a single-line string or list of spans without links or footnotes, printed above the table and kept with it. |
-| `image` | `type`, `path`, `alt`, optional `caption`, optional `width_percent`, optional `align` | `path` names a PNG or JPEG file. `alt` is a non-empty plain string without line breaks that says what the image shows, for people who cannot see it. `caption` is a single-line string or list of spans without links or footnotes, printed below the image and kept with it. `width_percent` is a whole number from `1` to `100`. `align` is `"left"` (default), `"center"`, or `"right"`, and also places the caption. |
-| `contents` | `type`, `title`, optional `levels` | Writes a Word table of contents. `title` is a plain non-empty string without line breaks or styles. It prints as written above the entries and is not itself an entry. `levels` is a whole number from `1` to `4`, defaults to `3`, and sets the deepest heading level listed. A second `contents` block is refused, and so is one in a document with no headings. |
+| `image` | `type`, `path`, `alt`, optional `caption`, optional `width_percent`, optional `align` | `path` names a PNG or JPEG file. `alt` is a non-empty plain string without spans or line breaks that says what the image shows, for people who cannot see it. `caption` is a single-line string or list of spans without links or footnotes, printed below the image and kept with it. `width_percent` is a whole number from `1` to `100`. `align` is `"left"` (default), `"center"`, or `"right"`, and also places the caption. |
+| `contents` | `type`, `title`, optional `levels` | Writes a Word table of contents. `title` is a plain non-empty string without spans or line breaks. It prints as written above the entries and is not itself an entry. `levels` is a whole number from `1` to `4`, defaults to `3`, and sets the deepest heading level listed. A second `contents` block is refused, and so is one in a document with no headings. |
 
-Each entry in `items` is a string, a list of strings, spans, and footnotes, or an object with `text` and `items` for an inner list. That object also accepts optional `style` and `start`, and `style` defaults to the style of the list around it. Lists nest up to 3 levels, and each `"number"` list starts again at `1` or at `start`. Put `[ ]` around a single span object. Single `\n` line breaks are allowed in an item. Empty lines, empty items, and empty lists are refused.
+Each entry in `items` is a string, a list of strings, spans, and footnotes, or an object with `text` and `items` for an inner list. That object also accepts optional `style` and `start`, and `style` defaults to the style of the list around it. Lists nest up to 3 levels, and each `"number"` list starts again at `1` or at `start`. Single `\n` line breaks are allowed in an item. Empty lines, empty items, and empty lists are refused.
 
 ```json
 {
@@ -365,9 +366,9 @@ A `contents` block lists every heading in the document down to `levels`, includi
 {"type": "contents", "title": "Contents", "levels": 2}
 ```
 
-Block kinds not listed here are refused.
+Block kinds and fields not listed here are refused, and so is a field written twice. Names and values are case-sensitive, apart from `language`.
 
-Where spans are allowed (`subtitle`, `header` and `footer` positions, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, table captions, header cells, cells, and footnotes), the value accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax, such as `**bold**`, `` `code` ``, or `[text](https://example.com)`, are refused, and the fix shows the span. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+Where spans are allowed (`subtitle`, `header` and `footer` positions, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, table captions, header cells, cells, and footnotes), the value accepts a string or a list of strings and span objects. A single span, footnote, or page field also needs `[ ]` around it. The items of a list are joined without spaces. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax, such as `**bold**`, `` `code` ``, or `[text](https://example.com)`, are refused, and the fix shows the span. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. `title`, `alt`, and the `title` of `contents` take no spans, so inline Markdown marks cannot be printed there. Apart from `""` for an empty cell, text cannot be empty, and an empty string in a list is refused. `null`, tabs, control characters, empty lines, and a `\n` at the start or end of text are refused.
 
 In paragraphs, quotes, list items, header cells, cells, and footnotes, a span may also have `link`. Its value is an `http`, `https`, or `mailto` address, or `#id` for a heading before or after it. Other schemes, spaces, badly formed addresses, addresses over 2,083 characters, and links to missing heading ids are refused. When an address can be corrected, the fix shows the corrected address, such as `https://www.example.com` for `www.example.com`. Neighbouring spans with the same link become one link.
 
@@ -387,6 +388,7 @@ JSON fields:
 - `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `tables`, `quotes`, `code_blocks`, `images`, `links`, `footnotes`, excluding the title, subtitle, headers, and footers). `lists` counts `list` blocks, not inner lists, and `images` counts `image` blocks, not files. `links` includes links in footnotes, not `contents` entries. `built` has no count for `contents`. Absent when nothing was written.
 - `problems`: items with `kind`, `at` (path in the description such as `content[0].text`, or `""` for the whole file), optional 1-based `line`, `message`, and `fix`.
 - `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
+- `help`: the command that prints the format, `solstice build --help`. Absent after a successful build. The text report names it on its last line.
 - `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown), `fonts` (names the fonts used and states that none are embedded), `contents` when the document has a `contents` block (the table has no page numbers until you update it in Word), and `links` when the file has a web or mail address (Solstice does not visit them). With images, it also lists `alt_text` (Solstice checks that it is there, not that it fits the picture) and `image_metadata` (images are copied as they are, with any location, camera, or author data inside them).
 
 Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, `bad_link`, `bad_image`, and `too_large`. `bad_image` means that an image file is missing or cannot be used. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB (above 256 MiB the kind is `unreadable`) or nests deeper than 100 levels, and exits `1` when an image is too large or the finished file would be too large to read back.

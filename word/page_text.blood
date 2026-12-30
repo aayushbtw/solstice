@@ -119,6 +119,10 @@ priv fn refuse_field(mut d: solstice.Description, item: solstice.Value, rule: Te
     d.mistake(item, .BadValue, "A ${rule.noun} cannot hold a field.", "Page numbers and page counts stand in the header or the footer, at the top level next to \"content\", such as \"footer\": $FOOTER.")
 }
 
+priv fn page_field_shape(others: Vec<str>, fix: str) -> solstice.Shape {
+    solstice.Shape { name: "page field", fields: [field("field", "\"page_number\"", true)], hints: advised(others, fix) }
+}
+
 priv fn read_page_field(mut d: solstice.Description, item: solstice.Value, at: solstice.Value, rule: TextRule) -> Option<Vec<Chunk>> {
     if !rule.fields {
         refuse_field(mut d, item, rule)
@@ -131,10 +135,7 @@ priv fn read_page_field(mut d: solstice.Description, item: solstice.Value, at: s
     let written = d.string(at) ?? ""
     let json = if FIELD_NAMES.find_index({ f => f.0 == written }) is .Some(i) { FIELD_NAMES[i].1.json() } else { PageField.PageNumber.json() }
     let others = [known_name(d, child, []) for child in d.children(item) if child.index != at.index]
-    let shape = solstice.Shape {
-        name: "page field", fields: [field("field", "\"page_number\"", true)],
-        hints: advised(others, "A field cannot have styles of its own and takes the plain look of the ${rule.noun}. Write only $json, and any words for it as text next to it, such as \"Page \", $json."),
-    }
+    let shape = page_field_shape(others, "A field cannot have styles of its own and takes the plain look of the ${rule.noun}. Write only $json, and any words for it as text next to it, such as \"Page \", $json.")
     let kind = pick(mut d, d.object(item, shape)?, "field", FIELD_NAMES)?
     .Some([Chunk { at: item, span: Span { text: "1" }, plain: false, special: .Some(.Field(kind)) }])
 }

@@ -1,6 +1,9 @@
 namespace solstice
 
-const BUILD_USAGE: str = "usage: solstice build IN.json -o OUT.docx [--json]"
+const BUILD_CALL: str = "usage: solstice build IN.json -o OUT.docx [--json]"
+const HELP_COMMAND: str = "solstice build --help"
+const HELP_LINE: str = "The whole format of a build description: $HELP_COMMAND"
+const BUILD_USAGE: str = "$BUILD_CALL\n$HELP_LINE"
 
 /// `at` is a place in the description such as `content[3].text`, or "" for the whole file.
 @derive(std.Json) pub struct BuildProblem {
@@ -28,12 +31,15 @@ fn BuildProblem.text(p: BuildProblem) -> str {
     /// How many mistakes `problems` leaves out.
     @std.Json(omit_empty) pub more_problems: Option<u64> = .None
     pub not_checked: Vec<NotChecked> = []
+    /// The command that prints the format. Empty after a build that wrote its file.
+    @std.Json(omit_empty) pub help: str = HELP_COMMAND
 }
 
 pub fn BuildReport.text(r: BuildReport) -> str {
     let lines = [p.text() for p in r.problems]
     for n in r.not_checked { lines.push(n.line()) }
     lines.push(if r.built is .Some(counts) { "${r.output}: written. ${counts.line()}" } else { "${r.file}: not built, ${counted_problems(r.problems.len() + (r.more_problems ?? 0))}." })
+    if r.help != "" { lines.push(HELP_LINE.clone()) }
     text_of_lines(lines)
 }
 
@@ -126,6 +132,7 @@ priv fn finish_build(mut r: BuildReport, word: BuiltWord, mode: u16) needs { std
     }
     r.built = .Some(word.counts.clone())
     r.not_checked = word.not_checked.clone()
+    r.help = ""
 }
 
 fn build_file(job: BuildJob, mode: u16) -> BuildReport needs { std.sys.Fs } {
@@ -152,6 +159,7 @@ fn build_file(job: BuildJob, mode: u16) -> BuildReport needs { std.sys.Fs } {
 }
 
 fn build_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    if args.contains("--help") { return Output { text: BUILD_HELP.clone(), exit: 0 } }
     let job = parse_build(args)?
     let report = build_file(job, check_paths(job.file, job.out, BUILD_USAGE)?)
     Output { text: if job.json { report.json() } else { report.text() }, exit: report.exit }

@@ -1,0 +1,222 @@
+namespace solstice
+
+const BUILD_EXAMPLE: str = r##"{
+  "format": "word/1",
+  "title": "Harbour wall survey",
+  "subtitle": ["North pier, ", {"text": "May 2026", "italic": true}],
+  "language": "en-GB",
+  "theme": "clean",
+  "accent": "#1F4E79",
+  "page": {"size": "A4", "orientation": "portrait", "margins": "normal"},
+  "header": {"left": "Harbour wall survey", "right": "Draft for review"},
+  "footer": {"center": ["Page ", {"field": "page_number"}, " of ", {"field": "page_count"}]},
+  "content": [
+    {"type": "contents", "title": "Contents", "levels": 2},
+    {"type": "page_break"},
+    {"type": "heading", "level": 1, "text": "Summary"},
+    {"type": "paragraph", "text": [
+      "The north wall is ", {"text": "unsafe", "bold": true}, {"footnote": "Measured at low tide on 12 May."},
+      " and needs repairs before winter. The prices are in ", {"text": "Costs", "link": "#costs"}, "."
+    ]},
+    {"type": "paragraph", "text": [{"text": "Stay away from the wall until it is repaired.", "bold": true}]},
+    {"type": "image", "path": "wall.png", "alt": "A long crack across the north wall",
+      "caption": "The north wall in May", "width_percent": 60, "align": "center"},
+    {"type": "quote", "text": "The crack has grown by 4 mm since March.\nHarbour office, May 2026"},
+    {"type": "heading", "level": 1, "text": "Next steps"},
+    {"type": "list", "style": "number", "items": [
+      "Close the gate.",
+      ["Measure the crack again with ", {"text": "gauge --wall north", "code": true}, "."],
+      {"text": "Tell both crews:", "style": "bullet", "items": ["Day shift", "Night shift"]}
+    ]},
+    {"type": "paragraph", "text": "These commands print the log for May:"},
+    {"type": "code", "text": "cd survey\ngauge --log may"},
+    {"type": "heading", "level": 2, "text": "Costs", "id": "costs"},
+    {"type": "table", "caption": "Estimate for the north wall", "header": ["Work", "Days", "Cost (€)"],
+      "rows": [["Close the crack", "4", "12,500.00"], ["Paint it", "2", "1,950.50"], ["Permit", "", "300.00"]],
+      "columns": [{"width_percent": 50}, {"width_percent": 20}, {"width_percent": 30, "align": "right"}]},
+    {"type": "paragraph", "text": [
+      "The prices come from the ", {"text": "2026 price list", "link": "https://example.com/prices"}, "."
+    ]}
+  ]
+}"##
+
+const BUILD_HELP: str = """
+    solstice build turns a JSON description into a new Word document (.docx).
+
+    $BUILD_CALL
+
+    IN.json is the description, in UTF-8. OUT.docx must end in .docx and be another file than IN.json.
+    An existing OUT.docx is replaced, but only by a build without mistakes.
+
+    EXAMPLE
+    This description has every block. It needs a PNG or JPEG image named wall.png in the folder of IN.json.
+
+    $BUILD_EXAMPLE
+
+    OBJECTS
+    These are all objects and all their fields. "string" is plain text in quotes. "text" is a string or a list,
+    as the part TEXT explains. "list of" means a list in [ ].
+
+    document: The whole description.
+      format         required  "word/1"
+      title          required  string, one line. It stands at the top and in the properties of the file.
+      show_title     optional  true (default) or false. false keeps the title in the properties only.
+      subtitle       optional  text under the title. It cannot stand with "show_title": false.
+      language       required  language tag, such as "en-GB" or "de". Right-to-left languages are refused.
+      theme          optional  "clean" (default: Calibri, blue) or "classic" (Georgia, dark red, centred title)
+      accent         optional  "#RRGGBB" for headings, links and table lines, instead of the colour of the theme.
+                               A colour that is too pale to read is refused.
+      page           optional  object "page"
+      header         optional  object "header", for the top of every page
+      footer         optional  object "footer", for the bottom of every page
+      content        required  list of blocks, at least one. A block is an object with a "type".
+
+    page: The paper.
+      size           optional  "A4" (default) or "Letter"
+      orientation    optional  "portrait" (default) or "landscape"
+      margins        optional  "normal" (default), "narrow" or "wide"
+
+    header, footer: Write at least one of the three positions.
+      left           optional  text, one line
+      center         optional  text, one line
+      right          optional  text, one line
+
+    heading: A block. The first heading has level 1. Levels do not skip: after level 1 comes 1 or 2, not 3.
+      type           required  "heading"
+      level          required  whole number, 1 to 4
+      text           required  text, one line
+      id             optional  string of letters, digits, "-" and "_", such as "next-steps". Links lead to it as
+                               "#next-steps". No two headings have the same id.
+
+    paragraph: A block.
+      type           required  "paragraph"
+      text           required  text
+
+    quote: A block. Write the source in the text, after the words and a \\n.
+      type           required  "quote"
+      text           required  text
+
+    code: A block. Its text prints as it is, with its spaces, tabs (\\t), line breaks (\\n) and empty lines.
+      type           required  "code"
+      text           required  string
+
+    list: A block.
+      type           required  "list"
+      style          required  "bullet" or "number". Numbers count 1, 2, 3, in the second level a, b, c and in the
+                               third i, ii, iii. The first level cannot count with letters.
+      items          required  list of items, at least one. An item is text, or an object "list item".
+      start          optional  whole number, 1 (default) to ${solstice.word.MAX_START}, only with "style": "number"
+
+    list item: Only for an item that has an inner list. Lists nest up to ${solstice.word.MAX_LIST_LEVELS} levels deep.
+      text           required  text of the item itself
+      items          required  list of the inner items, as in "list"
+      style          optional  "bullet" or "number". The default is the style of the list around it.
+      start          optional  as in "list"
+
+    table: A block.
+      type           required  "table"
+      header         required  list with the name of each column, as text. No name can be "".
+      rows           required  list of rows, at least one. A row is a list with one cell for each column.
+                               A cell is text. Write "" for an empty cell, and numbers in quotes: "95.50".
+      caption        optional  text above the table, one line
+      columns        optional  list with one object "column" for each column. {} is a column without settings.
+
+    column: Each column must be at least 1 cm wide. With normal margins, A4 portrait fits 15 columns.
+      align          optional  "left", "center" or "right". By default a column of numbers is aligned right,
+                               and any other column left. Write "right" if words stand among the numbers.
+      width_percent  optional  whole number, 1 to 100. Write it on all columns or on none. The sum must be 100.
+                               By default the longest lines decide the widths.
+
+    image: A block.
+      type           required  "image"
+      path           required  string, the path of a PNG or JPEG file. A relative path starts at the folder of
+                               IN.json. Web addresses are refused, and so is a photo with a rotation tag: save it
+                               upright first.
+      alt            required  string, one line. It says what the image shows, for people who cannot see it.
+      caption        optional  text below the image, one line
+      width_percent  optional  whole number, 1 to 100, the share of the text width. By default the image has its
+                               own size, reduced to fit the page. The image keeps its shape, and a width that
+                               makes it taller than ${solstice.word.TALLEST_PERCENT} percent of the text height is refused.
+      align          optional  "left" (default), "center" or "right". It also moves the caption.
+
+    contents: A block. A table of contents with links to the headings. A document holds one at most.
+      type           required  "contents"
+      title          required  string above the table, one line, such as "Contents"
+      levels         optional  whole number, 1 to ${solstice.word.MAX_LEVELS}, the deepest heading level to list. The default is ${solstice.word.DEFAULT_LEVELS}.
+                               The document must have a heading.
+
+    page_break: A block. The next block starts on a new page.
+      type           required  "page_break". It cannot be the last block or follow another page_break, and it
+                               cannot be the first block when "show_title" is false.
+
+    TEXT
+    Text is a string, or a list in [ ] that holds strings, spans, footnotes and page fields. One object alone also
+    needs the [ ]. The list is joined without spaces, so write them: ["See ", {"text": "this", "bold": true}, "."].
+
+    span: Words with a style or a link. A style is true or left out.
+      text           required  string
+      bold           optional  true
+      italic         optional  true
+      strike         optional  true
+      superscript    optional  true, not together with subscript
+      subscript      optional  true, not together with superscript
+      code           optional  true, for a command or a name in code
+      link           optional  string: an http://, https:// or mailto: address, or "#" and the id of a heading
+
+    footnote: Put it right after the words it belongs to. Word numbers the footnotes.
+      footnote       required  text of the note
+
+    page field: Word fills in the number.
+      field          required  "page_number" or "page_count"
+
+    What each text may hold:
+
+    Place                                                   Spans  Links  Footnotes  Page fields  \\n
+    paragraph, quote, list item, table header, table cell   yes    yes    yes        no           yes
+    footnote                                                yes    yes    no         no           yes
+    subtitle, heading, caption                              yes    no     no         no           no
+    header, footer                                          yes    no     no         yes          no
+    title, alt, title of contents (always one string)       no     no     no         no           no
+
+    RULES
+    - Write only the fields above, each once. Do not write null. Names and values are case-sensitive.
+    - Write numbers in plain digits without quotes (2, not "2" or 2.0), but numbers in text and cells in quotes.
+    - Do not write empty text, except "" for an empty cell in "rows". Text with only a footnote counts as empty.
+    - \\n starts a new line. Text has no empty line, and no \\n at its start or end. Write a new block for a new
+      paragraph. The theme sets the space between blocks.
+    - Do not write tabs or other control characters outside code blocks.
+    - Do not write Markdown. **words**, `words` and [words](https://example.com) are refused everywhere except in
+      code blocks. In a paragraph or list item, a line cannot start with "# ", "## ", "> ", "- ", "* " or "• ".
+      A list item cannot start with a number such as "1. ". Use spans, headings, quotes and lists instead.
+    - To print such marks as they are, put them in a span: [{"text": "**words**"}]. A title or alt has no spans,
+      so write it without the marks.
+    - Do not type page numbers in a header or footer. Use the page fields.
+    - Write a web address in full, with https:// and without spaces. "#id" needs a heading with that id.
+
+    LIMITS
+    IN.json: ${MAX_DESCRIPTION / 1_048_576} MiB, nested ${MAX_NESTING} deep. Images: 67 megapixels each, ${MAX_FILE_BYTES / 1_048_576} MiB together. Links: ${solstice.word.MAX_ADDRESS} characters.
+    The report lists the first $MAX_MISTAKES mistakes and counts the rest.
+
+    A GOOD DOCUMENT
+    - Start each part with a heading. Use a list for steps and a table for figures, not lines of typed text.
+    - Give a table or an image a caption when the text around it does not say what it is.
+    - Add contents to a long document. Its page numbers appear only after someone updates the table in Word.
+
+    WHAT A BUILD PRINTS
+    Exit code 0: OUT.docx was written. The report counts its headings, lists, tables and so on. Compare them with
+    what you meant to write. It does not count inner lists, contents and page breaks.
+    Exit code 1: the description has mistakes, or an image or the result is too large. Nothing was written.
+    Exit code 2: the arguments are wrong, IN.json cannot be read or is not JSON, or OUT.docx cannot be written.
+    Each problem has its place, its line, what is wrong and the fix. Fix what the problems name and build again.
+    Do not delete content to get past a mistake. Each fix keeps it.
+    "not checked" lists what to check yourself: the layout and the fonts, and, if the document has them, the page
+    numbers of the contents, web and mail links, alt texts, and data inside the images such as their location.
+    With --json the report is JSON: exit, built (the counts), problems (kind, at, line, message, fix) and not_checked.
+
+    NOT IN THIS FORMAT
+    Underline, and fonts, sizes, colours or spacing for single words or blocks. Merged cells. Blocks inside a cell,
+    list item or footnote. Pages of different sizes. Text boxes, text columns, charts, equations, comments, tracked
+    changes, lettered lists, numbered headings, a different first page, right-to-left text, templates and embedded
+    fonts.
+
+    """
