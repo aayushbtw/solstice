@@ -7,10 +7,10 @@ const ALT_REASON: str = "Solstice does not print the title and description of a 
 enum Merge { None, First, Next }
 
 /// `first` and `last` are the paragraphs in it, also those that are not read.
-struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [], first: u64, last: u64 = 0 }
+struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [], changes: Vec<Tracked> = [], first: u64, last: u64 = 0 }
 
 /// `after` belongs to its paragraphs.
-struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], after: Vec<solstice.Block> = [] }
+struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], changes: Vec<Tracked> = [], after: Vec<solstice.Block> = [] }
 
 /// `areas` are in the order of their first cell. `open` are those that a cell in the next row can continue.
 struct Grid { rows: u64 = 0, columns: u64 = 0, areas: Vec<solstice.excel.Area> = [], open: Vec<u64> = [] }
@@ -118,14 +118,20 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
         let row = s.read_row()?
         let starts = grid.add(row)
         let cells: Vec<(u64, Vec<solstice.Block>)> = []
+        let at = s.table_place(number, .Some(.Rows { first: grid.rows, last: grid.rows }))
+        let changes: Vec<solstice.Block> = []
+        s.tell_changes(at, row.changes, mut changes)?
         for i in 0..starts.len() {
             let area = solstice.excel.Area { top: grid.rows, left: starts[i], bottom: grid.rows, right: starts[i] }
-            s.index.notes.set_cell(s.notes.part, row.cells[i].first, row.cells[i].last, s.table_place(number, .Some(.Area(area))))
+            let cell = s.table_place(number, .Some(.Area(area)))
+            s.index.notes.set_cell(s.notes.part, row.cells[i].first, row.cells[i].last, cell)
+            s.tell_changes(cell, row.cells[i].changes, mut changes)?
             if !row.cells[i].blocks.all({ b => is_blank(b) }) { cells.push((starts[i], std.mem.take(mut row.cells[i].blocks))) }
         }
-        if !is_inner { row.after.append_move(s.index.take(s.notes.part, s.paragraphs)) }
-        let at = s.table_place(number, .Some(.Rows { first: grid.rows, last: grid.rows }))
-        rows.push_back(solstice.Passage { block: solstice.Block { at: .Some(at), body: .Row { cells: .Blocks { cells } } }, after: std.mem.take(mut row.after) })
+        let after = if is_inner { [] } else { s.index.take(s.notes.part, s.paragraphs) }
+        after.append_move(changes)
+        after.append_move(std.mem.take(mut row.after))
+        rows.push_back(solstice.Passage { block: solstice.Block { at: .Some(at), body: .Row { cells: .Blocks { cells } } }, after })
     }
     if is_inner { s.count_bytes(2 * grid.rows * grid.columns)? } else { s.held_bytes = .None }
     let body: solstice.Body = .Table { rows: grid.rows, columns: grid.columns, merged: grid.merged() }
@@ -183,7 +189,10 @@ fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
         } else if s.is_in("trPr") {
             if tag.named(.Word, "gridBefore") { row.columns_before = columns_in(tag) }
             if tag.named(.Word, "gridAfter") { row.columns_after = columns_in(tag) }
-            s.read_property()?
+            if meaning_of(tag) is .Insertion | .Deletion {
+                row.changes.push(s.changes.ranges.tracked(tag))
+                let _ = s.skip()?
+            } else { s.read_property()? }
         } else if !(tag.named(.Word, "trPr") && s.is_in("tr")) {
             s.read_beside()?
         }
@@ -203,7 +212,10 @@ fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> Read
             if tag.named(.Word, "hMerge") { cell.across = merge_in(tag) }
             if tag.named(.Word, "vMerge") { cell.down = merge_in(tag) }
             s.is_covered = is_outer_covered || cell.across is .Next || cell.down is .Next
-            s.read_property()?
+            if tag.named(.Word, "cellIns") || tag.named(.Word, "cellDel") {
+                cell.changes.push(s.changes.ranges.tracked(tag))
+                let _ = s.skip()?
+            } else { s.read_property()? }
         } else if tag.named(.Word, "p") {
             s.read_paragraph()?
         } else if !(tag.named(.Word, "tcPr") && s.is_in("tc")) {

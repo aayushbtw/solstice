@@ -119,9 +119,10 @@ test "rows and cells in controls, insertions and first copies are found" {
     let custom: fn(str) -> str = { inner => "<w:customXml><w:customXmlPr/>$inner</w:customXml>" }
     let inserted: fn(str) -> str = { inner => "<w:ins>$inner</w:ins>" }
     let twice: fn(str) -> str = { inner => stored_twice(inner, inner) }
-    for (wrap, named) in [(control, ""), (custom, ""), (inserted, "w:ins 3 0"), (twice, "mc:Fallback 3 5")] {
+    let changes = "<!-- change in p1: inserted \"a\" -->\n<!-- change in p2: inserted \"b\" -->\n<!-- change in p3: inserted \"c\" -->\n"
+    for (wrap, named, after) in [(control, "", ""), (custom, "", ""), (inserted, "", changes), (twice, "mc:Fallback 3 5", "")] {
         let body = tbl("${wrap(tr("", "${wrap(tc("gridSpan=2", "a"))}${tc("", "b")}"))}${tr("", holder("", wrap(p(r("c")))))}")
-        std.r#test.assert_eq_str(body, markdown_of(body)?, "<!-- table t1, all 2 rows, merged: A1:B1 -->\n| a | | b |\n| --- | --- | --- |\n| c | | |\n")
+        std.r#test.assert_eq_str(body, markdown_of(body)?, "<!-- table t1, all 2 rows, merged: A1:B1 -->\n| a | | b |\n| --- | --- | --- |\n| c | | |\n$after")
         std.r#test.assert_eq_str(body, std.text.join(read_body(body)?.named, ", "), named)
     }
     std.r#test.assert_eq_str("nested", markdown_of(control(custom(tbl(control(custom(tr("", control(custom(tc("", "a"))))))))))?, "<!-- table t1, all 1 row -->\n| a |\n| --- |\n")
@@ -150,7 +151,7 @@ test "the title and description of a table are named" {
     let row = tr("", tc("", "a"))
     for (inner, named) in [
         (texts.clone(), "w:tblCaption 1 0, w:tblDescription 1 0"), (stored_twice(texts, ""), "w:tblCaption 1 0, w:tblDescription 1 0, mc:Fallback 1 0"),
-        ("<w:tblCaption w:val=\"\"/><w:tblDescription/>", ""), ("<w:tblPrChange><w:tblPr>$texts</w:tblPr></w:tblPrChange>", "w:tblPrChange 1 0"),
+        ("<w:tblCaption w:val=\"\"/><w:tblDescription/>", ""), ("<w:tblPrChange><w:tblPr>$texts</w:tblPr></w:tblPrChange>", ""),
     ] {
         let body = "<w:tbl><w:tblPr>$inner</w:tblPr>$row</w:tbl>"
         std.r#test.assert_eq_str(body, markdown_of(body)?, ONE_CELL)
@@ -167,11 +168,13 @@ test "tables without rows or cells print their place" {
     }
 }
 
-test "changes and unknown elements in table properties are named, and old properties move nothing" {
+test "changes in table properties are told, unknown elements are named, and old properties move nothing" {
     let row = "<w:tr><w:trPr><w:ins/><n:odd>ab</n:odd><w:trPrChange><w:trPr>${settings("gridBefore=3")}</w:trPr></w:trPrChange></w:trPr><w:tc><w:tcPr><w:cellIns/><w:odd/><w:tcPrChange><w:tcPr>${settings("gridSpan=3 vMerge=restart")}</w:tcPr></w:tcPrChange></w:tcPr>${p(r("a"))}</w:tc></w:tr>"
     let body = "<w:tbl><w:tblPr><w:tblPrChange/></w:tblPr>$row${tr("", tc("vMerge=continue", "b"))}<w:tr><w:trPr><w:del/></w:trPr>${tc("", "c")}</w:tr></w:tbl>"
-    std.r#test.assert_eq_str("printed", markdown_of(body)?, "<!-- table t1, all 3 rows -->\n| a |\n| --- |\n| b |\n| c |\n")
-    std.r#test.assert_eq_str("named", std.text.join(read_body(body)?.named, ", "), "w:tblPrChange 1 0, w:ins 1 0, n:odd 1 2, w:trPrChange 1 0, w:cellIns 1 0, w:odd 1 0, w:tcPrChange 1 0, w:del 1 0")
+    std.r#test.assert_eq_str("printed", markdown_of(body)?, "<!-- table t1, all 3 rows -->\n| a |\n| --- |\n| b |\n| c |\n<!-- change in t1!1: inserted the row -->\n<!-- change in t1!A1: inserted the cell -->\n<!-- change in t1!3: deleted the row -->\n")
+    let got = read_body(body)?
+    std.r#test.assert_eq_str("named", std.text.join(got.named, ", "), "n:odd 1 2, w:odd 1 0")
+    std.r#test.assert_eq_str("holds", holds_of(got.survey), "1 tables, 3 tracked changes, 3 formatting changes")
 }
 
 test "numbers that are bad or too large do not move cells" {

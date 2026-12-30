@@ -46,6 +46,8 @@ The exit status is `0` when at least one file is the same, none is different and
 - The text of an equation in its paragraph or in an `equation` block
 - Text between the start of a field and its separator, printed or named as `w:t`
 - A move at the paragraph that the text left or at the one it came to
+- The texts of two moves by one author in one paragraph, in either order
+- A change around an empty paragraph, told or not
 - An address of a link with or without the anchor in the target
 - An empty paragraph or an empty cell that is left out
 - A count of elements with or without nested ones, and with or without the second copy in `mc:Fallback`

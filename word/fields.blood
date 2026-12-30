@@ -300,7 +300,8 @@ fn ReadStory.wraps_at(s: ReadStory, at: u64, field: Option<u64>) -> Vec<u64> {
 fn ReadStory.read_code(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
     let element = s.element()
-    let field = s.map.advance_to(at, s.scope)
+    let field: Option<u64> = if s.draft.is_deleted { .None } else { s.map.advance_to(at, s.scope) }
+    s.add_to_changes("")
     let count = solstice.TextCount.new(true)
     while true {
         let event = s.next()?

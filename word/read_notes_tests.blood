@@ -73,11 +73,11 @@ test "a note prints once, wherever the file refers to it" {
     let one: Vec<(str, str)> = [("footnotes", footnote("1", p(r("one"))))]
     assert_notes(one, [
         ("${p("${r("a")}${to_foot("1")}")}${p("${r("b")}${to_foot("1")}")}", "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\nb[^1] <!-- p2 -->\n"),
-        (p("${r("a")}$gone"), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
-        ("${p("${r("a")}$gone")}${p("${r("b")}${to_foot("1")}")}", "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\nb[^1] <!-- p2 -->\n"),
-        ("$hidden${p(r("b"))}", "b <!-- p2 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
+        (p("${r("a")}$gone"), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n<!-- change in p1: deleted -->\n"),
+        ("${p("${r("a")}$gone")}${p("${r("b")}${to_foot("1")}")}", "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n<!-- change in p1: deleted -->\nb[^1] <!-- p2 -->\n"),
+        ("$hidden${p(r("b"))}", "<!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n<!-- change in p1: deleted -->\nb <!-- p2 -->\n"),
         (p("${r("a")}${box("${p(r("in"))}${p(to_foot("1"))}")}"), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n"),
-        ("${p(r("a"))}$hidden", "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
+        ("${p(r("a"))}$hidden", "a <!-- p1 -->\n<!-- p2 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n<!-- change in p2: deleted -->\n"),
         (p(r("a")), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, nothing refers to it -->\n"),
         ("", "[^1]: one <!-- footnotes.p1, nothing refers to it -->\n"),
     ])?
@@ -215,7 +215,7 @@ test "a comment is about the words of its range" {
         ("${p(r("a"))}$start$end", "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),
         (p("$start${r("a")}${to_comment("1")}${r("b")}"), "ab <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"a\": why -->\n"),
         (p("$start${r("a")}${box("${p(r("in"))}${p(to_here("1"))}")}${r("b")}"), "ab <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),
-        (p("$start${r("a")}<w:del><w:r><w:delText>gone</w:delText></w:r></w:del>${copies("x", "y")}<w:r><w:tab/></w:r>${field_with("PAGE", r("3"))}$end"), "ax	3 <!-- p1, field PAGE \"3\" -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"ax	3\": why -->\n"),
+        (p("$start${r("a")}<w:del><w:r><w:delText>gone</w:delText></w:r></w:del>${copies("x", "y")}<w:r><w:tab/></w:r>${field_with("PAGE", r("3"))}$end"), "ax	3 <!-- p1, field PAGE \"3\" -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"ax	3\": why -->\n<!-- change in p1: deleted \"gone\" before \"x\" -->\n"),
         (p("$start${r(long)}$end"), "$long <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on text that starts with \"${long[..199]}\": why -->\n"),
         (p("$start${r(solid)}$end"), "$solid <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on text that starts with \"${solid[..600]}\": why -->\n"),
         (p("${r("a")}$end${to_comment("8")}"), "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),

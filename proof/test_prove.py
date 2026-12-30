@@ -776,6 +776,31 @@ class Words(Case):
         self.assert_same(files, output([para("p1", "new "), {**insertion, "text": "new old"}, deletion]))
         self.assert_different(files, output([para("p1", "new "), insertion]), 'p1: the deletion by Ben of "old" is lost')
 
+    def test_changes_in_unusual_places(self) -> None:
+        gone = '<w:r><w:delText>old</w:delText></w:r>'
+        stray = word_file(p(r("a") + gone))
+        self.assert_same(stray, output([para("p1", "a")], [named("w:delText", 1, 3)]))
+        self.assert_different(stray, output([para("p1", "a")]), '"old"')
+        for kind, content, name in (("conflictIns", r("b"), "insertion"), ("conflictDel", gone, "deletion")):
+            words = {"insertion": "b", "deletion": "old"}[name]
+            files = word_file(p(r("a") + changed(kind, "Ben", content).replace(f"w:{kind}", f"w14:{kind}")))
+            text = para("p1", "ab" if name == "insertion" else "a")
+            self.assert_same(files, output([text, told("p1", name, "Ben", words)]))
+            self.assert_different(files, output([text]), f'p1: the {name} by Ben of "{words}" is lost')
+        around = word_file(changed("ins", "Ana", p() + p(r("b"))))
+        blocks = [para("p1"), para("p2", "b"), told("p2", "insertion", "Ana", "b")]
+        self.assert_same(around, output(blocks))
+        self.assert_same(around, output([*blocks, told("p1", "insertion", "Ana")]))
+        aid = word_file(p(f'<w:r><w:ruby><w:rt>{r("u")}{changed("ins", "Ana", r("mi"))}</w:rt><w:rubyBase>{r("x")}</w:rubyBase></w:ruby></w:r>'))
+        text = para("p1", "x", looks=[{"kind": "reading", "text": "x", "with": "umi"}])
+        self.assert_same(aid, output([text, told("p1", "insertion", "Ana", "mi")]))
+        self.assert_different(aid, output([text]), 'p1: the insertion by Ana of "mi" is lost')
+        page = word_file(p(changed("ins", "Ana", code("PAGE") + mark("separate")) + r("3") + mark("end")))
+        self.assert_same(page, output([para("p1", "3", fields=[{"code": "PAGE", "text": "3"}]), told("p1", "insertion", "Ana")]))
+        for content in (changed("moveFrom", "Ana", r("c")) + changed("moveTo", "Ana", r("b")), changed("moveTo", "Ana", r("b")) + changed("moveFrom", "Ana", r("c"))):
+            for words in ("bc", "cb"):
+                self.assert_same(word_file(p(content)), output([para("p1", "b"), told("p1", "move", "Ana", words)]))
+
     def test_notes_that_nobody_refers_to(self) -> None:
         notes = f'<w:footnote w:type="separator" w:id="0">{p(r("abc"))}</w:footnote><w:footnote w:id="7">{p(r("lonely"))}</w:footnote>'
         files = word_file(p(r("a")), (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", notes)})

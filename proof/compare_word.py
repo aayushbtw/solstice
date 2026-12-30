@@ -750,8 +750,8 @@ class Comparison:
                     told_move = self.changes.pop((place, "move", author), None)
                     text = "".join(told_move.texts) if told_move else ""
                     hits = [(kind, group) for kind, group in groups if told_move and matches(group.words.parts, text, self.budget)]
-                    both = [part for _, group in groups for part in group.words.parts]
-                    if told_move and not hits and matches(both, text, self.budget):
+                    both = [[part for _, group in order for part in group.words.parts] for order in (groups, groups[::-1])]
+                    if told_move and not hits and any(matches(parts, text, self.budget) for parts in both):
                         hits = groups
                     if told_move and not hits:
                         self.find_fault(place, f"the moved text is different: {differ(first_reading(groups[0][1].words.parts), text)}")

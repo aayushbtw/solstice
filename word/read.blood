@@ -36,6 +36,15 @@ struct Draft {
     list_level: Option<u64> = .None
     mark: RunLook = RunLook {}
     is_mark_deleted: bool = false
+    /// Whether all its text is deleted or moved away, so that it goes only to `changes`.
+    is_deleted: bool = false
+    /// The changes of the paragraph mark.
+    ends: Vec<Tracked> = []
+    changes: Vec<FoundChange> = []
+    /// The changes that got the last text.
+    growing: Vec<u64> = []
+    /// How many open changes are around a whole reading aid, and not in it.
+    changes_around: u64 = 0
     /// Whether a section ends with it.
     has_section: bool = false
     is_searched: bool = true
@@ -76,12 +85,13 @@ fn Draft.words(d: Draft, from: u64) -> str {
     out
 }
 
-struct PartScan { map: FieldMap, sections: PageSections, notes: NoteScan }
+struct PartScan { map: FieldMap, sections: PageSections, notes: NoteScan, links: ChangeLinks }
 
 fn PartScan.read(part: str, move data: Vec<u8>) -> PartScan fails { solstice.Fault } {
     let fields = FieldScan {}
     let sections = PageSections {}
     let notes = NoteScan {}
+    let changes = ChangeScan {}
     let reader = solstice.Reader.new(part, move data)?
     while true {
         match reader.next()? {
@@ -90,9 +100,11 @@ fn PartScan.read(part: str, move data: Vec<u8>) -> PartScan fails { solstice.Fau
                 if fields.scopes.len() == 1 { sections.open(reader) }
                 fields.open(reader)
                 notes.open(reader, fields, sections.number())
+                changes.open(reader, fields)
             },
             .Close => {
                 notes.close(reader, fields)
+                changes.close(reader, fields)
                 fields.close(reader)
                 sections.close(reader)
             },
@@ -100,11 +112,11 @@ fn PartScan.read(part: str, move data: Vec<u8>) -> PartScan fails { solstice.Fau
         }
     }
     if sections.is_open { sections.end_section() }
-    PartScan { map: fields.finish(), sections, notes }
+    PartScan { map: fields.finish(), sections, notes, links: changes.links }
 }
 
 /// A part that is read after its scan. `scan` is its place among the scans, and `head` is the block that comes before its text.
-struct StoryPart { index: u64, scan: u64, section: solstice.Section, map: FieldMap, is_edited: bool, head: Option<solstice.Body> = .None }
+struct StoryPart { index: u64, scan: u64, section: solstice.Section, map: FieldMap, links: ChangeLinks = ChangeLinks {}, is_edited: bool, head: Option<solstice.Body> = .None }
 
 /// What the scans of all parts found together. It moves from story to story. `sections` are the parts in the order of the scans.
 struct Index {
@@ -143,9 +155,9 @@ fn scan_parts(file: solstice.Opened) -> (Index, std.VecDeque<StoryPart>) fails {
     let edited = edited_parts(file)?
     let main = file.roots[0].index
     let settings = PageSettings.read(file)?
-    let PartScan { map, sections, notes } = PartScan.read(file.main, file.package.read_xml(main)?)?
+    let PartScan { map, sections, notes, links } = PartScan.read(file.main, file.package.read_xml(main)?)?
     let scan = x.add(.Main, mut map, notes)
-    parts.push_back(StoryPart { index: main, scan, section: .Main, map, is_edited: true })
+    parts.push_back(StoryPart { index: main, scan, section: .Main, map, links, is_edited: true })
     for header in headers_of(file, sections, settings.has_even_pages)? { parts.push_back(scan_part(file, mut x, header.index, edited, .Some(header.body.clone()))?) }
     let before: std.VecDeque<StoryPart> = std.VecDeque.new()
     for kind in ["footnotes", "endnotes", "comments"] {
@@ -161,9 +173,9 @@ fn scan_parts(file: solstice.Opened) -> (Index, std.VecDeque<StoryPart>) fails {
 fn scan_part(file: solstice.Opened, mut x: Index, index: u64, edited: Vec<u64>, head: Option<solstice.Body>) -> StoryPart fails { solstice.Fault } {
     let part = file.package.name(index)
     let section = section_of(part)
-    let PartScan { map, notes, .. } = PartScan.read(part, file.package.read_xml(index)?)?
+    let PartScan { map, notes, links, .. } = PartScan.read(part, file.package.read_xml(index)?)?
     let scan = x.add(section, mut map, notes)
-    StoryPart { index, scan, section, map, is_edited: edited.contains(index), head: head.clone() }
+    StoryPart { index, scan, section, map, links, is_edited: edited.contains(index), head: head.clone() }
 }
 
 fn is_note_part(file: solstice.Opened, root: solstice.Root) -> bool { root.space is .Word && note_kind(root.local) is .Some(_) && !is_building_block("/${solstice.same_name(file.package.name(root.index))}") }
@@ -212,7 +224,7 @@ priv fn searched_in(part: str, move data: Vec<u8>) -> Vec<Searched> fails { sols
 }
 
 fn ReadStory.new(file: solstice.Opened, move story: StoryPart, move styles: Styles, move labels: Labels, move survey: solstice.Survey, move index: Index) -> ReadStory fails { solstice.Fault } {
-    let StoryPart { index: at, scan, section, map, is_edited, head } = story
+    let StoryPart { index: at, scan, section, map, links, is_edited, head } = story
     let part = file.package.name(at)
     let data = file.package.read_xml(at)?
     let searched = if is_edited { searched_in(part, data.clone())? } else { [] }
@@ -223,7 +235,7 @@ fn ReadStory.new(file: solstice.Opened, move story: StoryPart, move styles: Styl
     labels.start_story(map.numbers_lists)
     let s = ReadStory {
         part, section, index, reader, styles, targets, map, searched, held_bytes, labels, notes,
-        changes: Changes.new(file, at)?,
+        changes: Changes { links },
         survey, queue: std.VecDeque.new(),
     }
     if head is .Some(body) { s.queue.push_back(solstice.Passage { block: solstice.Block { body } }) }
@@ -245,6 +257,7 @@ fn ReadStory.next(mut s: ReadStory) -> solstice.Event fails { solstice.Fault } {
             if s.reader.repeats() { s.copied_tables += 1 }
         }
     }
+    s.changes.follow(event, s.reader)
     event
 }
 
@@ -309,15 +322,14 @@ fn ReadStory.read_block(mut s: ReadStory, depth: u64) -> bool fails { solstice.F
 fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.Fault } {
     match meaning {
         .Through | .Control | .Content => return true,
-        .Insertion => {
-            s.name_insertion()
+        .Insertion | .Deletion => {
+            s.open_change()
             return true
         },
         .Branch => {
             if !s.reader.repeats() { return true }
             s.read_copy()?
         },
-        .Deletion => s.read_deletion()?,
         .CommentMark | .NoteMark => s.read_note()?,
         .Table => s.read_table()?,
         .Scope => s.read_item()?,
@@ -332,10 +344,19 @@ fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.
 
 fn ReadStory.read_paragraph(mut s: ReadStory) fails { solstice.Fault } {
     s.draft.number = s.paragraphs
+    s.draft.is_deleted = s.changes.take_away()
+    s.draft.is_mark_deleted = s.draft.is_deleted
+    // A change around whole paragraphs is told for each of them, also for an empty one.
+    s.add_to_changes("")
     s.read_inside()?
     s.label_paragraph()
     let looks = s.close_text()
+    let changes = s.take_changes()?
     let draft = std.mem.replace(mut s.draft, Draft {})
+    if draft.is_deleted {
+        draft.fragments.clear()
+        draft.is_searched = true
+    }
     draft.looks.append_move(looks)
     for fragment in draft.fragments {
         for wrap in fragment.wraps { s.wraps[wrap].is_printed = true }
@@ -351,6 +372,7 @@ fn ReadStory.read_paragraph(mut s: ReadStory) fails { solstice.Fault } {
     let block = solstice.Block { at: .Some(s.place(draft.number)), is_searched: draft.is_searched, body: .Paragraph(paragraph) }
     let after = std.mem.take(mut draft.after)
     if s.held_bytes is .None { after.append_move(s.index.take(s.notes.part, s.paragraphs)) } else { s.count_bytes(bytes)? }
+    after.append_move(changes)
     s.queue.push_back(solstice.Passage { block, after })
 }
 
@@ -394,6 +416,9 @@ fn ReadStory.read_inline(mut s: ReadStory) fails { solstice.Fault } {
         .SimpleField => s.read_wrap(s.code_wrap(at, s.reader.tag().attr(.Word, "instr").to_owned()))?,
         .Link => s.read_wrap(s.element_wrap(at))?,
         .Ruby => s.read_ruby()?,
+        .Deletion => s.read_deletion()?,
+        .Named if s.draft.is_deleted && s.reader.tag().local == "delText" => s.read_text()?,
+        .Named if s.draft.is_deleted && s.reader.tag().local == "delInstrText" => s.read_code()?,
         _ => if s.enter(meaning)? { s.read_inside()? },
     }
     if splits { s.draft.end_text() }
@@ -415,10 +440,20 @@ fn ReadStory.stretch_at(mut s: ReadStory, at: u64) -> u64 {
     s.searched[s.next_searched].stretch
 }
 
+/// The scan for fields ignores deleted text.
+fn ReadStory.is_in_code(mut s: ReadStory, at: u64) -> bool {
+    let field = s.map.advance_to(at, s.scope)
+    !s.draft.is_deleted && s.map.is_code(field, at)
+}
+
+fn ReadStory.leave_code(mut s: ReadStory) fails { solstice.Fault } {
+    s.add_to_changes("")
+    s.leave_out(CODE_REASON)?
+}
+
 fn ReadStory.read_text(mut s: ReadStory) fails { solstice.Fault } {
     let at = s.reader.span().start
-    let field = s.map.advance_to(at, s.scope)
-    if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
+    if s.is_in_code(at) { return s.leave_code()? }
     let stretch = s.stretch_at(at)
     let keeps = s.reader.keeps_space()
     let text = ""
@@ -446,9 +481,7 @@ fn ReadStory.write_text(mut s: ReadStory, text: str, stretch: u64) {
 }
 
 fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
-    let at = s.reader.span().start
-    let field = s.map.advance_to(at, s.scope)
-    if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
+    if s.is_in_code(s.reader.span().start) { return s.leave_code()? }
     s.write(character_of(s.reader.tag().local))
     s.draft.stretch = .None
     let depth = s.reader.depth()
@@ -456,6 +489,8 @@ fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
 }
 
 fn ReadStory.write(mut s: ReadStory, text: str) {
+    s.add_to_changes(text)
+    if s.draft.is_deleted { return }
     let at = s.reader.span().start
     let field = s.map.advance_to(at, s.scope)
     let wraps = s.wraps_at(at, field)
@@ -476,21 +511,23 @@ fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
     s.draft.in_ruby = true
     let reading = ""
     while s.next_open(depth)? {
-        if s.reader.tag().named(.Word, "rt") {
+        if s.reader.tag().named(.Word, "rt") && !s.draft.is_deleted {
             if is_inner || s.in_comment() {
                 s.leave_out(if is_inner { INNER_REASON } else { solstice.powerpoint.COMMENT_LOOK_REASON })?
                 continue
             }
-            let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone(), in_ruby: true })
+            let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone(), in_ruby: true, changes_around: s.changes.open.len() })
             s.read_inside()?
             outer.has_reading_look = outer.has_reading_look || !s.close_text().is_empty()
             for f in s.draft.fragments {
                 if f.inline is .NoteMark { .. } { outer.fragments.push(f.clone()) }
             }
+            for change in mut s.draft.changes { change.end = .None }
+            outer.changes.append_move(std.mem.take(mut s.draft.changes))
             reading.push(s.draft.words(0))
             outer.is_searched = outer.is_searched && s.draft.is_searched
             s.draft = outer
-        } else if s.reader.tag().named(.Word, "rubyBase") {
+        } else if meaning_of(s.reader.tag()) is .RubyPart {
             s.read_inside()?
         } else {
             s.read_property()?
@@ -508,9 +545,11 @@ fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
         .Drawn => return s.read_drawing()?,
         .Unknown => return s.leave_out(UNKNOWN_REASON)?,
         .Branch if s.reader.repeats() => return s.read_copy()?,
-        .ControlProperties | .Properties | .Marker | .Branch => {},
+        .ControlProperties | .Properties | .Branch => {},
+        .Marker if starts_changed_control(tag.local) => s.changes.formatting += 1,
         .Setting => s.keep_setting(),
         .Look => s.keep_look(),
+        .Marker => {},
         .Character if s.reader.inside(1, .Word, "tabs") => {},
         _ => return s.leave_out(PLACE_REASON)?,
     }

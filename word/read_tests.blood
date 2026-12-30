@@ -88,7 +88,7 @@ test "text joins across what Word does not show and is split where edit finds no
     assert_reads([
         (p("${r("red")}<w:proofErr/><w:bookmarkStart w:name=\"a\"/>${r("gate")}"), "p1 redgate", ""),
         (p("${r("a")}<w:smartTag><w:smartTagPr/>${r("b")}</w:smartTag><w:customXml>${r("c")}</w:customXml><w:sdt><w:sdtPr><w:alias/></w:sdtPr><w:sdtContent>${r("d")}</w:sdtContent></w:sdt>"), "p1 abcd", ""),
-        (p("${r("a")}$gone${r("b")}<w:ins>${r("c")}</w:ins>"), "p1 abc", "w:del 1 3, w:ins 1 0"),
+        (p("${r("a")}$gone${r("b")}<w:ins>${r("c")}</w:ins>"), "p1 abc", ""),
         (p("<w:r><w:t>a</w:t><w:tab/><w:ptab/><w:br w:type=\"page\"/><w:cr/><w:noBreakHyphen/><w:softHyphen/><w:t>\u{A0}b</w:t></w:r>"), "p1 a\t\t\n\n\u{2011}\u{AD}\u{A0}b", ""),
         (p("<w:r><w:t>a</w:t><w:footnoteReference w:id=\"1\"/><w:t>b</w:t></w:r>"), "p1 a|b", "w:footnoteReference 1 0"),
         (p("<w:r><w:t>a</w:t><w:sym w:font=\"Symbol\" w:char=\"F0B7\"/><w:t>b</w:t></w:r>"), "p1 a|b", "w:sym 1 0"),
@@ -122,7 +122,7 @@ test "a field that begins where read does not look hides the later text from edi
     assert_reads([
         (p("${r("a")}$copy${r("c")}"), "p1 a|b|c (not searched)", "mc:Fallback 1 0"),
         (p("$bound${r("a")}"), "p1 a", "w:instrText 1 4"), (p("<m:oMath>$BEGIN</m:oMath>${r("a")}"), "p1 a", "m:oMath 1 0"),
-        (p("<w14:conflictDel>$BEGIN</w14:conflictDel>${r("a")}"), "p1 a (not searched)", "w14:conflictDel 1 0"),
+        (p("<w14:conflictDel>$BEGIN</w14:conflictDel>${r("a")}"), "p1 a (not searched)", ""),
         ("${p(r("a"))}${p("$BEGIN<w:r><w:tab/></w:r>")}", "p1 a\np2 \t", ""),
     ])?
 }
@@ -151,11 +151,8 @@ test "styles of two types can share an id" {
 test "every paragraph of the file counts, also in text boxes that are stored twice, tables and deletions" {
     let table = "<w:tbl><w:tr><w:tc>${p(r("a"))}<w:tbl><w:tr><w:tc>${p("")}</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>"
     let got = read_body("${p("${r("one")}${box(p(r("in")))}")}$table<w:del>${p("")}</w:del><w:sdt><w:sdtContent>${p(r("eight"))}</w:sdtContent></w:sdt>${p("${r("x")}<w:ins><w:r><w:t>y</w:t></w:r></w:ins>")}")?
-    assert got.lines == ["p1 one", "t1", "p4 a", "t2", "p7 eight", "p8 xy"]
-    assert got.named == [
-        "w:drawing 1 2", "mc:Fallback 1 2",
-        "w:del 1 0", "w:ins 1 0",
-    ]
+    assert got.lines == ["p1 one", "t1", "p4 a", "t2", "p6 ", "p7 eight", "p8 xy"]
+    assert got.named == ["w:drawing 1 2", "mc:Fallback 1 2"]
     std.r#test.assert_eq_str("extent", got.survey.extent, "p1 to p8")
     std.r#test.assert_eq("tables", got.survey.holds[0].count, 2)
     let checked = solstice.check("in", word_file("${p("${r("one")}${box(p(r("in")))}")}$table<w:del>${p("")}</w:del>${p("")}${p("<w:ins>${r("y")}</w:ins>")}", [])?)
@@ -194,7 +191,7 @@ test "a field that is never closed loses no text" {
         (p("$BEGIN${field_with("PAGE", r("1"))}${r("b")}"), "p1 {PAGE 1}b (not searched)", "w:instrText 1 4"),
         (p("$SEPARATE$END${r("a")}$SEPARATE$BEGIN$SEPARATE$SEPARATE${r("b")}"), "p1 a|b", ""),
         (p("${box(p("$BEGIN${code("PAGE")}"))}${r("a")}"), "p1 a", "w:drawing 1 4, mc:Fallback 1 4"),
-        (p("<w:del>$BEGIN</w:del>${r("a")}"), "p1 a", "w:del 1 0"),
+        (p("<w:del>$BEGIN</w:del>${r("a")}"), "p1 a", ""),
         ("${p("$BEGIN${code("REF")}$SEPARATE${r("a")}")}<w:tbl><w:tr><w:tc>${p("${r("b")}$END")}</w:tc></w:tr></w:tbl>${p(r("c"))}", "p1 {REF a}\nt1\np2 {REF b}\np3 c", "w:instrText 1 3"),
     ])?
 }
@@ -277,14 +274,11 @@ test "a reading aid is named with the text below it" {
 
 test "each kind of content that is not read yet is named with its reason" {
     let run: fn(str) -> str = { inner => p("<w:r>$inner</w:r>") }
-    let look: fn(str) -> str = { inner => p("<w:r><w:rPr>$inner</w:rPr><w:t>a</w:t></w:r>") }
     let control: fn(str) -> str = { inner => p("<w:sdt><w:sdtPr>$inner</w:sdtPr><w:sdtContent>${r("a")}</w:sdtContent></w:sdt>") }
     for (body, element, words) in [
         ("<w:tr/>", "w:tr", "in this place"),
         (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:p", "does not define the list"),
         (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the comment"),
-        ("<w:ins>${p("")}</w:ins>", "w:ins", "tracked changes"), (p("<w:moveTo/>"), "w:moveTo", "tracked changes"), (p("<w:moveFrom/>"), "w:moveFrom", "tracked changes"), (p("<w14:conflictDel/>"), "w14:conflictDel", "tracked changes"),
-        (p("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"), "w:del", "tracked changes"), (look("<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"), "w:rPrChange", "tracked changes"), ("<w:sectPr><w:sectPrChange/></w:sectPr>", "w:sectPrChange", "tracked changes"),
         (run("<w:drawing/>"), "w:drawing", "drawings"), (run("<w:pict/>"), "w:pict", "drawings"), (run("<w:object/>"), "w:object", "drawings"), (run("<w14:contentPart/>"), "w14:contentPart", "drawings"), ("<w:background/>", "w:background", "drawings"),
         (run("<w:sym/>"), "w:sym", "symbols"), (p("<m:oMath/>"), "m:oMath", "equations"), ("<m:oMathPara/>", "m:oMathPara", "equations"), (control("<w:dropDownList/>"), "w:dropDownList", "choices"), (control("<w:comboBox/>"), "w:comboBox", "choices"), (run("<w:control/>"), "w:control", "form fields"),
         ("<w:altChunk/>", "w:altChunk", "imports"), (p("<w:subDoc/>"), "w:subDoc", "subdocuments"), (run("<w:pgNum/>"), "w:pgNum", "page numbers and dates"), (run("<w:yearLong/>"), "w:yearLong", "page numbers and dates"),

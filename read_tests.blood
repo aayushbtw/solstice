@@ -37,10 +37,11 @@ const WORD_JSON: str = """
 
 const TIDE_TEXT: str = """
     <!-- solstice read tide.docx: Word document, all of p1 to p4 -->
-    <!-- not checked: word/document.xml: w:del, 1 time, 3 characters: Solstice does not read tracked changes in Word files yet. -->
+    <!-- the file holds: 1 tracked change -->
     <!-- not checked: word/document.xml: w:instrText, 2 times, 10 characters: Solstice prints the name and the stored result of a field, not its whole code. -->
     # Low tide <!-- p1 -->
     See [the plan](#p1) on page 3.<br>1 < 2 <!-- p2, field PAGE "3" -->
+    <!-- change in p2: deleted "old" before "1" -->
     Kite 4 <!-- p3, field TOC -->
     now <!-- p4 -->
 
@@ -48,14 +49,15 @@ const TIDE_TEXT: str = """
 
 const TIDE_JSON: str = """
     {"schema": 1, "file": "tide.docx", "exit": 0, "format": "word",
-    "places": ["p1:p4"], "shown": ["p1:p4"], "next": "", "holds": {},
+    "places": ["p1:p4"], "shown": ["p1:p4"], "next": "", "holds": {"tracked_changes": 1},
     "blocks": [
     {"at": "p1", "type": "heading", "level": 1, "text": "Low tide"},
     {"at": "p2", "type": "paragraph", "text": "See the plan on page 3.\\n1 < 2", "links": [{"text": "the plan", "to": "#p1"}], "fields": [{"code": "PAGE", "text": "3"}]},
+    {"type": "change", "on": "p2", "kind": "deletion", "text": "old", "before": "1", "edit": false},
     {"at": "p3", "type": "paragraph", "text": "Kite 4", "fields": [{"code": "TOC", "text": "Kite 4"}]},
     {"at": "p4", "type": "paragraph", "text": "now", "edit": false}
     ],
-    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:del", "count": 1, "characters": 3, "reason": "Solstice does not read tracked changes in Word files yet."}, {"part": "word/document.xml", "element": "w:instrText", "count": 2, "characters": 10, "reason": "Solstice prints the name and the stored result of a field, not its whole code."}]}
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:instrText", "count": 2, "characters": 10, "reason": "Solstice prints the name and the stored result of a field, not its whole code."}]}
 
     """
 

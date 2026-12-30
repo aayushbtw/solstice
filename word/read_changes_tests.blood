@@ -129,3 +129,152 @@ test "the looks in a table count for its size, and a long font name is cut" {
     let got = try { let _ = read_file(file)?; "" } catch { solstice.Fault { part, why, .. } => "$part: $why" }
     std.r#test.assert_eq_str("size", got, "word/document.xml: One table takes more than 67108864 bytes with its texts, links and inner tables. Solstice stopped at t1.")
 }
+
+/// A change element of a person around content or in properties.
+priv fn by(element: str, who: str, inner: str) -> str { "<w:$element w:author=\"$who\" w:date=\"2026-05-02\">$inner</w:$element>" }
+
+priv fn gone(text: str) -> str { "<w:r><w:delText$KEEP>$text</w:delText></w:r>" }
+
+/// The properties of a paragraph with a changed mark.
+priv fn mark(element: str, who: str) -> str { "<w:pPr><w:rPr>${by(element, who, "")}</w:rPr></w:pPr>" }
+
+/// Content in the range of a move. `side` is moveFrom or moveTo.
+priv fn moving(side: str, name: str, inner: str) -> str { "<w:${side}RangeStart w:id=\"1\" w:name=\"$name\"/>$inner<w:${side}RangeEnd w:id=\"1\"/>" }
+
+const CHANGE_JSON: str = "{\"type\": \"change\", "
+
+/// Checks for each body the Markdown, what the JSON says in each change, and what the file holds and names.
+priv fn assert_changes(parts: Vec<(str, str)>, cases: Vec<(str, str, str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (body, markdown, json, survey) in cases {
+        let got = read_pages(noted(body, parts)?)?
+        std.r#test.assert_eq_str(body, got.markdown, markdown)
+        let changes = [l[CHANGE_JSON.len()..(std.text.rfind(l, ", \"edit\"") ?? 0)].clone() for l in got.json.lines() if l.starts_with(CHANGE_JSON)]
+        std.r#test.assert_eq_str("JSON of $body", std.text.join(changes, "\n"), json)
+        std.r#test.assert_eq_str("survey of $body", "${holds_of(got.survey)}; ${named_of(got.survey)}", survey)
+    }
+}
+
+test "insertions and deletions are told after their paragraph, and neighbours by the same person are one change" {
+    assert_changes([], [
+        (p("${r("a ")}${by("ins", "Ana", r("b c"))}${r(" d")}"), "ab cd <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b c\" before \"d\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b c\", \"before\": \"d\"", "1 tracked changes; "),
+        (p("${r("a")}${by("del", "Ben", gone("old text"))}${r(" of rope")}"), "aof rope <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"old text\" before \"of\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"old text\", \"before\": \"of\"", "1 tracked changes; "),
+        (p("${r("a")}${by("ins", "Ana", r("b"))}<w:proofErr/>${by("ins", "Ana", "${r("c")}${r("d")}")}${by("del", "Ana", gone("e"))}<w:bookmarkStart w:name=\"x\"/>${by("del", "Ana", gone("f"))}${by("del", "Ben", gone("g"))}"), "abcd <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"bcd\" -->\n<!-- change in p1 by Ana, 2026-05-02: deleted \"ef\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"g\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"bcd\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"ef\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"g\"", "3 tracked changes; "),
+        (p("${by("ins", "Ana", r("a"))}${r("b")}${by("ins", "Ana", r("c"))}"), "abc <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"a\" before \"bc\" -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"bc\"\n\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"c\"", "2 tracked changes; "),
+    ])?
+}
+
+test "text that one person inserted and another deleted is told as both" {
+    assert_changes([], [
+        (p("${by("ins", "Ana", "${r("a")}${by("del", "Ben", gone("old"))}${r("b")}")}${r("c")}"), "abc <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"a\" before \"bc\" -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"old\" before \"bc\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"old\" before \"bc\" -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b\" before \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"bc\"\n\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"old\", \"before\": \"bc\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"old\", \"before\": \"bc\"\n\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\", \"before\": \"c\"", "4 tracked changes; "),
+    ])?
+}
+
+test "a deletion has its tabs, breaks and hyphens, and conflicts between copies are changes too" {
+    assert_changes([], [
+        (p("${r("a")}${by("del", "Ben", "<w:r><w:delText>x</w:delText><w:tab/><w:br/><w:t>y</w:t><w:noBreakHyphen/></w:r>")}"), "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"x\t y\u{2011}\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"x\\t\\ny\\u2011\"", "1 tracked changes; "),
+        (p("<w:ins>${r("a")}</w:ins><w14:conflictIns w:author=\"Ana\">${r("b")}</w14:conflictIns><w14:conflictDel w:author=\"Ana\">${gone("c")}</w14:conflictDel>"), "ab <!-- p1 -->\n<!-- change in p1: inserted \"a\" before \"b\" -->\n<!-- change in p1 by Ana: inserted \"b\" -->\n<!-- change in p1 by Ana: deleted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"text\": \"a\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"text\": \"b\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ana\", \"text\": \"c\"", "3 tracked changes; "),
+        (p("${r("a")}${gone("stray")}"), "a <!-- p1 -->\n", "", "; document.xml w:delText 1 5"),
+    ])?
+}
+
+test "a changed paragraph end is one change with the text before it, and names the paragraph that Word joins" {
+    assert_changes([], [
+        ("${p("${mark("del", "Ben")}${by("del", "Ben", gone("All of it."))}")}${p(r("next"))}", "<!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"All of it.\" and the end of the paragraph, so Word joins p1 with p2 -->\nnext <!-- p2 -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"All of it.\", \"paragraph_end\": true, \"joined_with\": \"p2\"", "1 tracked changes; "),
+        ("${p("${mark("ins", "Ana")}${r("a")}${by("ins", "Ana", r("b"))}")}${p(mark("ins", "Ana"))}${p("${mark("ins", "Ben")}${by("ins", "Ana", r("c"))}")}", "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b\" and the end of the paragraph -->\n<!-- p2 -->\n<!-- change in p2 by Ana, 2026-05-02: inserted the end of the paragraph -->\nc <!-- p3 -->\n<!-- change in p3 by Ana, 2026-05-02: inserted \"c\" -->\n<!-- change in p3 by Ben, 2026-05-02: inserted the end of the paragraph -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\", \"paragraph_end\": true\n\"on\": \"p2\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"paragraph_end\": true\n\"on\": \"p3\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"c\"\n\"on\": \"p3\", \"kind\": \"insertion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"paragraph_end\": true", "4 tracked changes; "),
+        ("${p("${mark("del", "Ben")}${r("a")}")}${p("${mark("del", "Ben")}${r("b")}${by("del", "Ben", gone("c"))}")}${p(r("d"))}", "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted the end of the paragraph, so Word joins p1 with p2 -->\nb <!-- p2 -->\n<!-- change in p2 by Ben, 2026-05-02: deleted \"c\" and the end of the paragraph, so Word joins p2 with p3 -->\nd <!-- p3 -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"paragraph_end\": true, \"joined_with\": \"p2\"\n\"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\", \"paragraph_end\": true, \"joined_with\": \"p3\"", "2 tracked changes; "),
+        ("${p("${mark("del", "Ben")}${r("a")}")}${table_with([row_of([p("${mark("del", "Ben")}${r("b")}")]), row_of([p(r("c"))])])}${p(r("d"))}", "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted the end of the paragraph -->\n<!-- table t1, all 2 rows -->\n| b |\n| --- |\n| c |\n<!-- change in p2 by Ben, 2026-05-02: deleted the end of the paragraph -->\nd <!-- p4 -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"paragraph_end\": true\n\"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"paragraph_end\": true", "1 tables, 2 tracked changes; "),
+        ("${p("${mark("del", "Ben")}${r("a")}")}<w:sdt><w:sdtContent>${p(r("b"))}</w:sdtContent></w:sdt>", "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted the end of the paragraph, so Word joins p1 with p2 -->\nb <!-- p2 -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"paragraph_end\": true, \"joined_with\": \"p2\"", "1 tracked changes; "),
+    ])?
+}
+
+test "a move names its other end, but not when the file has only one end or uses the name again" {
+    assert_changes([], [
+        ("${p("${r("a ")}${moving("moveFrom", "m1", by("moveFrom", "Ana", r("the boat")))}${r(" b")}")}${p(r("c"))}${p("${moving("moveTo", "m1", by("moveTo", "Ana", r("the boat")))}${r(" d")}")}", "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"the boat\" before \"b\" to p3 -->\nc <!-- p2 -->\nthe boatd <!-- p3 -->\n<!-- change in p3 by Ana, 2026-05-02: moved \"the boat\" before \"d\" here from p1 -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"the boat\", \"before\": \"b\", \"to\": \"p3\"\n\"on\": \"p3\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"the boat\", \"before\": \"d\", \"from\": \"p1\"", "1 tracked changes; "),
+        (p("${moving("moveFrom", "m1", by("moveFrom", "Ana", r("a")))}${r("b")}"), "b <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"a\" before \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"b\"", "1 tracked changes; "),
+        (p("${moving("moveTo", "m1", by("moveTo", "Ana", r("a")))}${r("b")}"), "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"a\" before \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"b\"", "1 tracked changes; "),
+        ("${p(moving("moveFrom", "m1", by("moveFrom", "Ana", r("a"))))}${p(moving("moveTo", "m1", by("moveTo", "Ana", r("a"))))}${p(moving("moveTo", "m1", by("moveTo", "Ana", r("a"))))}", "<!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"a\" -->\na <!-- p2 -->\n<!-- change in p2 by Ana, 2026-05-02: moved \"a\" -->\na <!-- p3 -->\n<!-- change in p3 by Ana, 2026-05-02: moved \"a\" -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\"\n\"on\": \"p2\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\"\n\"on\": \"p3\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\"", "1 tracked changes; "),
+        ("${moving("moveFrom", "m1", p("${mark("moveFrom", "Ana")}${by("moveFrom", "Ana", r("a"))}"))}${p(r("b"))}${moving("moveTo", "m1", p("${mark("moveTo", "Ana")}${by("moveTo", "Ana", r("a"))}"))}", "<!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"a\" and the end of the paragraph to p3 -->\nb <!-- p2 -->\na <!-- p3 -->\n<!-- change in p3 by Ana, 2026-05-02: moved \"a\" and the end of the paragraph here from p1 -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"paragraph_end\": true, \"to\": \"p3\"\n\"on\": \"p3\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"paragraph_end\": true, \"from\": \"p1\"", "1 tracked changes; "),
+        (p("${by("moveFrom", "Ana", r("a"))}${by("moveTo", "Ana", r("b"))}"), "b <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"a\" before \"b\" -->\n<!-- change in p1 by Ana, 2026-05-02: moved \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"move\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\"", "1 tracked changes; "),
+    ])?
+}
+
+test "changed rows and cells are told before the changes in their text" {
+    assert_changes([], [
+        ("<w:tbl><w:tr><w:trPr>${by("ins", "Ana", "")}</w:trPr><w:tc>${p(r("a"))}</w:tc></w:tr><w:tr><w:trPr>${by("del", "Ben", "")}</w:trPr><w:tc>${p("${mark("del", "Ben")}${by("del", "Ben", gone("b"))}")}</w:tc></w:tr></w:tbl>", "<!-- table t1, all 2 rows -->\n| a |\n| --- |\n| |\n<!-- change in t1!1 by Ana, 2026-05-02: inserted the row -->\n<!-- change in t1!2 by Ben, 2026-05-02: deleted the row -->\n<!-- change in p2 by Ben, 2026-05-02: deleted \"b\" and the end of the paragraph -->\n", "\"on\": \"t1!1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\"\n\"on\": \"t1!2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\"\n\"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"b\", \"paragraph_end\": true", "1 tables, 3 tracked changes; "),
+        ("<w:tbl><w:tr><w:tc>${p(r("a"))}</w:tc><w:tc><w:tcPr>${by("cellIns", "Ana", "")}</w:tcPr>${p("${r("b")}${by("ins", "Ana", r("c"))}")}</w:tc><w:tc><w:tcPr>${by("cellDel", "Ben", "")}</w:tcPr>${p(r("d"))}</w:tc></w:tr></w:tbl>", "<!-- table t1, all 1 row -->\n| a | bc | d |\n| --- | --- | --- |\n<!-- change in t1!B1 by Ana, 2026-05-02: inserted the cell -->\n<!-- change in t1!C1 by Ben, 2026-05-02: deleted the cell -->\n<!-- change in p2 by Ana, 2026-05-02: inserted \"c\" -->\n", "\"on\": \"t1!B1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\"\n\"on\": \"t1!C1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\"\n\"on\": \"p2\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"c\"", "1 tables, 3 tracked changes; "),
+    ])?
+}
+
+test "changes around whole paragraphs, rows and tables are told for each paragraph" {
+    assert_changes([], [
+        ("${by("ins", "Ana", "${p(r("a"))}${p("")}")}<w:tbl>${by("ins", "Ana", row_of([p("${r("b")}${by("del", "Ben", gone("c"))}")]))}</w:tbl>", "a <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"a\" -->\n<!-- p2 -->\n<!-- change in p2 by Ana, 2026-05-02: inserted -->\n<!-- table t1, all 1 row -->\n| b |\n| --- |\n<!-- change in p3 by Ana, 2026-05-02: inserted \"b\" -->\n<!-- change in p3 by Ana, 2026-05-02: inserted \"c\" -->\n<!-- change in p3 by Ben, 2026-05-02: deleted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"a\"\n\"on\": \"p2\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\"\n\"on\": \"p3\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\"\n\"on\": \"p3\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"c\"\n\"on\": \"p3\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\"", "1 tables, 5 tracked changes; "),
+        ("${by("del", "Ben", "${p(gone("a"))}${p("")}")}${p(r("b"))}${by("del", "Ben", table_with([row_of([p(r("c"))])]))}", "<!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"a\" -->\n<!-- p2 -->\n<!-- change in p2 by Ben, 2026-05-02: deleted -->\nb <!-- p3 -->\n<!-- table t1, all 1 row -->\n| |\n| --- |\n<!-- change in p4 by Ben, 2026-05-02: deleted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"a\"\n\"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\"\n\"on\": \"p4\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\"", "1 tables, 3 tracked changes; "),
+    ])?
+}
+
+test "changes in headers, notes and comments follow their text" {
+    assert_changes([("footnotes", footnote("1", p("${r("one ")}${by("del", "Ben", gone("two"))}${r("three")}"))), ("header1", p("${r("top")}${by("ins", "Ana", r("most"))}")), ("comments", "<w:comment w:id=\"1\" w:author=\"Cy\">${p("${r("why")}${by("ins", "Ana", r(" not"))}")}</w:comment>")], [
+        ("${p("${r("a")}${to_foot("1")}${to_comment("1")}")}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header1\"/></w:sectPr>", "a[^1] <!-- p1 -->\n[^1]: onethree <!-- footnotes.p1 -->\n<!-- change in footnotes.p1 by Ben, 2026-05-02: deleted \"two\" before \"three\" -->\n<!-- comment on p1 by Cy: whynot -->\n<!-- change in comments.p1 by Ana, 2026-05-02: inserted \"not\" -->\n<!-- page header, all pages -->\ntopmost <!-- header1.p1 -->\n<!-- change in header1.p1 by Ana, 2026-05-02: inserted \"most\" -->\n", "\"on\": \"footnotes.p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"two\", \"before\": \"three\"\n\"on\": \"comments.p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"not\"\n\"on\": \"header1.p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"most\"", "1 footnotes, 3 tracked changes, 1 comments, 1 headers; "),
+    ])?
+}
+
+test "changes in links, content controls and reading aids are told" {
+    assert_changes([], [
+        (p("${link_to("r:id=\"web\"", "${r("a")}${by("ins", "Ana", r("b"))}${by("del", "Ben", gone("c"))}")}<w:sdt><w:sdtContent>${by("ins", "Ana", r("d"))}</w:sdtContent></w:sdt>"), "[ab](https://example.com/tide)d <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b\" before \"d\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"c\" before \"d\" -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"d\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\", \"before\": \"d\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\", \"before\": \"d\"\n\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"d\"", "3 tracked changes; "),
+        (p("${by("del", "Ben", link_to("r:id=\"web\"", gone("a")))}${r("b")}${by("del", "Ben", ruby(r("umi"), r("海")))}"), "b <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"a\" before \"b\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"umi海\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"a\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"umi海\"", "2 tracked changes; document.xml w:hyperlink 1 0"),
+        (p("${r("a")}${ruby("${r("u")}${by("ins", "Ana", r("mi"))}${by("del", "Ben", gone("x"))}", "${r("海")}${by("del", "Ben", gone("y"))}")}${r("b")}"), "a海b <!-- p1, reading \"umi\" over \"海\" -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"mi\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"x\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"y\" before \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"mi\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"x\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"y\", \"before\": \"b\"", "3 tracked changes; "),
+    ])?
+}
+
+test "a changed note mark is a change without text" {
+    assert_changes([("footnotes", footnote("1", p(r("one"))))], [
+        (p("${r("a")}${by("ins", "Ana", to_foot("1"))}${r("b")}${by("del", "Ben", to_foot("1"))}"), "a[^1]b <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted -->\n<!-- change in p1 by Ben, 2026-05-02: deleted -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\"", "1 footnotes, 2 tracked changes; "),
+    ])?
+}
+
+test "what a deletion leaves behind is named, and its looks do not count" {
+    assert_changes([], [
+        (p("${r("a")}${by("del", "Ben", "<w:r><w:rPr><w:vanish/><w:rStyle w:val=\"x\"/></w:rPr><w:delText>b</w:delText><w:drawing/><n:odd>cd</n:odd></w:r>")}${r("e")}"), "ae <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"b\" before \"e\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"b\", \"before\": \"e\"", "1 tracked changes; document.xml w:drawing 1 0, document.xml n:odd 1 2"),
+        (p("${r("a")}${by("del", "Ben", "${BEGIN}<w:r><w:delInstrText> PAGE </w:delInstrText></w:r>${SEPARATE}${gone("3")}${END}")}${r("b")}${by("del", "Ben", "${link_to("r:id=\"web\"", gone("c"))}<m:oMath/>")}"), "ab <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"3\" before \"b\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"3\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\"", "2 tracked changes; document.xml w:delInstrText 1 6, document.xml m:oMath 1 0, document.xml w:hyperlink 1 0"),
+        (p("${r("a")}${by("ins", "Ana", "<w:r><w:drawing/></w:r><w:r><w:sym/></w:r>")}${r("b")}"), "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"before\": \"b\"", "1 tracked changes; document.xml w:drawing 1 0, document.xml w:sym 1 0"),
+    ])?
+}
+
+test "changes of the formatting and the numbering are only counted" {
+    assert_changes([], [
+        ("${p("<w:pPr><w:numPr>${by("ins", "Ana", "")}</w:numPr><w:pPrChange><w:pPr><w:pStyle w:val=\"x\"/></w:pPr></w:pPrChange></w:pPr><w:r><w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr><w:t>a</w:t></w:r>${by("ins", "Ana", r("b"))}<w:customXmlInsRangeStart/><w:sdt/><w:customXmlInsRangeEnd/>")}<w:sectPr><w:sectPrChange/></w:sectPr>", "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"b\"", "1 tracked changes, 5 formatting changes; "),
+        (p("<w:r><w:rPr><w:rPrChange/></w:rPr><w:t>a</w:t></w:r>"), "a <!-- p1 -->\n", "", "1 formatting changes; "),
+    ])?
+}
+
+test "the tracked changes of one paragraph have a size limit" {
+    let runs = std.text.repeat("${r("a")}${by("del", "Ben", gone("b"))}", 60)
+    let file = word_file(p(by("ins", std.text.repeat("x", 600_000), runs)), [])?
+    let got = try { let _ = read_file(file)?; "" } catch { solstice.Fault { part, why, .. } => "$part: $why" }
+    std.r#test.assert_eq_str("size", got, "word/document.xml: The tracked changes of p1 take more than 67108864 bytes with their texts and authors.")
+}
+
+test "read tells each tracked change that check finds, or names what it does not read" {
+    provide { std.sys.Host } {
+        let folder = "${solstice.testdata.ROOT}/leftovers"
+        let untold: Vec<str> = []
+        let count: u64 = 0
+        for entry in std.sys.Fs.list(folder)? {
+            if !entry.name.ends_with(".docx") { continue }
+            let data = std.sys.Fs.read("$folder/${entry.name}")?
+            let got = read_pages(data)?
+            for found in solstice.check(entry.name, data).problems {
+                if !found.kind.starts_with("tracked_") { continue }
+                count += 1
+                let place = "${if found.part == "word/document.xml" { "" } else { "${found.part.replace("word/", "").replace(".xml", "")}." }}p${found.paragraph ?? 0}"
+                let is_told = if found.kind == "tracked_formatting" { got.survey.holds.any({ h => h.one == "formatting change" }) } else {
+                    let kind = found.kind.replace("tracked_", "")
+                    got.json.lines().any({ l => l.starts_with("$CHANGE_JSON\"on\": \"$place\", \"kind\": \"$kind") && l.contains("\"text\": \"${found.detail}\"") })
+                }
+                if !is_told { untold.push("${entry.name} $place, named ${std.text.join([u.element.clone() for u in got.survey.not_checked if u.part == found.part], " ")}") }
+            }
+        }
+        std.r#test.assert_eq("changes", count, 13)
+        std.r#test.assert_eq_str("untold", std.text.join(untold, "\n"), "building_block.docx glossary/document.p1, named w:glossaryDocument\ntext_box.docx p4, named w:drawing mc:Fallback")
+    }
+}
