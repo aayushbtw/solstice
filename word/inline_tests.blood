@@ -121,7 +121,43 @@ priv fn shown_after(fix: str, lead: str) -> Option<str> {
     .Some(fix[from..end].clone())
 }
 
-/// Follows a fix that moves a link out of its span, or that puts words before footnotes.
+/// `source` with the new "text" that a fix gives in place of a link.
+priv fn with_text(d: solstice.Description, source: str, m: solstice.Mistake) -> Option<str> {
+    let v = value_at(d, d.root(), m.at)?
+    let text = shown_after(m.fix, "write \"text\": ")?
+    let words = value_at(d, d.root(), "${m.at[..m.at.len() - name_of(d, v).len()]}text")?
+    .Some(without_field(d, source, v).replace("\"text\": ${d.raw(words)}", "\"text\": $text"))
+}
+
+priv fn without_field(d: solstice.Description, source: str, v: solstice.Value) -> str { source.replace(", ${std.json.encode(name_of(d, v))}: ${d.raw(v)}", "") }
+
+/// `source` after a fix that renames a field to "link", that takes a link out, or that writes JSON in place of a value.
+priv fn after_fix(d: solstice.Description, source: str, m: solstice.Mistake) -> Option<str> {
+    let v = value_at(d, d.root(), m.at)?
+    if m.fix == "Rename it to \"link\"." { return .Some(source.replace("${std.json.encode(name_of(d, v))}: ${d.raw(v)}", "\"link\": ${d.raw(v)}")) }
+    if with_text(d, source, m) is .Some(new) { return .Some(new) }
+    let json = shown_after(m.fix, "in its place: ")?
+    let from = d.nodes[v.index.to_u64()].at.to_u64()
+    .Some("${source[..from]}$json${source[from + d.raw(v).len()..]}")
+}
+
+/// `source` after one fix of each report, until no report has a fix to follow.
+priv fn after_fixes(source: str) -> str fails { solstice.Mistake } {
+    let text = source.clone()
+    for _ in 0..4 {
+        let d = solstice.Description.parse(text)?
+        read_without_images(mut d)
+        for m in d.mistakes() {
+            if after_fix(d, text, m) is .Some(new) {
+                text = new
+                break
+            }
+        }
+    }
+    text
+}
+
+/// Follows a fix that takes a link out of its span, or that puts words before footnotes.
 priv fn check_moved(d: solstice.Description, source: str, m: solstice.Mistake) -> u64 needs { std.r#test.Asserts } fails { solstice.Mistake } {
     let .Some(v) = value_at(d, d.root(), m.at) else { return 0 }
     if m.message.ends_with(" holds no text.") && shown_after(m.fix, "right after the words it belongs to, such as ") is .Some(json) {
@@ -132,20 +168,23 @@ priv fn check_moved(d: solstice.Description, source: str, m: solstice.Mistake) -
         std.r#test.assert_msg(doc is .Some(read) && printed(read).contains(written(d, v)), corrected)
         return 1
     }
-    if !m.message.ends_with(" cannot hold a link.") { return 0 }
+    let is_refused = m.message.starts_with("A link cannot start with ")
+    if !is_refused && !m.message.ends_with(" cannot hold a link.") { return 0 }
     let names = m.at.split(".")
-    let link = ", \"${names[names.len() - 1]}\": ${d.raw(v)}"
-    let corrected = source.replace(link, "")
-    if shown_after(m.fix, "write \"text\": ") is .Some(text) {
-        let .Some(words) = value_at(d, d.root(), "${std.text.join(names[..names.len() - 1].to_vec(), ".")}.text") else { return 0 }
-        corrected = corrected.replace("\"text\": ${d.raw(words)}", "\"text\": $text")
+    let corrected = without_field(d, source, v)
+    if with_text(d, source, m) is .Some(new) {
+        corrected = new
     } else {
         let .Some(block) = shown_after(m.fix, if m.fix.contains("block: ") { "in a paragraph block: " } else { "in a paragraph block, such as " }) else { return 0 }
         let heading = if shown_after(m.fix, "so add \"id\": ") is .Some(id) { ", {\"type\": \"heading\", \"level\": 1, \"text\": \"-\", \"id\": $id}" } else { "" }
         corrected = "${std.text.strip_suffix(corrected, "]}") ?? ""}, $block$heading]}"
     }
+    if is_refused { corrected = after_fixes(corrected)? }
     std.r#test.assert_eq_str(corrected, problems(corrected)?, "")
     std.r#test.assert_msg(corrected.contains(d.string(v) ?? ""), corrected)
+    if is_refused && value_at(d, d.root(), std.text.join(names[..names.len() - 1].to_vec(), ".")) is .Some(span) {
+        for field in d.children(span) { std.r#test.assert_msg(corrected.contains(d.string(field) ?? ""), corrected) }
+    }
     1
 }
 
@@ -157,10 +196,10 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
     let before = if !words.is_empty() { std.text.join(words, "") } else if value_at(d, d.root(), "content") is .Some(content) { written(d, content) } else { "" }
     for m in d.mistakes() {
         count += check_moved(d, source, m)?
-        for lead in ["like this: ", "in place of this one: ", "in its place: ", "rest of the text: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write ", "Write \"link\": ", "Write \"id\": ", "in place of this span: "] {
+        for lead in ["like this: ", "in place of this one: ", "in its place: ", "rest of the text: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write ", "Write \"link\": ", "Write \"id\": "] {
             let .Some(json) = shown_after(m.fix, lead) else { continue }
             if m.fix.contains("Write that part like this: ") { continue }
-            let .Some(v) = (if lead == "in place of this one: " { value_at(d, d.root(), "content[0]") } else if lead == "in place of this span: " { value_at(d, d.root(), std.text.strip_suffix(m.at, ".link") ?? m.at) } else { value_at(d, d.root(), m.at) }) else { continue }
+            let .Some(v) = (if lead == "in place of this one: " { value_at(d, d.root(), "content[0]") } else { value_at(d, d.root(), m.at) }) else { continue }
             let from = d.nodes[v.index.to_u64()].at.to_u64()
             let corrected = "${source[..from]}$json${source[from + d.raw(v).len()..]}"
             if shown_after(m.fix, "so add \"id\": ") is .Some(id) { corrected = "${std.text.strip_suffix(corrected, "]}") ?? ""}, {\"type\": \"heading\", \"level\": 1, \"text\": \"-\", \"id\": $id}]}" }
@@ -462,10 +501,18 @@ test "each mistake in a link has a fix that keeps the words and the address" {
         Row { json: r##"[{"text": "wall", "link": "#findings\n#gate"}]"##, want: "bad_link content[0].text[0].link \"link\" has lines that look like more than one address, but a link leads to one place. | $LINK_FORMS" },
         Row { json: r##"[{"text": "wall", "link": "#findings "}]"##, want: r##"bad_link content[0].text[0].link "link" has a space or an invisible character before or after its address. | Write "link": "#findings" instead."## },
         Row { json: r#"[{"text": "wall", "link": ""}]"#, want: r##"bad_link content[0].text[0].link "link" must start with "https://", "http://", "mailto:" or "#", not "". | Write a web address such as "https://example.com", a mail address such as "mailto:office@example.com", or "#" and the id of a heading, such as "#findings". For words without a link, leave out "link"."## },
-        Row { json: r#"[{"text": "wall", "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write this in place of this span: {"text": "wall (tel:+123)"}."## },
+        Row { json: r#"[{"text": "wall", "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "wall (tel:+123)" and leave out "link"."## },
         Row { json: r#"[{"text": "wall", "link": "htps://example.com"}]"#, want: r##"bad_link content[0].text[0].link "link" must start with "https://", "http://", "mailto:" or "#", not "htps://example.com". | Write "link": "https://example.com" instead."## },
-        Row { json: r#"[{"text": "+123", "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write this in place of this span: {"text": "+123"}."## },
-        Row { json: r#"[{"text": "the office", "bold": true, "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write this in place of this span: {"text": "the office (tel:+123)", "bold": true}."## },
+        Row { json: r#"[{"text": "+123", "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "+123" and leave out "link"."## },
+        Row { json: r#"[{"text": "the office", "bold": true, "link": "tel:+123"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "the office (tel:+123)" and leave out "link"."## },
+        Row { json: r#"[{"text": "Rules ", "link": "ftp://real.example.org"}, "of 2026"]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "ftp:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "Rules (ftp://real.example.org) " and leave out "link"."## },
+        Row { json: r#"[{"text": "Rules", "link": "ftp://real.example.org", "url": "https://other.example.org"}]"#, want: r##"bad_link content[0].text[0].link A link cannot start with "ftp:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "Rules (ftp://real.example.org)" and leave out "link".
+unknown_field content[0].text[0].url This span has no field "url". | Move what it holds into "link", which is already there."## },
+        Row { json: r#"[{"content": "Rules", "link": "ftp://real.example.org"}]"#, want: r##"unknown_field content[0].text[0].content This span has no field "content". | Rename it to "text".
+bad_link content[0].text[0].link A link cannot start with "ftp:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "Rules (ftp://real.example.org)" and leave out "link"."## },
+        Row { json: r#"[{"text": ["Rules"], "link": "ftp://real.example.org"}]"#, want: r##"wrong_type content[0].text[0].text "text" must be text in quotes, not a list. | Write a span for each part of the text, with its own "text" and its own styles, and the same "link" on each.
+bad_link content[0].text[0].link A link cannot start with "ftp:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write it in round brackets after the words in "text" and leave out "link"."## },
+        Row { json: "[{\"text\": \"Rules\", \"link\": \"ftp://real.example.org/${"a".repeat(2_000)}\"}]", want: r##"bad_link content[0].text[0].link A link cannot start with "ftp:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write it in round brackets after the words in "text" and leave out "link"."## },
         Row { json: r#"[{"text": "wall", "link": 5}]"#, want: r##"wrong_type content[0].text[0].link "link" must be text in quotes, not a number. | Write a web address such as "https://example.com", a mail address such as "mailto:office@example.com", or "#" and the id of a heading, such as "#findings"."## },
         Row { json: r#"[{"text": "wall", "link": null}]"#, want: r#"wrong_type content[0].text[0].link "link" must be a value, not null. | Leave "link" out, or give it a value, such as "link": "https://example.com"."# },
         Row { json: r#"[{"text": "wall", "url": "https://example.com"}]"#, want: r#"unknown_field content[0].text[0].url This span has no field "url". | Rename it to "link"."# },
@@ -473,7 +520,7 @@ test "each mistake in a link has a fix that keeps the words and the address" {
         Row { json: r#"[{"text": ["wall"], "link": "https://example.com"}]"#, want: r#"wrong_type content[0].text[0].text "text" must be text in quotes, not a list. | Write a span for each part of the text, with its own "text" and its own styles, and the same "link" on each."# },
         Row { json: r##"[{"text": "drain", "link": "#gate", "code": "drain it"}]"##, want: r##"wrong_type content[0].text[0] This span has words in "code", but a style can only be true. | If "drain it" is text to print, write this in its place: {"text": "drain ", "link": "#gate"}, {"text": "drain it", "code": true}. If not, write "code": true."## },
         Row { json: r#"[{"code": "drain", "link": "tel:+123"}]"#, want: r##"missing_field content[0].text[0] This span has its words in "code", but they belong in "text". | Write the words in "text", and the style as true.
-bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write this in place of this span: {"text": "drain (tel:+123)", "code": true}."## },
+bad_link content[0].text[0].link A link cannot start with "tel:", only with "https://", "http://", "mailto:" or "#". | To keep the address as text, write "text": "drain (tel:+123)" and leave out "link"."## },
         Row { json: r#""See [the **north** wall](https://example.com/a|b).""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[the **north** wall](https://example.com/a|b)". | Write it like this: ["See ", {"text": "the ", "link": "https://example.com/a%7Cb"}, {"text": "north", "bold": true, "link": "https://example.com/a%7Cb"}, {"text": " wall", "link": "https://example.com/a%7Cb"}, "."]. To print the marks as they are, write [{"text": "See [the **north** wall](https://example.com/a|b)."}]."# },
         Row { json: r#""[Gate](#gate) and [quay](#quay)""#, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "[Gate](#gate)". | Write it like this: [{"text": "Gate", "link": "#gate"}, " and ", {"text": "quay", "link": "#quay"}]. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate". To print the marks as they are, write [{"text": "[Gate](#gate) and [quay](#quay)"}]."## },
         Row { json: r#""Wet.\n\n[Quay](#quay)""#, want: r##"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Wet."}, {"type": "paragraph", "text": [{"text": "Quay", "link": "#quay"}]}. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate".
@@ -608,6 +655,22 @@ test "following the fix for a link where none may stand is accepted and keeps th
             r#"[{"text": "Rules", "link": "ftp://files.example.net/x"}]"#, r#"["The ", {"text": "rules", "bold": true, "href": "wall.html"}]"#, r#"[{"text": "Office", "link": "tel:+123"}]"#,
             r#"["Rules", {"text": " ", "link": "https://real.example.org"}]"#, r#"[{"text": "Rules", "link": "www.example.com"}]"#, r##"[{"text": "Rules", "link": "#gone"}]"##, r##"["Rules", {"text": " ", "link": "#gone"}]"##, r##"[{"text": "Rules", "link": "#next steps"}]"##, r#"[{"text": "Rules", "link": 5}]"#,
         ] { std.r#test.assert_eq_str("$place $text", "${check_fixes(place.replace("TEXT", text), false)?}", "1") }
+    }
+}
+
+test "following the fix for a scheme that no link may have is accepted and keeps the note, the words and both addresses" {
+    for place in PLACES {
+        for more in [
+            "", ", \"footnote\": \"Note words\"", ", \"url\": \"https://other.example.org\"", ", \"bold\": \"wet\"", ", \"bold\": true", ", \"url\": \"tel:+123\"",
+            ", \"url\": \"https://other.example.org\", \"footnote\": \"Note words\"", ", \"url\": \"https://other.example.org\", \"bold\": \"wet\"",
+        ] {
+            for words in ["Rules", "Rules "] {
+                let text = "[{\"text\": \"$words\", \"link\": \"ftp://real.example.org\"$more}]"
+                let found = problems(place.replace("TEXT", text))?
+                std.r#test.assert_msg(found.contains("(ftp://real.example.org)") && !found.contains("  ("), "$place $text $found")
+                std.r#test.assert_eq_str("$place $text", "${check_fixes(place.replace("TEXT", text), false)?}", "1")
+            }
+        }
     }
 }
 
