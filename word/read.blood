@@ -62,10 +62,83 @@ fn Draft.words(d: Draft, from: u64) -> str {
     out
 }
 
+struct PartScan { map: FieldMap, sections: PageSections }
+
+fn PartScan.read(part: str, move data: Vec<u8>) -> PartScan fails { solstice.Fault } {
+    let fields = FieldScan {}
+    let sections = PageSections {}
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => {
+                if fields.scopes.len() == 1 { sections.open(reader) }
+                fields.open(reader)
+            },
+            .Close => {
+                fields.close(reader)
+                sections.close(reader)
+            },
+            .Text { text } => fields.read(reader, text),
+        }
+    }
+    if sections.is_open { sections.end_section() }
+    PartScan { map: fields.finish(), sections }
+}
+
+/// A part that is read after its scan. `head` is the block that comes before its text.
+struct StoryPart { index: u64, section: solstice.Section, map: FieldMap, is_edited: bool, head: Option<solstice.Body> = .None }
+
+/// What the scans of all parts found together. It moves from story to story. `sections` are the parts in the order of the scans.
+struct Index {
+    sections: Vec<solstice.Section> = []
+    /// The place in `sections` and the paragraph of each bookmark. The first one with a name counts.
+    bookmarks: std.BTreeMap<str, (u64, u64)> = std.BTreeMap.new()
+    /// The paragraphs of the main part.
+    paragraphs: u64 = 0
+}
+
+/// A bookmark after the last paragraph belongs to that one.
+fn Index.add(mut x: Index, section: solstice.Section, mut map: FieldMap) {
+    let part = x.sections.len()
+    x.sections.push(section.clone())
+    if part == 0 { x.paragraphs = map.paragraphs }
+    let found = std.mem.replace(mut map.bookmarks, std.BTreeMap.new())
+    if map.paragraphs == 0 { return }
+    for (name, number) in found.entries_cloned() {
+        if !x.bookmarks.contains(name) { x.bookmarks.insert(name.clone(), (part, std.num.min(number, map.paragraphs))) }
+    }
+}
+
+/// A part is called by its file name without `.xml`, such as `header1`.
+fn section_of(part: str) -> solstice.Section {
+    let name = part[(std.text.rfind(part, "/") ?? return .Named(part.clone())) + 1..].clone()
+    .Named(if std.text.ascii_lower_str(name).ends_with(".xml") { name[..name.len() - 4].clone() } else { name })
+}
+
+/// Scans all parts that are read. Gives the main part, and the others in the order in which they print.
+fn scan_parts(file: solstice.Opened) -> (Index, StoryPart, std.VecDeque<StoryPart>) fails { solstice.Fault } {
+    let x = Index {}
+    let parts: std.VecDeque<StoryPart> = std.VecDeque.new()
+    let edited = edited_parts(file)?
+    let main = file.roots[0].index
+    let PartScan { map, sections } = PartScan.read(file.main, file.package.read_xml(main)?)?
+    x.add(.Main, mut map)
+    for header in headers_of(file, sections)? {
+        let part = file.package.name(header.index)
+        let section = section_of(part)
+        let own = PartScan.read(part, file.package.read_xml(header.index)?)?.map
+        x.add(section, mut own)
+        parts.push_back(StoryPart { index: header.index, section, map: own, is_edited: edited.contains(header.index), head: .Some(header.body.clone()) })
+    }
+    (x, StoryPart { index: main, section: .Main, map, is_edited: true }, parts)
+}
+
 /// Reads one part from its start to its end. Finished paragraphs wait in `queue`.
 struct ReadStory {
     part: str
     section: solstice.Section
+    index: Index
     reader: solstice.Reader
     styles: Styles
     targets: std.BTreeMap<str, str>
@@ -102,22 +175,21 @@ priv fn searched_in(part: str, move data: Vec<u8>) -> Vec<Searched> fails { sols
     out
 }
 
-fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -> ReadStory fails { solstice.Fault } {
-    let part = file.package.name(index)
-    let data = file.package.read_xml(index)?
-    let styles = Styles {}
-    if file.package.related(file.main, "styles")? is .Some(name) && file.package.find(name) is .Some(i) { styles = Styles.read(name, file.package.read_xml(i)?)? }
-    let map = FieldMap.read(part, data.clone())?
-    let searched = searched_in(part, data.clone())?
+fn ReadStory.new(file: solstice.Opened, move story: StoryPart, move styles: Styles, move labels: Labels, move survey: solstice.Survey, move index: Index) -> ReadStory fails { solstice.Fault } {
+    let StoryPart { index: at, section, map, is_edited, head } = story
+    let part = file.package.name(at)
+    let data = file.package.read_xml(at)?
+    let searched = if is_edited { searched_in(part, data.clone())? } else { [] }
     let reader = solstice.Reader.new(part, move data)?
     let targets = file.package.targets(part)?
-    let labels = Labels.new(file, styles, map.numbers_lists)?
+    labels.start_story(map.numbers_lists)
     let s = ReadStory {
-        part, section: section.clone(), reader, styles, targets, map, searched, labels,
-        notes: Notes.new(file, index)?,
-        changes: Changes.new(file, index)?,
-        survey: solstice.Survey.new(), queue: std.VecDeque.new(),
+        part, section, index, reader, styles, targets, map, searched, labels,
+        notes: Notes.new(file, at)?,
+        changes: Changes.new(file, at)?,
+        survey, queue: std.VecDeque.new(),
     }
+    if head is .Some(body) { s.queue.push_back(solstice.Passage { block: solstice.Block { body } }) }
     for i in 0..s.map.fields.len() { s.wraps.push(s.code_wrap(s.map.fields[i].begin, s.map.fields[i].code)) }
     s
 }
@@ -184,6 +256,7 @@ fn ReadStory.name_here(mut s: ReadStory, reason: str) { s.survey.name(s.part, s.
 /// Reads on inside the element at `depth` until the next element between paragraphs is read. Returns false when the one at `depth` ends.
 fn ReadStory.read_block(mut s: ReadStory, depth: u64) -> bool fails { solstice.Fault } {
     if !s.next_open(depth)? { return false }
+    if s.reader.depth() == 1 { return true }
     match meaning_of(s.reader.tag()) {
         .Body => {},
         .Paragraph => s.read_paragraph()?,
@@ -410,30 +483,56 @@ fn ReadStory.keep_setting(mut s: ReadStory) {
     }
 }
 
-/// What the part left out, once it is read to its end.
-fn ReadStory.finish(move s: ReadStory) -> solstice.Survey {
+/// Names what the part left out, once it is read to its end.
+fn ReadStory.finish(mut s: ReadStory) {
     for w in s.wrapped {
         if !s.wraps[w.wrap].is_whole() { s.survey.name(s.part, w.element, w.characters, s.wraps[w.wrap].why) }
     }
-    s.survey
 }
 
-/// Gives the paragraphs of the document one after another.
-pub struct Blocks { story: ReadStory }
+/// Gives the paragraphs of the document one after another, then those of its headers and footers.
+/// `holds` counts what the finished stories hold.
+pub struct Blocks { story: ReadStory, parts: std.VecDeque<StoryPart>, holds: Vec<solstice.Held> = [] }
 
-pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks { story: ReadStory.new(file, file.roots[0].index, .Main)? } }
+pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } {
+    let (index, main, parts) = scan_parts(file)?
+    let styles = Styles {}
+    if file.package.related(file.main, "styles")? is .Some(name) && file.package.find(name) is .Some(i) { styles = Styles.read(name, file.package.read_xml(i)?)? }
+    let labels = Labels.new(file, styles)?
+    Blocks { story: ReadStory.new(file, main, styles, labels, solstice.Survey.new(), index)?, parts }
+}
 
-pub fn Blocks.next(mut b: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } {
+pub fn Blocks.next(mut b: Blocks, file: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } {
     while b.story.queue.is_empty() {
-        if !b.story.read_block(1)? { return .None }
+        if b.story.read_block(1)? { continue }
+        let .Some(part) = b.parts.pop_front() else { return .None }
+        b.end_story()
+        let styles = std.mem.replace(mut b.story.styles, Styles {})
+        let labels = std.mem.replace(mut b.story.labels, Labels {})
+        let survey = std.mem.replace(mut b.story.survey, solstice.Survey.new())
+        let index = std.mem.replace(mut b.story.index, Index {})
+        b.story = ReadStory.new(file, part, styles, labels, survey, index)?
     }
     b.story.queue.pop_front()
+}
+
+fn Blocks.end_story(mut b: Blocks) {
+    b.story.finish()
+    b.count("table", "tables", b.story.tables - b.story.copied_tables)
+    let held = b.story.notes.held()
+    held.append_move(b.story.changes.held())
+    for h in held { b.count(h.one, h.many, h.count) }
+}
+
+fn Blocks.count(mut b: Blocks, one: str, many: str, count: u64) {
+    if b.holds.find_index({ h => h.one == one }) is .Some(i) { b.holds[i].count += count } else { b.holds.push(solstice.Held { one: one.clone(), many: many.clone(), count }) }
 }
 
 priv fn part_role(name: str, root: Option<solstice.Root>, main: u64) -> solstice.PartRole {
     if root is .Some(r) {
         if r.index == main { return .Read }
         if r.space is .Word {
+            if is_page_part(r) { return if is_building_block(name) { .Named(BLOCK_REASON) } else { .Read } }
             if label_part(r.local) is .Some(role) { return role }
             if note_part(r.local) is .Some(role) { return role }
             if r.local == "styles" || r.local == "fonts" || r.local == "webSettings" { return .NoContent }
@@ -455,23 +554,28 @@ priv fn count_tables(package: solstice.Package, index: u64) -> u64 fails { solst
     count
 }
 
+priv fn main_place(number: u64) -> solstice.Place { solstice.Place { section: .Main, spot: .Paragraph(number) } }
+
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
     let main = file.roots[0].index
     let blocks = Blocks.new(file)?
-    while blocks.next(file)? is .Some(_) {}
-    let last = blocks.story.paragraphs
-    let tables = blocks.story.tables - blocks.story.copied_tables
-    for root in file.roots {
-        if root.index != main && root.space is .Word && note_part(root.local) is .Some(_) { tables += count_tables(file.package, root.index)? }
+    let headers: u64 = 0
+    let footers: u64 = 0
+    while blocks.next(file)? is .Some(passage) {
+        if passage.block.body is .Header { .. } { headers += 1 }
+        if passage.block.body is .Footer { .. } { footers += 1 }
     }
-    let places: Vec<solstice.Places> = if last == 0 { [] } else { [solstice.Places { first: blocks.story.place(1), last: blocks.story.place(last) }] }
-    let holds: Vec<solstice.Held> = [solstice.Held { one: "table", many: "tables", count: tables }]
-    holds.append_move(blocks.story.notes.held())
-    holds.append_move(blocks.story.changes.held())
-    let survey = blocks.story.finish()
-    survey.places = places
+    blocks.end_story()
+    for root in file.roots {
+        if root.index != main && root.space is .Word && note_part(root.local) is .Some(_) { blocks.count("table", "tables", count_tables(file.package, root.index)?) }
+    }
+    blocks.count("header", "headers", headers)
+    blocks.count("footer", "footers", footers)
+    let last = blocks.story.index.paragraphs
+    let survey = std.mem.replace(mut blocks.story.survey, solstice.Survey.new())
+    survey.places = if last == 0 { [] } else { [solstice.Places { first: main_place(1), last: main_place(last) }] }
     survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
-    survey.holds = holds
+    survey.holds = std.mem.replace(mut blocks.holds, [])
     survey.name_parts(file) { name, root => part_role(name, root, main) }?
     survey
 }

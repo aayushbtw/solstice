@@ -340,8 +340,8 @@ fn EditStory.patched(s: EditStory) -> Option<Vec<u8>> fails { solstice.Refused }
     patch.apply(s.reader)?
 }
 
-/// The document and the headers, footers and notes that it links to, each once.
-fn edit_stories(opened: solstice.Opened) -> Vec<EditStory> fails { solstice.Fault } {
+/// The parts that `edit` searches: the document and the headers, footers and notes that it links to, each once.
+fn edited_parts(opened: solstice.Opened) -> Vec<u64> fails { solstice.Fault } {
     let package = opened.package
     let indexes: Vec<u64> = [opened.roots[0].index]
     for kind in ["header", "footer", "footnotes", "endnotes"] {
@@ -349,7 +349,7 @@ fn edit_stories(opened: solstice.Opened) -> Vec<EditStory> fails { solstice.Faul
             if package.find(name) is .Some(i) && !indexes.contains(i) && opened.roots.any({ root => root.index == i }) { indexes.push(i) }
         }
     }
-    [EditStory.read(package.name(i), package.read_xml(i)?)? for i in indexes]
+    indexes
 }
 
 fn refusal(request: solstice.Request, number: u64) -> Option<solstice.Problem> {
@@ -387,7 +387,7 @@ fn add_unsearched(package: solstice.Package, stories: Vec<EditStory>, mut report
 
 /// Replaces text in the document, its headers, footers, footnotes and endnotes.
 pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
-    let stories = edit_stories(opened)?
+    let stories = [EditStory.read(opened.package.name(i), opened.package.read_xml(i)?)? for i in edited_parts(opened)?]
     for i in 0..requests.len() {
         if refusal(requests[i], i + 1) is .Some(problem) {
             report.problems.push(problem)

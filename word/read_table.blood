@@ -134,9 +134,9 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
 
 fn ReadStory.table_place(s: ReadStory, number: u64, cells: Option<solstice.Cells>) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Table { number, cells } } }
 
-/// A file can repeat a long address in every cell, and inner tables print inside one passage, so the limit of the whole output comes too late.
+/// A file can repeat a long address or the long name of its part in every cell, and inner tables print inside one passage, so the limit of the whole output comes too late.
 fn ReadStory.count_bytes(mut s: ReadStory, bytes: u64) fails { solstice.Fault } {
-    let sum = (s.table_bytes ?? 0) + bytes
+    let sum = (s.table_bytes ?? 0) + bytes + if s.section is .Named(name) { name.len() } else { 0 }
     if sum > MAX_TABLE_BYTES {
         fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "One table takes more than $MAX_TABLE_BYTES bytes with its texts, links and inner tables. Solstice stopped at t${s.tables}." }
     }

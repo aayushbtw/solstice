@@ -15,10 +15,9 @@ fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
     s.leave_out(if is_comment { COMMENT_REASON } else { NOTE_REASON })?
 }
 
-/// How the part with this root element is read, or None when it holds no notes, comments, headers or footers.
+/// How the part with this root element is read, or None when it holds no notes or comments.
 fn note_part(root: str) -> Option<solstice.PartRole> {
     match root {
-        "hdr" | "ftr" => .Some(.Named("Solstice does not read headers and footers in Word files yet.")),
         "footnotes" | "endnotes" => .Some(.Named(NOTE_REASON)),
         "comments" => .Some(.Named(COMMENT_REASON)),
         _ => .None,

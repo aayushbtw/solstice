@@ -363,14 +363,16 @@ test "edit finds every text that read gives between two marks" {
     for file in files {
         let read = read_file(file.data) catch { solstice.Fault { .. } => continue }
         let opened = solstice.open(file.data)?
-        let story = EditStory.read(opened.main, opened.package.read_xml(opened.roots[0].index)?)?
+        let stories = [EditStory.read(opened.package.name(i), opened.package.read_xml(i)?)? for i in edited_parts(opened)?]
         for b in read.blocks {
             if !b.is_searched { continue }
             let .Paragraph(paragraph) = b.body else { continue }
+            let section = if b.at is .Some(at) { at.section.clone() } else { solstice.Section.Main }
+            let part = if section is .Main { 0u64 } else { stories.find_index({ s => section_of(s.part) == section }) ?? stories.len() }
             let texts: Vec<str> = []
             stretches_of(paragraph.content, mut texts)
             for text in texts {
-                std.r#test.assert_msg(story.replace(text, text).0 > 0, "${file.path}: $text")
+                std.r#test.assert_msg(stories[part].replace(text, text).0 > 0, "${file.path}: $text")
                 count += 1
             }
         }

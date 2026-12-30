@@ -4,28 +4,34 @@ const MAIN_TYPE: str = "application/vnd.openxmlformats-officedocument"
 
 const WORD_TEXT: str = """
     <!-- solstice read plan.docx: Word document, all of p1 to p5 -->
-    <!-- the file holds: 3 tables -->
+    <!-- the file holds: 3 tables, 1 header -->
     <!-- not checked: word/document.xml: w:tbl, 1 time, 4 characters: Solstice does not read this element in this place. -->
     <!-- not checked: word/document.xml: mc:Fallback, 1 time, 4 characters: Solstice reads only the first copy of content that the file stores again for older programs. -->
-    <!-- not checked: word/header1.xml: w:hdr, 1 time, 4 characters: Solstice does not read headers and footers in Word files yet. -->
     Low tide <!-- p1 -->
     <!-- table t1, all 1 row -->
     | Kite |
     | --- |
     <!-- p3 -->
+    <!-- page header, no section, not shown -->
+    <!-- table header1.t1, all 1 row -->
+    | Pier |
+    | --- |
 
     """
 
 const WORD_JSON: str = """
     {"schema": 1, "file": "plan.docx", "exit": 0, "format": "word",
-    "places": ["p1:p5"], "shown": ["p1:p5"], "next": "", "holds": {"tables": 3},
+    "places": ["p1:p5"], "shown": ["p1:p5", "header1.p1"], "next": "", "holds": {"tables": 3, "headers": 1},
     "blocks": [
     {"at": "p1", "type": "paragraph", "text": "Low tide"},
     {"at": "t1", "type": "table", "rows": 1, "columns": 1},
     {"at": "t1!1", "cells": {"A": [{"at": "p2", "text": "Kite"}]}},
-    {"at": "p3", "type": "paragraph"}
+    {"at": "p3", "type": "paragraph"},
+    {"type": "header", "pages": "no section", "shown": false},
+    {"at": "header1.t1", "type": "table", "rows": 1, "columns": 1},
+    {"at": "header1.t1!1", "cells": {"A": [{"at": "header1.p1", "text": "Pier", "edit": false}]}}
     ],
-    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:tbl", "count": 1, "characters": 4, "reason": "Solstice does not read this element in this place."}, {"part": "word/document.xml", "element": "mc:Fallback", "count": 1, "characters": 4, "reason": "Solstice reads only the first copy of content that the file stores again for older programs."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read headers and footers in Word files yet."}]}
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:tbl", "count": 1, "characters": 4, "reason": "Solstice does not read this element in this place."}, {"part": "word/document.xml", "element": "mc:Fallback", "count": 1, "characters": 4, "reason": "Solstice reads only the first copy of content that the file stores again for older programs."}]}
 
     """
 
@@ -251,11 +257,11 @@ test "every part is named, unless it can hold no content" {
 test "the content that a format cannot read yet has its own reason" {
     let excel = read_parts(excel_with("", [sheet_part("xl/sharedStrings.xml", "sst", "<si><t>Bolt</t></si>"), sheet_part("xl/styles.xml", "styleSheet", "")]))?
     let powerpoint = read_parts(powerpoint_with([], [xml_part("ppt/notesSlides/notesSlide1.xml", "p:notes", ""), xml_part("ppt/slideMasters/slideMaster1.xml", "p:sldMaster", "<a:t>shy</a:t>")]))?
-    let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", ""), xml_part("word/footer1.xml", "w:ftr", "")]))?
+    let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", "")]))?
     for (r, cases) in [
         (excel, [("xl/sharedStrings.xml", "This is not the list of shared texts that the workbook uses, so Solstice does not read it."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
         (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice reads only the first notes of each slide that the presentation lists."), ("ppt/slideMasters/slideMaster1.xml", "Solstice does not read the text of slide masters.")]),
-        (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", "Solstice does not read comments in Word files yet."), ("word/endnotes.xml", "Solstice does not read footnotes and endnotes in Word files yet."), ("word/footer1.xml", "Solstice does not read headers and footers in Word files yet.")]),
+        (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", "Solstice does not read comments in Word files yet."), ("word/endnotes.xml", "Solstice does not read footnotes and endnotes in Word files yet.")]),
     ] {
         for (name, reason) in cases { std.r#test.assert_eq_str(name, std.text.join([u.reason.clone() for u in r.not_checked if u.part == name], "|"), reason) }
     }
