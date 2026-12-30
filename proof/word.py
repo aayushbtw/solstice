@@ -1028,6 +1028,8 @@ def on_change(walk: Walk, attributes: Dict[str, str]) -> Closer:
         elif not walk.kind.entry:
             walk.context = context.but(inserts=(*context.inserts, change))
         walk.budget.keep(8 * len(walk.context.inserts))
+        if context.paragraph:
+            walk.add_object()
     return None
 
 

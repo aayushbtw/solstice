@@ -258,7 +258,7 @@ test "a name that reads as more than a name gets quotes" {
 }
 
 test "a date cannot say more than a date" {
-    for (date, want) in [("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"), ("resolved", "\"resolved\""), ("2026, resolved", "\"2026, resolved\"")] {
+    for (date, want) in [("2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z"), ("2026-05-02T10:00:00.5+02:00", "2026-05-02T10:00:00.5+02:00"), ("resolved", "\"resolved\""), ("2026, resolved", "\"2026, resolved\""), ("2026-05-02 to p9", "\"2026-05-02 to p9\"")] {
         check_line(markdown_of([alone(Block { body: .Comment { author: "Ana", date: date.clone(), text: "a" } })]), "<!-- comment by Ana, $want: a -->\n")
     }
 }

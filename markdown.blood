@@ -359,7 +359,7 @@ priv fn as_name(name: str) -> str {
 }
 
 /// A date from the file, which can hold any text.
-priv fn as_date(date: str) -> str { if date == "" || std.text.is_ascii_digit(date.byte(0)) { as_name(date) } else { in_quotes(date) } }
+priv fn as_date(date: str) -> str { if std.bytes.of_str(date).all({ b => std.text.is_ascii_digit(b) || b == '-' || b == ':' || b == '.' || b == '+' || b == 'T' || b == 'Z' }) { date.clone() } else { in_quotes(date) } }
 
 /// A text in a list with `; ` between its items. Text that starts and ends with quotes gets its own, so that these cannot be taken for them.
 priv fn as_item(text: str) -> str {

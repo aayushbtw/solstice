@@ -6,61 +6,83 @@ const READING_LOOK_REASON: str = "Solstice prints the reading aids of this parag
 /// The most bytes of the word after a change.
 const MAX_AFTER: u64 = 60
 
+/// A longer author, date or range name is cut, because the output repeats it for each change. Word allows 255 characters for an author.
+const MAX_SIGNED: u64 = 1_020
+
 /// What a change element says. `side` is `From` when it takes its text away. `range` is the name of its move, or "".
 @derive(Eq)
 struct Tracked { kind: solstice.ChangeKind, side: Side, author: str, date: str, range: str = "" }
 
-/// The names of the move ranges that are open.
-struct MoveRanges { from: str = "", to: str = "" }
+/// The move ranges of one side that are open. `names` is by the order of their starts, and `ids` has that order by w:id.
+struct OpenRanges { names: std.BTreeMap<u64, str> = std.BTreeMap.new(), ids: std.BTreeMap<str, u64> = std.BTreeMap.new() }
 
-fn MoveRanges.name(m: MoveRanges, side: Side) -> str { if side is .From { m.from.clone() } else { m.to.clone() } }
+/// `sides` is by the index of the side.
+struct MoveRanges { sides: Vec<OpenRanges> = [OpenRanges {}, OpenRanges {}], started: u64 = 0 }
+
+/// The name of the range that opened last and is still open, or "".
+fn MoveRanges.name(m: MoveRanges, side: Side) -> str { if m.sides[side.index()].names.last_key_value_cloned() is .Some(last) { last.1 } else { "" } }
 
 /// Returns whether the element starts a range.
 fn MoveRanges.read(mut m: MoveRanges, tag: solstice.Tag) -> bool {
     if !(tag.space is .Word) || !tag.local.starts_with("move") || !tag.local.contains("Range") { return false }
-    let is_start = tag.local.ends_with("Start")
-    let name = if is_start { tag.attr(.Word, "name").to_owned() } else { "" }
-    if side_of(tag.local) is .From { m.from = name } else { m.to = name }
-    is_start
+    let side = side_of(tag.local).index()
+    let id = tag.attr(.Word, "id").to_owned()
+    if m.sides[side].ids.remove(id) is .Some(order) { let _ = m.sides[side].names.remove(order) }
+    if !tag.local.ends_with("Start") { return false }
+    m.started += 1
+    m.sides[side].names.insert(m.started, start_of(tag.attr(.Word, "name"), MAX_SIGNED))
+    m.sides[side].ids.insert(id, m.started)
+    true
 }
 
 fn MoveRanges.tracked(m: MoveRanges, tag: solstice.Tag) -> Tracked {
     let side: Side = if meaning_of(tag) is .Deletion || tag.local == "cellDel" { .From } else { .To }
     let is_move = tag.local.starts_with("move")
-    Tracked { kind: if is_move { .Move } else if side is .From { .Deletion } else { .Insertion }, side, author: tag.attr(.Word, "author").to_owned(), date: tag.attr(.Word, "date").to_owned(), range: if is_move { m.name(side) } else { "" } }
+    Tracked { kind: if is_move { .Move } else if side is .From { .Deletion } else { .Insertion }, side, author: start_of(tag.attr(.Word, "author"), MAX_SIGNED), date: start_of(tag.attr(.Word, "date"), MAX_SIGNED), range: if is_move { m.name(side) } else { "" } }
 }
 
-/// One side of the moves with one name. `first` is the first paragraph that it changes.
-@derive(Copy)
-struct MoveEnd { ranges: u64 = 0, first: Option<u64> = .None }
+/// One side of the moves with one name. `paragraphs` are those that it changes, in their order.
+struct MoveEnd { ranges: u64 = 0, paragraphs: Vec<u64> = [] }
+
+fn MoveEnd.place_of(e: MoveEnd, number: u64) -> u64 { e.paragraphs.view_of().partition_point({ p => p < number }) }
 
 /// The other paragraphs of the changes in one part. `joined` has the paragraph that Word joins to one whose end is deleted, and `moves` is by the index of the side and the name.
 struct ChangeLinks { joined: std.BTreeMap<u64, u64> = std.BTreeMap.new(), moves: std.BTreeMap<(u64, str), MoveEnd> = std.BTreeMap.new() }
 
-fn ChangeLinks.move_end(x: ChangeLinks, side: Side, name: str) -> MoveEnd { x.moves.get_cloned((side.index(), name.clone())) ?? MoveEnd {} }
+fn ChangeLinks.has_moved(x: ChangeLinks, side: Side, name: str) -> bool { if x.moves.get_view((side.index(), name.clone())) is .Some(end) { !end.paragraphs.is_empty() } else { false } }
 
-/// Where the text of a move went or came from. It is not known when the file uses the name for several moves.
-fn ChangeLinks.other_end(x: ChangeLinks, what: Tracked) -> Option<u64> {
-    let other = x.move_end(if what.side is .From { .To } else { .From }, what.range)
-    if what.range == "" || other.ranges != 1 || x.move_end(what.side, what.range).ranges != 1 { .None } else { other.first }
+/// Where the text of the move in the paragraph `number` went or came from. It is not known when the file uses the name for several moves, or when the sides have different numbers of paragraphs.
+fn ChangeLinks.other_end(x: ChangeLinks, what: Tracked, number: u64) -> Option<u64> {
+    let .Some(own) = x.moves.get_view((what.side.index(), what.range.clone())) else { return .None }
+    let .Some(other) = x.moves.get_view((1 - what.side.index(), what.range.clone())) else { return .None }
+    if what.range == "" || own.ranges != 1 || other.ranges != 1 { return .None }
+    if other.paragraphs.len() == 1 { return .Some(other.paragraphs[0]) }
+    let at = own.place_of(number)
+    if own.paragraphs.len() == other.paragraphs.len() && at < own.paragraphs.len() && own.paragraphs[at] == number { .Some(other.paragraphs[at]) } else { .None }
 }
 
 /// An open paragraph. `moved` are the sides of the moves of its mark.
 struct ScannedParagraph { is_mark_deleted: bool = false, moved: Vec<Side> = [] }
 
+/// A move element that is open in the scan. `is_empty` is whether nothing in it moved so far.
+@derive(Copy)
+struct ScannedMove { depth: u64, side: Side, is_empty: bool = true }
+
 /// Finds the links. `waiting` has, for each open cell, note or other holder of paragraphs, the last paragraph when its end is deleted.
 struct ChangeScan {
     links: ChangeLinks = ChangeLinks {}
     ranges: MoveRanges = MoveRanges {}
-    moving: Vec<(u64, Side)> = []
+    moving: Vec<ScannedMove> = []
     waiting: Vec<Option<u64>> = [.None]
     paragraphs: Vec<ScannedParagraph> = []
 }
 
 fn ChangeScan.add_moved(mut c: ChangeScan, side: Side, number: u64) {
-    let name = c.ranges.name(side)
-    let end = c.links.move_end(side, name)
-    if end.first is .None { c.links.moves.insert((side.index(), name), MoveEnd { first: .Some(number), ..end }) }
+    let key = (side.index(), c.ranges.name(side))
+    let end = c.links.moves.remove(key) ?? MoveEnd {}
+    let at = end.place_of(number)
+    if at == end.paragraphs.len() || end.paragraphs[at] != number { end.paragraphs.insert(at, number) ?? () }
+    c.links.moves.insert(key, end)
 }
 
 /// Comes after `fields.open`.
@@ -69,8 +91,10 @@ fn ChangeScan.open(mut c: ChangeScan, r: solstice.Reader, fields: FieldScan) {
     let tag = r.tag()
     if c.ranges.read(tag) {
         let side = side_of(tag.local)
-        let end = c.links.move_end(side, c.ranges.name(side))
-        c.links.moves.insert((side.index(), c.ranges.name(side)), MoveEnd { ranges: end.ranges + 1, ..end })
+        let key = (side.index(), c.ranges.name(side))
+        let end = c.links.moves.remove(key) ?? MoveEnd {}
+        end.ranges += 1
+        c.links.moves.insert(key, end)
     }
     let last = c.waiting.len() - 1
     let holds_text = tag.space is .Word && (tag.local == "delText" || tag.local == "delInstrText")
@@ -81,7 +105,7 @@ fn ChangeScan.open(mut c: ChangeScan, r: solstice.Reader, fields: FieldScan) {
                 let top = c.paragraphs.len() - 1
                 if what.kind is .Deletion { c.paragraphs[top].is_mark_deleted = true }
                 if what.kind is .Move { c.paragraphs[top].moved.push(what.side) }
-            } else if what.kind is .Move { c.moving.push((r.depth(), what.side)) }
+            } else if what.kind is .Move { c.moving.push(ScannedMove { depth: r.depth(), side: what.side }) }
         },
         .Paragraph => {
             if c.waiting[last] is .Some(number) { c.links.joined.insert(number, fields.map.paragraphs) }
@@ -94,13 +118,21 @@ fn ChangeScan.open(mut c: ChangeScan, r: solstice.Reader, fields: FieldScan) {
         .Text | .Character | .Code | .Drawn | .NoteMark => holds_text = true,
         _ => {},
     }
-    if holds_text && !c.moving.is_empty() { c.add_moved(c.moving[c.moving.len() - 1].1, fields.paragraph_here()) }
+    if holds_text && !c.moving.is_empty() {
+        let top = c.moving.len() - 1
+        c.moving[top].is_empty = false
+        c.add_moved(c.moving[top].side, fields.paragraph_here())
+    }
 }
 
 /// Comes before `fields.close`, which forgets the paragraph.
 fn ChangeScan.close(mut c: ChangeScan, r: solstice.Reader, fields: FieldScan) {
     if r.repeats() { return }
-    if !c.moving.is_empty() && c.moving[c.moving.len() - 1].0 == r.depth() { c.moving.truncate(c.moving.len() - 1) }
+    if !c.moving.is_empty() && c.moving[c.moving.len() - 1].depth == r.depth() {
+        let top = c.moving.len() - 1
+        if c.moving[top].is_empty && !c.paragraphs.is_empty() { c.add_moved(c.moving[top].side, fields.paragraph_here()) }
+        c.moving.truncate(top)
+    }
     match meaning_of(r.tag()) {
         .Paragraph => {
             let number = fields.paragraph_here()
@@ -114,9 +146,9 @@ fn ChangeScan.close(mut c: ChangeScan, r: solstice.Reader, fields: FieldScan) {
     }
 }
 
-/// A change element around content, by its depth. `what` is its place in `Changes.known`.
+/// A change element around content, by its depth. `what` is its place in `Changes.known`. `is_told` is whether a change in a paragraph tells it already.
 @derive(Copy)
-struct OpenChange { depth: u64, what: u64 }
+struct OpenChange { depth: u64, what: u64, is_told: bool = false }
 
 /// `known` keeps what the changes of the open paragraphs say, because one can have a long author and be split into many.
 struct Changes { links: ChangeLinks, ranges: MoveRanges = MoveRanges {}, known: Vec<Tracked> = [], open: Vec<OpenChange> = [], tracked: u64 = 0, formatting: u64 = 0 }
@@ -136,23 +168,44 @@ fn Changes.know(mut c: Changes, move what: Tracked) -> u64 {
     count
 }
 
-/// Follows what the reader opens and closes.
-fn Changes.follow(mut c: Changes, event: solstice.Event, r: solstice.Reader) {
-    if event is .Open && !r.repeats() { let _ = c.ranges.read(r.tag()) }
-    if event is .Close && !c.open.is_empty() && c.open[c.open.len() - 1].depth == r.depth() { c.open.truncate(c.open.len() - 1) }
+fn ReadStory.follow_changes(mut s: ReadStory, event: solstice.Event) {
+    if event is .Open && !s.reader.repeats() { let _ = s.changes.ranges.read(s.reader.tag()) }
+    let count = s.changes.open.len()
+    if !(event is .Close) || count == 0 || s.changes.open[count - 1].depth != s.reader.depth() { return }
+    // A change can hold no text, such as only a part of a field. The changes beside it still grow.
+    if !s.changes.open[count - 1].is_told && (s.draft.number > 0 || s.draft.in_ruby) {
+        let what = s.changes.tell(count - 1)
+        if s.same_change(s.draft.growing, what) is .None {
+            s.draft.growing.push(s.draft.changes.len())
+            s.draft.changes.push(FoundChange { what, is_gone: s.draft.is_deleted, end: .Some(s.draft.length) })
+        }
+    }
+    s.changes.open.truncate(count - 1)
 }
 
-/// Whether the text here is deleted, or moved away.
-fn Changes.take_away(c: Changes) -> bool { c.open.any({ o => c.known[o.what].side is .From }) }
+fn Changes.is_text_gone(c: Changes) -> bool { c.open.any({ o => c.known[o.what].side is .From }) }
 
-/// The innermost open change of each kind without the first `from` ones, from the outside in.
-fn Changes.around(c: Changes, from: u64) -> Vec<u64> {
+/// Returns the place of the open change in `known`, with the range that a move has here.
+priv fn Changes.tell(mut c: Changes, at: u64) -> u64 {
+    c.open[at].is_told = true
+    let what = c.open[at].what
+    if !(c.known[what].kind is .Move) { return what }
+    let range = c.ranges.name(c.known[what].side)
+    if range != c.known[what].range {
+        what = c.know(Tracked { range, ..c.known[what].clone() })
+        c.open[at].what = what
+    }
+    what
+}
+
+/// Tells the innermost open change of each kind without the first `from` ones, from the outside in.
+fn Changes.around(mut c: Changes, from: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let at = c.open.len()
     while at > from {
         at -= 1
         let what = c.open[at].what
-        if !out.any({ i => c.known[i].kind == c.known[what].kind }) { out.push(what) }
+        if !out.any({ i => c.known[i].kind == c.known[what].kind }) { out.push(c.tell(at)) }
     }
     out.reverse()
     out
@@ -178,13 +231,19 @@ fn ReadStory.read_deletion(mut s: ReadStory) fails { solstice.Fault } {
     s.draft = outer
 }
 
-/// Adds text of the paragraph to the open changes around it. Content without text, such as a picture, adds "", so that its change is told too.
+/// Which of these changes in the draft says the same.
+priv fn ReadStory.same_change(s: ReadStory, among: Vec<u64>, what: u64) -> Option<u64> {
+    let .Some(i) = among.find_index({ i => s.draft.changes[i].is_gone == s.draft.is_deleted && s.changes.known[s.draft.changes[i].what] == s.changes.known[what] }) else { return .None }
+    .Some(among[i])
+}
+
+/// Adds text of the paragraph to the open changes around it. Content without text, such as a picture, adds "", so that the changes before and after it stay apart.
 fn ReadStory.add_to_changes(mut s: ReadStory, text: str) {
     let before = std.mem.take(mut s.draft.growing)
     if s.changes.open.is_empty() { return }
     for what in s.changes.around(s.draft.changes_around) {
-        let same = before.find_index({ i => s.draft.changes[i].is_gone == s.draft.is_deleted && s.changes.known[s.draft.changes[i].what] == s.changes.known[what] })
-        let at = if same is .Some(i) { before[i] } else { s.draft.changes.len() }
+        let same = s.same_change(before, what)
+        let at = same ?? s.draft.changes.len()
         if same is .None { s.draft.changes.push(FoundChange { what, is_gone: s.draft.is_deleted, end: .None }) }
         s.draft.changes[at].text.push(text)
         s.draft.changes[at].end = .Some(s.draft.length + if s.draft.is_deleted { 0 } else { text.len() })
@@ -192,7 +251,6 @@ fn ReadStory.add_to_changes(mut s: ReadStory, text: str) {
     }
 }
 
-/// The first word from an offset on.
 priv fn word_after(text: str, at: u64) -> str {
     let near = text[at..text.floor_char_boundary(std.num.min(at + MAX_AFTER, text.len()))].trim()
     near[..std.text.find_byte_from(near, 0, { b => is_space(b) }) ?? near.len()].clone()
@@ -200,11 +258,10 @@ priv fn word_after(text: str, at: u64) -> str {
 
 priv fn Tracked.bytes(t: Tracked) -> u64 { 128 + t.author.len() + t.date.len() }
 
-/// A change as a block.
 priv fn ReadStory.told(mut s: ReadStory, move on: solstice.Place, what: Tracked, change: FoundChange, before: str) -> solstice.Block {
-    if !(what.kind is .Move) || what.side is .From || s.changes.links.move_end(.From, what.range).first is .None { s.changes.tracked += 1 }
+    if !(what.kind is .Move) || what.side is .From || !s.changes.links.has_moved(.From, what.range) { s.changes.tracked += 1 }
     let link: solstice.ChangeLink = .None
-    if what.kind is .Move && s.changes.links.other_end(what) is .Some(number) { link = if what.side is .From { .MovedTo(s.place(number)) } else { .MovedFrom(s.place(number)) } }
+    if what.kind is .Move && s.changes.links.other_end(what, s.draft.number) is .Some(number) { link = if what.side is .From { .MovedTo(s.place(number)) } else { .MovedFrom(s.place(number)) } }
     if what.kind is .Deletion && change.is_paragraph_end && s.changes.links.joined.get_cloned(s.draft.number) is .Some(number) { link = .JoinedWith(s.place(number)) }
     let body: solstice.Body = .Change { on: .Some(on), kind: what.kind, author: what.author.clone(), date: what.date.clone(), text: change.text.clone(), before: before.clone(), is_paragraph_end: change.is_paragraph_end, link }
     solstice.Block { body }
@@ -250,7 +307,6 @@ fn ReadStory.take_changes(mut s: ReadStory) -> Vec<solstice.Block> fails { solst
     out
 }
 
-/// Whether one of the fonts of a w:rFonts is a symbol font.
 fn has_symbol_font(tag: solstice.Tag) -> bool { ["ascii", "hAnsi", "eastAsia", "cs"].any({ slot => is_symbol_font(tag.attr(.Word, slot).to_owned()) }) }
 
 /// Reads a tracked change in properties. What was there before a change of the formatting is no content.
@@ -266,13 +322,11 @@ fn ReadStory.read_property_change(mut s: ReadStory) fails { solstice.Fault } {
     let _ = s.skip()?
 }
 
-/// Whether the element is the start of a changed content control.
 fn starts_changed_control(local: str) -> bool { local == "customXmlInsRangeStart" || local == "customXmlDelRangeStart" || local == "customXmlConflictInsRangeStart" || local == "customXmlConflictDelRangeStart" }
 
 /// Whether the current element is a property of the paragraph mark.
 fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
-/// Whether the current element is a property of a run.
 fn ReadStory.is_of_run(s: ReadStory) -> bool { s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") }
 
 fn ReadStory.keep_look(mut s: ReadStory) {
@@ -288,7 +342,7 @@ priv fn is_east_asian(c: u32) -> bool {
 /// Marks the texts of the current run with their look. Its properties can stand after them.
 fn ReadStory.close_run(mut s: ReadStory) {
     if s.draft.run.texts.is_empty() { return }
-    let look = s.draft.run.look.or(s.styles.look(s.draft.style, s.draft.run.style))
+    let look = s.draft.run.look.or(s.styles.look(s.draft.style, s.draft.run.style)).in_script()
     let baseline = look.baseline ?? .Level
     let shift = if baseline is .Level { look.position ?? .Level } else { baseline }
     let high_name = look.high.clone() ?? ""

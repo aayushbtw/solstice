@@ -797,6 +797,9 @@ class Words(Case):
         self.assert_different(aid, output([text]), 'p1: the insertion by Ana of "mi" is lost')
         page = word_file(p(changed("ins", "Ana", code("PAGE") + mark("separate")) + r("3") + mark("end")))
         self.assert_same(page, output([para("p1", "3", fields=[{"code": "PAGE", "text": "3"}]), told("p1", "insertion", "Ana")]))
+        empty = word_file(p(r("a") + changed("del", "Ben", "<w:r><w:lastRenderedPageBreak/></w:r>")))
+        self.assert_same(empty, output([para("p1", "a"), told("p1", "deletion", "Ben")]))
+        self.assert_different(empty, output([para("p1", "a")]), 'p1: the deletion by Ben of "" is lost')
         for content in (changed("moveFrom", "Ana", r("c")) + changed("moveTo", "Ana", r("b")), changed("moveTo", "Ana", r("b")) + changed("moveFrom", "Ana", r("c"))):
             for words in ("bc", "cb"):
                 self.assert_same(word_file(p(content)), output([para("p1", "b"), told("p1", "move", "Ana", words)]))

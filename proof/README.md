@@ -75,7 +75,7 @@ The exit status is `0` when at least one file is the same, none is different and
 - Whether text is struck, raised or hidden. A look of these kinds only has to name words of its paragraph.
 - The order of `fields` in a paragraph, of links with different texts, and of the replies to a comment
 - Switches of a field that `fields` tells, and its text, which only has to be in the paragraph
-- An inserted paragraph mark, an insertion that someone else deleted again, and changes of the formatting of tables and sections
+- An inserted paragraph mark, the words of an insertion that someone else deleted again, and changes of the formatting of tables and sections
 - The date of a change of formatting, how often a change without words is there, and which of two changes by one author has which date or `before`
 - Whether `joined_with`, `to` and `from` of a change name the right paragraph. They have to name one of the file, and `joined_with` a later one of the same part.
 - Entries of `holds` other than `tables`, `footnotes`, `endnotes`, `comments` and `replies`. One for formatting changes excuses them when it is over 0.

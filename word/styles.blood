@@ -10,6 +10,10 @@ struct TextLook {
     ascii: Option<str> = .None
     high: Option<str> = .None
     east_asian: Option<str> = .None
+    cs: Option<bool> = .None
+    rtl: Option<bool> = .None
+    /// The font of w:cs in w:rFonts.
+    complex: Option<str> = .None
 }
 
 /// Reads an element directly in a w:rPr.
@@ -21,7 +25,9 @@ fn TextLook.read(mut l: TextLook, tag: solstice.Tag) {
         "dstrike" => l.dstrike = .Some(is_on(value)),
         "vertAlign" => l.baseline = .Some(if value == "superscript" { .Raised } else if value == "subscript" { .Lowered } else { .Level }),
         "position" => l.position = .Some(solstice.shift_of(value.to_owned())),
-        "rFonts" => l = TextLook { ascii: font_in(tag, "ascii"), high: font_in(tag, "hAnsi"), east_asian: font_in(tag, "eastAsia") }.or(l),
+        "cs" => l.cs = .Some(is_on(value)),
+        "rtl" => l.rtl = .Some(is_on(value)),
+        "rFonts" => l = TextLook { ascii: font_in(tag, "ascii", "asciiTheme"), high: font_in(tag, "hAnsi", "hAnsiTheme"), east_asian: font_in(tag, "eastAsia", "eastAsiaTheme"), complex: font_in(tag, "cs", "cstheme") }.or(l),
         _ => {},
     }
 }
@@ -29,11 +35,14 @@ fn TextLook.read(mut l: TextLook, tag: solstice.Tag) {
 /// A longer name is cut, because the output repeats it for each look. The names in Word have at most 31 characters.
 const MAX_FONT_BYTES: u64 = 128
 
-priv fn font_in(tag: solstice.Tag, slot: str) -> Option<str> {
-    if tag.attr(.Word, "${slot}Theme") != "" { return .Some("") }
-    let name = tag.attr(.Word, slot).to_owned()
-    if name == "" { .None } else { .Some(name[..name.floor_char_boundary(std.num.min(name.len(), MAX_FONT_BYTES))].clone()) }
+priv fn font_in(tag: solstice.Tag, slot: str, theme: str) -> Option<str> {
+    if tag.attr(.Word, theme) != "" { return .Some("") }
+    let name = start_of(tag.attr(.Word, slot), MAX_FONT_BYTES)
+    if name == "" { .None } else { .Some(name) }
 }
+
+/// At most the first `max` bytes, without a part of a character.
+fn start_of(text: str, max: u64) -> str { text[..text.floor_char_boundary(std.num.min(text.len(), max))].clone() }
 
 fn is_symbol_font(name: str) -> bool {
     let font = std.text.ascii_lower_str(name)
@@ -47,7 +56,13 @@ fn TextLook.or(l: TextLook, below: TextLook) -> TextLook {
         vanish: first_of(l.vanish, below.vanish), strike: first_of(l.strike, below.strike), dstrike: first_of(l.dstrike, below.dstrike),
         baseline: first_of(l.baseline, below.baseline), position: first_of(l.position, below.position),
         ascii: first_of(l.ascii, below.ascii), high: first_of(l.high, below.high), east_asian: first_of(l.east_asian, below.east_asian),
+        cs: first_of(l.cs, below.cs), rtl: first_of(l.rtl, below.rtl), complex: first_of(l.complex, below.complex),
     }
+}
+
+/// In a run of a complex script every character takes the font of that slot (ISO 29500-1, 17.3.2.26).
+fn TextLook.in_script(l: TextLook) -> TextLook {
+    if (l.cs ?? false) || (l.rtl ?? false) { TextLook { ascii: l.complex.clone(), high: l.complex.clone(), east_asian: l.complex.clone(), ..l.clone() } } else { l.clone() }
 }
 
 struct Style {
@@ -175,13 +190,16 @@ fn Styles.inherit(mut s: Styles) {
     let ascii = s.inherited({ style => style.look.ascii.clone() })
     let high = s.inherited({ style => style.look.high.clone() })
     let east_asian = s.inherited({ style => style.look.east_asian.clone() })
+    let cs = s.inherited({ style => style.look.cs })
+    let rtl = s.inherited({ style => style.look.rtl })
+    let complex = s.inherited({ style => style.look.complex.clone() })
     let outline = s.inherited({ style => style.outline })
     let num = s.inherited({ style => style.num })
     let num_level = s.inherited({ style => style.num_level })
     for i in 0..s.styles.len() {
         s.styles[i].look = TextLook {
             vanish: vanish[i], strike: strike[i], dstrike: dstrike[i], baseline: baseline[i], position: position[i],
-            ascii: ascii[i].clone(), high: high[i].clone(), east_asian: east_asian[i].clone(),
+            ascii: ascii[i].clone(), high: high[i].clone(), east_asian: east_asian[i].clone(), cs: cs[i], rtl: rtl[i], complex: complex[i].clone(),
         }
         s.styles[i].outline = outline[i]
         s.styles[i].num = num[i]
@@ -228,7 +246,6 @@ fn Styles.linked_num(s: Styles, id: str) -> u64 {
     if s.styles[i].num is .Some(given) { given.num } else { 0 }
 }
 
-/// The look that these styles give a run.
 /// w:vanish and w:strike are toggles: a paragraph style and a character style that both set one cancel out (ISO 29500-1, 17.7.3).
 fn Styles.look(s: Styles, paragraph: str, character: str) -> TextLook {
     let below = s.style_look(paragraph, true)

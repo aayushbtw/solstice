@@ -1,6 +1,5 @@
 namespace solstice.word
 
-/// A run with these properties.
 priv fn looking(properties: str, text: str) -> str { "<w:r><w:rPr>$properties</w:rPr><w:t$KEEP>$text</w:t></w:r>" }
 
 priv fn in_style(id: str, text: str) -> str { looking("<w:rStyle w:val=\"$id\"/>", text) }
@@ -90,6 +89,24 @@ test "each character takes the font of its script" {
         (p("${r("a\u{F0B7}\u{F0FF}")}"), "\"\u{F0B7}\u{F0FF}\" in symbol font unknown"), (p(looking(font("w:hAnsi=\"Harbour Signs\""), "a\u{F020}b")), "\"\u{F020}\" in symbol font Harbour Signs"),
         (p(looking(font("w:hAnsiTheme=\"minorHAnsi\""), "\u{F0B7}")), "\"\u{F0B7}\" in symbol font unknown"), (p(looking(FONT, "a\u{F0B7}")), "\"a\u{F0B7}\" in symbol font Symbol"),
     ])?
+}
+
+test "every character of a run in a complex script takes the font of that script" {
+    let font: fn(str) -> str = { slots => "<w:rFonts $slots/>" }
+    let mixed = "w:ascii=\"Webdings\" w:hAnsi=\"Webdings\" w:eastAsia=\"Webdings\""
+    let named = "\"aé海\" in symbol font"
+    let styles = "${look_style("paragraph", "Par", "", "<w:rtl/>${font("w:cs=\"Symbol\"")}")}${look_style("paragraph", "ParChild", "Par", "")}${look_style("character", "Letter", "", "<w:cs/>")}"
+    for on in ["<w:cs/>", "<w:rtl/>", "<w:rtl w:val=\"1\"/>"] {
+        assert_looks("", [
+            (p(looking("${font("$mixed w:cs=\"Symbol\"")}$on", "aé海")), "$named Symbol"), (p(looking("${font("$mixed w:cs=\"Arial\"")}$on", "aé海")), ""), (p(looking("${font(mixed)}$on", "aé海")), ""),
+            (p(looking("${font("w:cs=\"Symbol\" w:cstheme=\"minorBidi\"")}$on", "a")), ""), (p(looking("${font("w:cs=\"Harbour Signs\"")}$on", "\u{F0B7}")), "\"\u{F0B7}\" in symbol font Harbour Signs"),
+        ])?
+    }
+    assert_looks(styles, [
+        (under("Par", r("aé海")), "$named Symbol"), (under("ParChild", r("aé海")), "$named Symbol"), (under("Par", looking("<w:rtl w:val=\"0\"/>", "a")), ""),
+        (p(looking("<w:rStyle w:val=\"Letter\"/>${font("w:cs=\"Symbol\"")}", "aé海")), "$named Symbol"), (p(looking("${font("$mixed w:cs=\"Symbol\"")}<w:cs w:val=\"0\"/>", "a")), "\"a\" in symbol font Webdings"),
+    ])?
+    assert_looks(look_defaults("<w:cs/>${font("w:cs=\"Symbol\"")}"), [(p(r("aé海")), "$named Symbol")])?
 }
 
 test "looks in tables, notes and headers are named, and the hidden texts of the file are counted" {
@@ -198,6 +215,67 @@ test "a move names its other end, but not when the file has only one end or uses
     ])?
 }
 
+priv fn starts(side: str, id: str) -> str { "<w:${side}RangeStart w:id=\"$id\" w:name=\"m$id\"/>" }
+
+priv fn ends(side: str, id: str) -> str { "<w:${side}RangeEnd w:id=\"$id\"/>" }
+
+priv fn moved(side: str, text: str) -> str { by(side, "Ana", r(text)) }
+
+/// What the JSON of a change has under a key, or "".
+priv fn value_of(line: str, key: str) -> str {
+    let start = "\"$key\": \""
+    let from = (line.find(start) ?? return "") + start.len()
+    line[from..line.find_from("\"", from) ?? line.len()].clone()
+}
+
+/// Checks the text and the other paragraph of each change, and how many the file holds.
+priv fn assert_told(cases: Vec<(str, str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (body, want, holds) in cases {
+        let got = read_pages(word_file(body, [])?)?
+        let told: Vec<str> = []
+        for l in got.json.lines() {
+            if !l.starts_with(CHANGE_JSON) { continue }
+            let (to, from) = (value_of(l, "to"), value_of(l, "from"))
+            told.push("${value_of(l, "on")} ${value_of(l, "kind")} ${value_of(l, "text")}${if to == "" { "" } else { " to $to" }}${if from == "" { "" } else { " from $from" }}")
+        }
+        std.r#test.assert_eq_str(body, std.text.join(told, ", "), want)
+        std.r#test.assert_eq_str("holds of $body", holds_of(got.survey), holds)
+    }
+}
+
+test "each paragraph of a move over several paragraphs names its own other paragraph" {
+    let side: fn(str, Vec<str>) -> str = { side, texts => "${starts(side, "1")}${std.text.join([p("${mark(side, "Ana")}${moved(side, t)}") for t in texts], "")}${ends(side, "1")}" }
+    let between = p(r("x"))
+    assert_told([
+        ("${side("moveFrom", ["a", "b", "c"])}$between${side("moveTo", ["a", "b", "c"])}", "p1 move a to p5, p2 move b to p6, p3 move c to p7, p5 move a from p1, p6 move b from p2, p7 move c from p3", "3 tracked changes"),
+        ("${side("moveFrom", ["a", "b"])}$between${side("moveTo", ["ab"])}", "p1 move a to p4, p2 move b to p4, p4 move ab", "2 tracked changes"),
+        ("${side("moveFrom", ["a", "b", "c"])}$between${side("moveTo", ["a", "bc"])}", "p1 move a, p2 move b, p3 move c, p5 move a, p6 move bc", "3 tracked changes"),
+        ("${starts("moveFrom", "1")}${p(moved("moveFrom", "a"))}${p(by("moveFrom", "Ana", "<w:proofErr/>"))}${ends("moveFrom", "1")}${side("moveTo", ["a", ""])}", "p1 move a to p3, p2 move  to p4, p3 move a from p1, p4 move  from p2", "2 tracked changes"),
+    ])?
+}
+
+test "the end of a move range closes the range with its id" {
+    assert_told([
+        ("${p("${starts("moveFrom", "1")}${starts("moveFrom", "2")}${ends("moveFrom", "1")}${moved("moveFrom", "a")}${ends("moveFrom", "2")}")}${p("${starts("moveTo", "1")}${moved("moveTo", "b")}${ends("moveTo", "1")}")}${p("${starts("moveTo", "2")}${moved("moveTo", "a")}${ends("moveTo", "2")}")}", "p1 move a to p3, p2 move b, p3 move a from p1", "2 tracked changes"),
+        ("${starts("moveFrom", "1")}${p(moved("moveFrom", "a"))}${starts("moveFrom", "2")}${p(moved("moveFrom", "b"))}${ends("moveFrom", "2")}${p(moved("moveFrom", "c"))}${ends("moveFrom", "1")}${p(moved("moveFrom", "d"))}${starts("moveTo", "2")}${p(moved("moveTo", "b"))}${ends("moveTo", "2")}${starts("moveTo", "1")}${p(moved("moveTo", "a"))}${p(moved("moveTo", "c"))}${ends("moveTo", "1")}", "p1 move a to p6, p2 move b to p5, p3 move c to p7, p4 move d, p5 move b from p2, p6 move a from p1, p7 move c from p3", "4 tracked changes"),
+        ("${p(by("moveFrom", "Ana", "${starts("moveFrom", "1")}${r("a")}${ends("moveFrom", "1")}${r("b")}"))}${p("${starts("moveTo", "1")}${moved("moveTo", "a")}${ends("moveTo", "1")}")}", "p1 move a to p2, p1 move b, p2 move a from p1", "2 tracked changes"),
+    ])?
+}
+
+test "a change that holds no text is told, and does not split the changes beside it" {
+    for nothing in ["", BEGIN, "<w:r><w:lastRenderedPageBreak/></w:r>", "<w:r><w:pgNum/></w:r>", "<w:commentRangeStart w:id=\"1\"/>", "<w:bookmarkStart w:name=\"x\"/>"] {
+        assert_told([
+            (p("${r("a")}${by("ins", "Ana", nothing)}${r("b")}${by("del", "Ben", nothing)}"), "p1 insertion , p1 deletion ", "2 tracked changes"),
+            (p("${by("ins", "Ana", r("a"))}${by("del", "Ben", nothing)}${by("ins", "Ana", nothing)}${by("ins", "Ana", r("b"))}"), "p1 insertion ab, p1 deletion ", "2 tracked changes"),
+            (p(by("ins", "Ana", "${r("a")}${by("del", "Ben", nothing)}${r("b")}")), "p1 insertion ab, p1 deletion ", "2 tracked changes"),
+            (p(by("ins", "Ana", by("del", "Ben", nothing))), "p1 deletion , p1 insertion ", "2 tracked changes"),
+            (p(by("ins", "Ana", "$nothing${by("del", "Ben", gone("a"))}")), "p1 insertion a, p1 deletion a", "2 tracked changes"),
+            (by("ins", "Ana", p("${r("a")}$nothing")), "p1 insertion a", "1 tracked changes"),
+            (p("${r("a")}${ruby("${r("u")}${by("ins", "Ana", nothing)}", r("海"))}"), "p1 insertion ", "1 tracked changes"),
+        ])?
+    }
+}
+
 test "changed rows and cells are told before the changes in their text" {
     assert_changes([], [
         ("<w:tbl><w:tr><w:trPr>${by("ins", "Ana", "")}</w:trPr><w:tc>${p(r("a"))}</w:tc></w:tr><w:tr><w:trPr>${by("del", "Ben", "")}</w:trPr><w:tc>${p("${mark("del", "Ben")}${by("del", "Ben", gone("b"))}")}</w:tc></w:tr></w:tbl>", "<!-- table t1, all 2 rows -->\n| a |\n| --- |\n| |\n<!-- change in t1!1 by Ana, 2026-05-02: inserted the row -->\n<!-- change in t1!2 by Ben, 2026-05-02: deleted the row -->\n<!-- change in p2 by Ben, 2026-05-02: deleted \"b\" and the end of the paragraph -->\n", "\"on\": \"t1!1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\"\n\"on\": \"t1!2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\"\n\"on\": \"p2\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"b\", \"paragraph_end\": true", "1 tables, 3 tracked changes; "),
@@ -248,10 +326,19 @@ test "changes of the formatting and the numbering are only counted" {
 }
 
 test "the tracked changes of one paragraph have a size limit" {
-    let runs = std.text.repeat("${r("a")}${by("del", "Ben", gone("b"))}", 60)
-    let file = word_file(p(by("ins", std.text.repeat("x", 600_000), runs)), [])?
+    let runs = std.text.repeat("${r("a")}${by("del", "Ben", gone("b"))}", 29_000)
+    let file = word_file(p(by("ins", std.text.repeat("x", MAX_SIGNED), runs)), [])?
     let got = try { let _ = read_file(file)?; "" } catch { solstice.Fault { part, why, .. } => "$part: $why" }
     std.r#test.assert_eq_str("size", got, "word/document.xml: The tracked changes of p1 take more than 67108864 bytes with their texts and authors.")
+}
+
+test "a long author or date is cut, and the file still reads" {
+    let long = std.text.repeat("é", 511)
+    let got = read_pages(word_file(p("<w:ins w:author=\"x$long\" w:date=\"$long\">${r("a")}</w:ins>"), [])?)?
+    std.r#test.assert_eq_str("author", value_of(got.json.lines()[1], "author"), "x${std.text.repeat("é", 509)}")
+    std.r#test.assert_eq_str("date", value_of(got.json.lines()[1], "date"), std.text.repeat("é", 510))
+    let many = read_pages(word_file(p(by("ins", std.text.repeat("x", 4_000), std.text.repeat("${r("a")}${by("del", "Ben", gone("b"))}", 9_000))), [])?)?
+    std.r#test.assert_eq_str("holds", holds_of(many.survey), "27000 tracked changes")
 }
 
 test "read tells each tracked change that check finds, or names what it does not read" {
