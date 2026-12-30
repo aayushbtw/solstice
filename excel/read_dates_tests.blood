@@ -1,0 +1,121 @@
+namespace solstice.excel
+
+/// The ids of a date, a time and a duration format.
+const DATE_ID: str = "14"
+const TIME_ID: str = "20"
+const ELAPSED_ID: str = "46"
+/// What 46027 prints as in each of them.
+const AS_DATE: str = "2026-01-05"
+const AS_TIME: str = "2026-01-05 00:00:00"
+const AS_ELAPSED: str = "1104648:00:00"
+
+/// A workbook with this row, where style 1 has the number format `id`, which means `code` unless that is empty.
+fn dated_parts(cells: str, id: str, code: str, is_1904: bool) -> Vec<solstice.testdata.Part> {
+    let format = if code == "" { "" } else { "<numFmts><numFmt numFmtId=\"$id\" formatCode=\"${code.replace("\"", "&quot;").replace("<", "&lt;")}\"/></numFmts>" }
+    let styles = root("styleSheet", "$format<cellXfs><xf/><xf numFmtId=\"$id\"/></cellXfs>")
+    workbook([page(rows("<row r=\"1\">$cells</row>"))], if is_1904 { "<workbookPr date1904=\"1\"/>" } else { "" }, "", [("styles", "styles.xml", styles)])
+}
+
+fn printed_cell(file: solstice.Opened) -> str fails { solstice.Fault } {
+    let line = printed(file)?.lines()[3]
+    line["| 1 | ".len()..line.len() - " |".len()].clone()
+}
+
+test "a stored number prints as the date, time or duration that its format shows" {
+    // Without a key, the number prints as it is and is named.
+    let from_1900: Vec<(str, str, str, str)> = [
+        (DATE_ID, "0", "", "0"), (DATE_ID, "-0", "", "-0"), (DATE_ID, "0.4375", "time", "10:30:00"), (DATE_ID, "1", "date", "1900-01-01"), (DATE_ID, "59", "date", "1900-02-28"), (DATE_ID, "59.9999999", "", "59.9999999"),
+        (DATE_ID, "60", "", "60"), (DATE_ID, "60.5", "", "60.5"), (DATE_ID, "60.9999999", "date", "1900-03-01 00:00:00"), (DATE_ID, "61", "date", "1900-03-01"),
+        (DATE_ID, "46027", "date", "2026-01-05"), (DATE_ID, "46027.0", "date", "2026-01-05"), (DATE_ID, "4.6027E4", "date", "2026-01-05"), (DATE_ID, "46027.4375", "date", "2026-01-05 10:30:00"),
+        (DATE_ID, "46027.000001", "date", "2026-01-05 00:00:00"), (DATE_ID, "46027.999999999", "date", "2026-01-06 00:00:00"),
+        (DATE_ID, "-1", "", "-1"), (DATE_ID, "2958465", "date", "9999-12-31"), (DATE_ID, "2958465.9999999", "", "2958465.9999999"), (DATE_ID, "2958466", "", "2958466"),
+        (TIME_ID, "0", "time", "00:00:00"), (TIME_ID, "0.4375", "time", "10:30:00"), (TIME_ID, "0.999999", "date", "1900-01-01 00:00:00"), (TIME_ID, "1", "date", "1900-01-01 00:00:00"), (TIME_ID, "60.5", "", "60.5"),
+        (TIME_ID, "46027", "date", "2026-01-05 00:00:00"), (TIME_ID, "-0.5", "", "-0.5"), (TIME_ID, "2958466", "", "2958466"),
+        (ELAPSED_ID, "0", "duration", "00:00:00"), (ELAPSED_ID, "0.999999", "duration", "24:00:00"), (ELAPSED_ID, "1.5625", "duration", "37:30:00"), (ELAPSED_ID, "60", "duration", "1440:00:00"),
+        (ELAPSED_ID, "-1", "", "-1"), (ELAPSED_ID, "2958466", "", "2958466"),
+    ]
+    let from_1904: Vec<(str, str, str, str)> = [
+        (DATE_ID, "0", "date", "1904-01-01"), (DATE_ID, "0.4375", "date", "1904-01-01 10:30:00"), (DATE_ID, "1", "date", "1904-01-02"), (DATE_ID, "59", "date", "1904-02-29"), (DATE_ID, "60", "date", "1904-03-01"), (DATE_ID, "60.5", "date", "1904-03-01 12:00:00"),
+        (DATE_ID, "44565", "date", "2026-01-05"), (DATE_ID, "-1", "", "-1"), (DATE_ID, "2957003", "date", "9999-12-31"), (DATE_ID, "2957004", "", "2957004"),
+        (TIME_ID, "0", "time", "00:00:00"), (TIME_ID, "0.4375", "time", "10:30:00"), (TIME_ID, "0.999999", "date", "1904-01-02 00:00:00"), (TIME_ID, "44565", "date", "2026-01-05 00:00:00"),
+        (ELAPSED_ID, "1.5625", "duration", "37:30:00"), (ELAPSED_ID, "60", "duration", "1440:00:00"), (ELAPSED_ID, "2957004", "", "2957004"),
+    ]
+    for (is_1904, cases) in [(false, from_1900), (true, from_1904)] {
+        for (id, text, key, want) in cases {
+            let label = "$id $text $is_1904"
+            let file = opened(dated_parts("<c r=\"A1\" s=\"1\"><v>$text</v></c>", id, "", is_1904))?
+            std.r#test.assert_eq_str(label, printed_cell(file)?, want)
+            let json = if key == "" { text.clone() } else { "{\"$key\": \"$want\", \"stored\": \"$text\"}" }
+            std.r#test.assert_eq_str(label, printed_json(file)?.lines()[1], "{\"at\": \"Kites!1\", \"cells\": {\"A\": $json}}")
+            std.r#test.assert_eq_str(label, unread(file, "xl/worksheets/s0.xml")?, if key == "" { "c 1 0 $DATE_AS_NUMBER" } else { "" })
+        }
+    }
+}
+
+test "a number that is far too large and text that is no number are not dates" {
+    for id in [DATE_ID, TIME_ID, ELAPSED_ID] {
+        for (text, json, why) in [("1e300", "1e300", DATE_AS_NUMBER), ("12x", "\"12x\"", NOT_A_NUMBER)] {
+            let file = opened(dated_parts("<c r=\"A1\" s=\"1\"><v>$text</v></c>", id, "", false))?
+            std.r#test.assert_eq_str("$id $text", printed_json(file)?.lines()[1], "{\"at\": \"Kites!1\", \"cells\": {\"A\": $json}}")
+            std.r#test.assert_eq_str("$id $text", unread(file, "xl/worksheets/s0.xml")?, "c 1 0 $why")
+        }
+    }
+}
+
+test "a time just below a full minute rounds up to it" {
+    let cells = std.text.join(["<c s=\"1\"><v>${46027.0 + i.to_f64() / 1440.0 - 0.000000001}</v></c>" for i in 0..1440], "")
+    for id in [DATE_ID, TIME_ID, ELAPSED_ID] {
+        let out = printed_json(opened(dated_parts(cells, id, "", false))?)?
+        assert !out.contains(":60") && !out.contains(":59\"") && std.text.split(out, ":00\"").len() == 1441
+    }
+}
+
+test "the number format decides what a number shows" {
+    let cases: Vec<(str, str, str, str)> = []
+    let dates: Vec<u64> = [14, 15, 16, 17, 22, 27, 28, 29, 30, 31, 36, 50, 51, 52, 53, 54, 57, 58, 71, 72, 73, 74, 77, 81]
+    let times: Vec<u64> = [18, 19, 20, 21, 32, 33, 34, 35, 45, 47, 55, 56, 75, 76, 78, 80]
+    let numbers: Vec<u64> = [0, 9, 13, 23, 26, 37, 44, 48, 49, 59, 70, 82]
+    for (ids, want) in [(dates, AS_DATE), (times, AS_TIME), ([46, 79], AS_ELAPSED), (numbers, "46027")] {
+        for id in ids { cases.push(("$id", "", want.clone(), "")) }
+    }
+    for (code, want, why) in [
+        ("[$-409]mmmm\\ d\\,\\ yyyy;@", AS_DATE, ""), ("d h:mm", AS_DATE, ""), ("[h]:mm d", AS_DATE, ""), ("yyyy [h]", AS_DATE, ""), ("mm:ss", AS_TIME, ""), ("[$-409]h:mm AM/PM", AS_TIME, ""),
+        ("[h]:mm", AS_ELAPSED, ""), ("[hh]:mm:ss", AS_ELAPSED, ""), ("[mm]:ss", AS_ELAPSED, ""), ("[m]", AS_ELAPSED, ""), ("[ss]", AS_ELAPSED, ""), ("[s].00", AS_ELAPSED, ""), ("[h]\"h \"m\"m\"", AS_ELAPSED, ""),
+        ("[=0]?;hh:mm", "46027", MAYBE_DATE), ("[<1]0;[h]:mm", "46027", MAYBE_DATE), ("\"Day\" 0", "46027", ""), ("[Red]0", "46027", ""),
+    ] { cases.push(("200", code.clone(), want.clone(), why.clone())) }
+    for (id, code, want, why) in cases {
+        let file = opened(dated_parts("<c s=\"1\"><v>46027</v></c>", id, code, false))?
+        std.r#test.assert_eq_str("$id $code", printed_cell(file)?, want)
+        std.r#test.assert_eq_str("$id $code", unread(file, "xl/worksheets/s0.xml")?, if why == "" { "" } else { "c 1 0 $why" })
+    }
+}
+
+test "a number that can be a date says when the days count from 1904" {
+    for (cell, code, want) in [("<c s=\"1\"><v>9</v></c>", "[=0]?;hh:mm", "c 1 0 $MAYBE_DATE $FROM_1904"), ("<c s=\"7\"><v>9</v></c>", "0", "c 1 0 $UNKNOWN_FORMAT $FROM_1904"), ("<c s=\"1\"><v>9</v></c>", "0", "")] {
+        std.r#test.assert_eq_str(cell, unread(opened(dated_parts(cell, "200", code, true))?, "xl/worksheets/s0.xml")?, want)
+    }
+}
+
+test "a printed date goes back with --set as the same number" {
+    let from_1900: Vec<str> = ["61", "46027", "2958465"]
+    let from_1904: Vec<str> = ["0", "1", "44565", "2957003"]
+    for (is_1904, numbers) in [(false, from_1900), (true, from_1904)] {
+        for id in ["14", "71", "81"] {
+            for number in numbers {
+                let parts = dated_parts("<c r=\"A1\" s=\"1\"><v>$number</v></c>", id, "", is_1904)
+                let done = set(parts, [("A1", printed_cell(opened(parts)?)?)])?
+                if !done.report.written { std.r#test.fail_msg(done.report.text()) }
+                std.r#test.assert_eq_str("$id $number", done.sheets[0], rows("<row r=\"1\"><c r=\"A1\" s=\"1\"><v>$number</v></c></row>"))
+            }
+        }
+    }
+    for id in ["46", "79"] {
+        assert solstice.kinds(set(dated_parts("<c r=\"A1\" s=\"1\"><v>1</v></c>", id, "", false), [("A1", "2026-01-05")])?.report) == ["number_format"]
+    }
+}
+
+test "a formula prints the date that the file stores for it" {
+    let file = opened(dated_parts("<c s=\"1\"><f>B1</f><v>46027</v></c>", "14", "", false))?
+    std.r#test.assert_eq_str("date", printed_cell(file)?, "2026-01-05")
+    std.r#test.assert_eq_str("named", unread(file, "xl/worksheets/s0.xml")?, "f 1 2 $FORMULA")
+}
