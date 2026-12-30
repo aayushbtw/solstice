@@ -491,9 +491,13 @@ priv fn Markdown.print(mut m: Markdown, line: str) { m.size += add_lines(mut m.o
 priv fn Markdown.wait(mut m: Markdown, text: str) { m.size += add_lines(mut m.waiting, text) }
 
 /// A state that `back` returns to. When the table ended after it, `kept` has the text that waited and its formulas.
-struct MarkdownMark { out: u64 = 0, waiting: u64 = 0, size: u64 = 0, table: OpenTable = OpenTable {}, formula_rows: u64 = 0, kept: Option<(str, FormulaList)> = .None }
+struct MarkdownMark { out: u64 = 0, waiting: u64 = 0, size: u64 = 0, table: OpenTable = OpenTable {}, kept: Option<(str, FormulaList)> = .None }
 
-fn Markdown.mark(m: Markdown) -> MarkdownMark { MarkdownMark { out: m.out.len(), waiting: m.waiting.len(), size: m.size, table: m.table.clone(), formula_rows: m.formulas.rows } }
+/// Only the last mark can be given to `back`.
+fn Markdown.mark(mut m: Markdown) -> MarkdownMark {
+    m.formulas.mark()
+    MarkdownMark { out: m.out.len(), waiting: m.waiting.len(), size: m.size, table: m.table.clone() }
+}
 
 fn MarkdownMark.keep(mut mark: MarkdownMark, m: Markdown) {
     if mark.kept is .None { mark.kept = .Some((m.waiting[..std.num.min(mark.waiting, m.waiting.len())].clone(), m.formulas.clone())) }
@@ -505,7 +509,7 @@ fn Markdown.back(mut m: Markdown, mark: MarkdownMark) {
         m.waiting = waiting.clone()
         m.formulas = formulas.clone()
     } else { m.waiting = m.waiting[..mark.waiting].clone() }
-    m.formulas.back(mark.formula_rows)
+    m.formulas.back()
     m.size = mark.size
     m.table = mark.table.clone()
 }

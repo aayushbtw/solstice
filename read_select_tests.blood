@@ -493,6 +493,26 @@ test "each piece lists the formulas of its own rows, and they count towards the 
     }
 }
 
+test "each piece lists the formulas of its own rows when the rows are out of order" {
+    let numbers: Vec<u64> = [1, 2, 5, 3, 4, 7]
+    let passages: Vec<Passage> = [alone(sheet_at("Costs", "A1:A7", [1]))]
+    for row in numbers { passages.push(alone(Block { at: .Some(Place { section: .Named("Costs"), spot: .Grid(.Rows { first: row, last: row }) }), body: .Row(.Values([(1, SheetCell { formula: "=\"row $row\"", ..a_number("$row") })])) })) }
+    let file = invented(.Excel, "1 sheet", ["Costs"], move passages)
+    let counts: std.BTreeSet<u64> = std.BTreeSet.new()
+    for limit in 60u64..=400 {
+        let all: Vec<str> = []
+        let parts = pieces(file, ["--limit", "$limit"])?
+        counts.insert(parts.len())
+        for part in parts {
+            let rows = [line.split("|")[1].trim().clone() for line in part.lines() if line.starts_with("| ") && !line.starts_with("| |") && !line.starts_with("| ---")]
+            std.r#test.assert_eq_str("$limit", std.text.join(formula_lines_of(part), "\n"), "<!-- formulas: ${std.text.join(["A$row =\"row $row\"" for row in rows], "; ")} -->")
+            for row in rows { all.push(row.clone()) }
+        }
+        std.r#test.assert_eq_str("$limit", std.text.join(all, " "), "1 2 5 3 4 7")
+    }
+    assert counts.contains(1) && counts.contains(2) && counts.contains(3) && counts.contains(4)
+}
+
 test "a row that is too wide lists only the formulas of the columns that it shows" {
     let text = text_with(sheet_of_formulas(1, 9), ["--limit", "420"])?
     let row = [line.clone() for line in text.lines() if line.starts_with("| 1 |")][0].clone()

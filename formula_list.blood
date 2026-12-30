@@ -11,8 +11,11 @@ priv enum FormulaChange { Add { item: FormulaItem, formula: CellFormula }, Exten
 
 priv struct ListedRow { number: u64, changes: Vec<FormulaChange> = [], count: u64, size: TextSize }
 
-/// `rows` counts the added rows. The last one stays in `pending` until the next comes, so that `back` can drop it.
-struct FormulaList { rows: u64 = 0, priv items: Vec<FormulaItem> = [], priv row_above: Vec<(u64, CellFormula)> = [], priv shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)> = std.BTreeMap.new(), priv ranges: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv size: TextSize = TextSize {}, priv pending: Option<ListedRow> = .None }
+/// The list at the last `mark`, with only the count of its items.
+priv struct ListBase { items: u64, size: TextSize, row_above: Vec<(u64, CellFormula)> }
+
+/// The last row stays in `pending` until the next comes. `base` is only there when a row after the last `mark` is no longer pending. `bottoms` and `filled` are what such rows changed in the items before them.
+struct FormulaList { priv items: Vec<FormulaItem> = [], priv row_above: Vec<(u64, CellFormula)> = [], priv shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)> = std.BTreeMap.new(), priv ranges: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv size: TextSize = TextSize {}, priv pending: Option<ListedRow> = .None, priv is_past_mark: bool = false, priv base: Option<ListBase> = .None, priv bottoms: Vec<(u64, u64)> = [], priv filled: Vec<u64> = [] }
 
 priv fn range_start(kind: RangeKind) -> str {
     match kind {
@@ -47,7 +50,9 @@ fn FormulaList.line_size(l: FormulaList) -> TextSize {
 priv fn FormulaList.settle(mut l: FormulaList) {
     let .Some(pending) = std.mem.replace(mut l.pending, .None) else { return }
     let ListedRow { number, changes, size, .. } = pending
-    l.row_above.clear()
+    let above = std.mem.take(mut l.row_above)
+    if l.base is .None && l.is_past_mark { l.base = .Some(ListBase { items: l.items.len(), size: l.size, row_above: move above }) }
+    let known = if l.base is .Some(base) { base.items } else { 0 }
     l.size = size
     for change in move changes {
         match move change {
@@ -56,10 +61,14 @@ priv fn FormulaList.settle(mut l: FormulaList) {
                 l.items.push(item)
             },
             .Extend { item, formula } => {
+                if item < known { l.bottoms.push((item, l.items[item].area.bottom)) }
                 l.items[item].area.bottom = number
                 l.row_above.push((item, formula))
             },
-            .Fill { item, text } => l.items[item].text = text,
+            .Fill { item, text } => {
+                if item < known { l.filled.push(item) }
+                l.items[item].text = text
+            },
         }
     }
 }
@@ -149,14 +158,34 @@ fn FormulaList.add(mut l: FormulaList, number: u64, cells: Vec<(u64, SheetCell)>
         row.changes.push(.Add { item, formula })
     }
     l.pending = .Some(row)
-    l.rows += 1
+    l.is_past_mark = true
 }
 
-/// Drops the last row when it was added after there were `rows` rows.
-fn FormulaList.back(mut l: FormulaList, rows: u64) {
-    if l.rows <= rows { return }
+fn FormulaList.mark(mut l: FormulaList) {
+    l.is_past_mark = false
+    l.base = .None
+    l.bottoms.clear()
+    l.filled.clear()
+}
+
+/// Drops all rows that were added after the last `mark`.
+fn FormulaList.back(mut l: FormulaList) {
+    if !l.is_past_mark { return }
+    l.is_past_mark = false
     l.pending = .None
-    l.rows = rows
+    let .Some(found) = std.mem.replace(mut l.base, .None) else { return }
+    let ListBase { items, size, row_above } = found
+    for i in items..l.items.len() {
+        if l.items[i].start != "" { let _ = l.ranges.remove(l.items[i].name()) }
+    }
+    l.items.truncate(items)
+    while !l.bottoms.is_empty() {
+        let (item, bottom) = l.bottoms.pop() ?? (0u64, 0u64)
+        l.items[item].area.bottom = bottom
+    }
+    for item in std.mem.take(mut l.filled) { l.items[item].text = "" }
+    l.size = size
+    l.row_above = row_above
 }
 
 fn FormulaList.line(move l: FormulaList) -> str {

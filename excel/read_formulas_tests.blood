@@ -164,6 +164,16 @@ fn last_line(file: solstice.Opened) -> str fails { solstice.Fault } {
     lines[lines.len() - 1].clone()
 }
 
+test "a range is found when a row above comes after a row below it" {
+    let child = "<f t=\"shared\" si=\"0\"/>"
+    let masters = row_of(1, 1, ["<f t=\"shared\" ref=\"A1\" si=\"0\">\"other\"</f>", "<f t=\"shared\" ref=\"B1:B10\" si=\"0\">C1*2</f>"])
+    std.r#test.assert_eq_str("shared", formula_lines("$masters${row_of(20, 2, [child.clone()])}${row_of(6, 2, [child])}")?, "<!-- formulas: A1 =\"other\"; B1 =C1*2; B20 =\"other\"; B6 =C6*2 -->")
+    let inner = "${row_of(1, 1, ["<f t=\"array\" ref=\"A1:A10\">1</f><v>1</v>"])}${row_of(20, 1, ["<v>1</v>"])}${row_of(6, 1, ["<v>1</v>"])}"
+    let lines = printed_json(formula_file(inner)?)?.lines()
+    std.r#test.assert_eq_str("below", lines[2], "{\"at\": \"Kites!20\", \"cells\": {\"A\": 1}}")
+    std.r#test.assert_eq_str("array", lines[3], "{\"at\": \"Kites!6\", \"cells\": {\"A\": {\"value\": 1, \"array\": \"A1:A10\"}}}")
+}
+
 @timeout(ms: 5000)
 test "many shared formulas with one number are found fast" {
     let count: u64 = 30_000

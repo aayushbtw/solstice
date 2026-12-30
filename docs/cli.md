@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
-`read` prints the text and tables of Word files, the cells of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text and tables of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -192,13 +192,13 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 After the rows of a sheet, Markdown has one comment with the formulas of the cells that it shows:
 
 ```markdown
-<!-- formulas: B4 =SUM(B2:B3); C2:C9 =A2*B2; array E1:F2 =A1:B2*2; data table B5:D9 =TABLE(B1,B2) -->
+<!-- formulas: C2:C9 =A2*B2; B10 =SUM(B2:B9); array E12:F13 =A2:B3*2; data table B15:D19 =TABLE(B1,B2) -->
 ```
 
 - `C2:C9 =A2*B2` is the formula of `C2`, filled over the range, so `C3` has `=A3*B3`. Cells share an entry when they touch and their formulas are filled copies.
 - `array` and `data table` name the whole range that one formula gives values to. `edit --set` refuses these cells. `TABLE` lists the row input cell and the column input cell. When the first cell of the range is not shown, the entry has no formula.
-- Formulas use the form that `edit --set` takes, without the `_xlfn.` and `_xlpm.` prefixes that Excel stores. `edit --set` still refuses some formulas that a file can hold. `ANCHORARRAY(A1)` stands for `A1#`, and `SINGLE(A1)` stands for `@A1`.
-- In JSON, each cell with a formula is an object such as `{"value": 20, "formula": "=A3*$B3"}` with its own formula worked out. A date, time, duration, error, or rich value keeps its key beside `formula`. Without `value` or another value key, the file holds no result. Each cell of an array or a data table also has `"array": "E1:F2"` or `"data_table": "B5:D9"`. Only the first cell has `formula`. JSON has no separate block for formulas.
+- Formulas use the form that `edit --set` takes, without the `_xlfn.` and `_xlpm.` prefixes that Excel stores. `edit --set` still refuses some formulas that a file can hold. `ANCHORARRAY(A1)` stands for `A1#`, and `SINGLE(A1)` stands for `@A1`. JSON has the exact text. In the Markdown comment, an entry with `; ` in its formula has quotes, `-->` prints as `--\>`, and a line break prints as a space.
+- In JSON, each cell with a formula is an object such as `{"value": 20, "formula": "=A3*$B3"}` with its own formula worked out. A date, time, duration, error, or rich value keeps its key beside `formula`. Without `value` or another value key, the file holds no result. Each cell of an array or a data table also has `"array": "E12:F13"` or `"data_table": "B15:D19"`. Only the first cell has `formula`. JSON has no separate block for formulas.
 
 In a worksheet, in the list of shared texts, and in the workbook part, `not_checked` names each kind of element that Solstice does not read, with its count. It names:
 

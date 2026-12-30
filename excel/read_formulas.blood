@@ -13,7 +13,7 @@ enum Origin { Nowhere, Own { text: str }, Shared { formula: u64, master: u64 } }
 struct FoundFormula { origin: Origin = .Nowhere, within: Option<solstice.CellRange> = .None }
 
 /// `find` needs the rows in the order in which `learn` got them, and all of them learned first.
-struct SheetFormulas { priv shared: Vec<SharedFormula> = [], priv numbers: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv master_areas: OpenAreas = OpenAreas {}, priv ranges: Vec<solstice.CellRange> = [], priv range_areas: OpenAreas = OpenAreas {} }
+struct SheetFormulas { priv last_row: u64 = 0, priv shared: Vec<SharedFormula> = [], priv numbers: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv master_areas: OpenAreas = OpenAreas {}, priv ranges: Vec<solstice.CellRange> = [], priv range_areas: OpenAreas = OpenAreas {} }
 
 priv fn stored_text(f: StoredFormula) -> str {
     let text = decoded(f.text).trim()
@@ -32,6 +32,11 @@ priv fn table_text(tag: solstice.Tag) -> str {
 priv fn shared_name(f: StoredFormula) -> Option<str> { if f.tag.attr(.None, "t") == "shared" { .Some(f.tag.attr(.None, "si").trim()) } else { .None } }
 
 fn SheetFormulas.learn(mut s: SheetFormulas, row: StoredRow) {
+    if row.number < s.last_row {
+        s.master_areas.keeps_all = true
+        s.range_areas.keeps_all = true
+    }
+    s.last_row = row.number
     for c in row.cells {
         let .Some(f) = c.formula else { continue }
         let .Some(name) = shared_name(f) else { continue }

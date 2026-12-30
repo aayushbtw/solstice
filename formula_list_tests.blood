@@ -8,9 +8,14 @@ fn line_after(rows: Vec<(u64, Vec<(u64, SheetCell)>)>) -> str needs { std.r#test
     let list = FormulaList {}
     for (number, cells) in rows {
         let before = list.clone().line()
-        list.add(9, [(3, with_formula("=\"dropped\"")), (4, inside(.Array, "D8:E9", "=C9"))])
-        list.back(list.rows - 1)
-        std.r#test.assert_eq_str("dropped", list.clone().line(), before)
+        let dropped: Vec<(u64, Vec<(u64, SheetCell)>)> = [(number, cells.clone()), (9, [(3, with_formula("=\"dropped\"")), (4, inside(.Array, "D8:E9", "=C9"))]), (10, [(3, with_formula("=\"dropped\""))])]
+        for count in 0..=dropped.len() {
+            list.mark()
+            for i in 0..count { list.add(dropped[i].0, dropped[i].1) }
+            list.back()
+            std.r#test.assert_eq_str("dropped $count", list.clone().line(), before)
+            assert list.line_size().bytes == (if before == "" { 0 } else { before.len() + 1 })
+        }
         list.add(number, cells)
         let line = list.clone().line()
         let size = list.line_size()
