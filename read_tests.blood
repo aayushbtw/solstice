@@ -5,10 +5,13 @@ const MAIN_TYPE: str = "application/vnd.openxmlformats-officedocument"
 const WORD_TEXT: str = """
     <!-- solstice read plan.docx: Word document, all of p1 to p5 -->
     <!-- the file holds: 3 tables -->
-    <!-- not checked: word/document.xml: w:tbl, 2 times, 8 characters: Solstice does not read tables in Word files yet. -->
+    <!-- not checked: word/document.xml: w:tbl, 1 time, 4 characters: Solstice does not read this element in this place. -->
     <!-- not checked: word/document.xml: mc:Fallback, 1 time, 4 characters: Solstice reads only the first copy of content that the file stores again for older programs. -->
     <!-- not checked: word/header1.xml: w:hdr, 1 time, 4 characters: Solstice does not read headers and footers in Word files yet. -->
     Low tide <!-- p1 -->
+    <!-- table t1, all 1 row -->
+    | Kite |
+    | --- |
     <!-- p3 -->
 
     """
@@ -18,9 +21,11 @@ const WORD_JSON: str = """
     "places": ["p1:p5"], "shown": ["p1:p5"], "next": "", "holds": {"tables": 3},
     "blocks": [
     {"at": "p1", "type": "paragraph", "text": "Low tide"},
+    {"at": "t1", "type": "table", "rows": 1, "columns": 1},
+    {"at": "t1!1", "cells": {"A": [{"at": "p2", "text": "Kite"}]}},
     {"at": "p3", "type": "paragraph"}
     ],
-    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:tbl", "count": 2, "characters": 8, "reason": "Solstice does not read tables in Word files yet."}, {"part": "word/document.xml", "element": "mc:Fallback", "count": 1, "characters": 4, "reason": "Solstice reads only the first copy of content that the file stores again for older programs."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read headers and footers in Word files yet."}]}
+    "problems": [], "not_checked": [{"part": "word/document.xml", "element": "w:tbl", "count": 1, "characters": 4, "reason": "Solstice does not read this element in this place."}, {"part": "word/document.xml", "element": "mc:Fallback", "count": 1, "characters": 4, "reason": "Solstice reads only the first copy of content that the file stores again for older programs."}, {"part": "word/header1.xml", "element": "w:hdr", "count": 1, "characters": 4, "reason": "Solstice does not read headers and footers in Word files yet."}]}
 
     """
 

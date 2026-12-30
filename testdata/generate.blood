@@ -67,6 +67,14 @@ fn cell(props: str, inner: str) -> str {
     "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/>$props</w:tcPr>$inner</w:tc></w:tr></w:tbl>"
 }
 
+fn table_of(props: str, columns: u64, rows: str) -> str {
+    "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/>$props</w:tblPr><w:tblGrid>${repeat("<w:gridCol w:w=\"1200\"/>", columns)}</w:tblGrid>$rows</w:tbl>"
+}
+
+fn table_row(props: str, cells: str) -> str { "<w:tr>${if props == "" { "" } else { "<w:trPr>$props</w:trPr>" }}$cells</w:tr>" }
+
+fn table_cell(props: str, inner: str) -> str { "<w:tc><w:tcPr><w:tcW w:w=\"1200\" w:type=\"dxa\"/>$props</w:tcPr>$inner</w:tc>" }
+
 fn shade(fill: str) -> str { "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"$fill\"/>" }
 
 fn by(id: u64) -> str {
@@ -701,6 +709,31 @@ fn font_files() -> Vec<Case> {
     ]
 }
 
+fn tables() -> Vec<Case> {
+    let empty = para("", "")
+    let span = "<w:gridSpan w:val=\"2\"/>"
+    let first = "<w:vMerge w:val=\"restart\"/>"
+    let next = "<w:vMerge/>"
+    let deepest = table_of("", 2, table_row("", "${table_cell("", plain("Low"))}${table_cell("", plain("06:10"))}"))
+    let inner = table_of("", 1, "${table_row("", table_cell("", plain("Tides")))}${table_row("", table_cell("", "$deepest$empty"))}")
+    let rows: Vec<str> = [
+        table_row("", "${table_cell("$span$first", plain("Pier"))}${table_cell("<w:hMerge w:val=\"restart\"/>", plain("Week"))}${table_cell("<w:hMerge/>", empty)}"),
+        table_row("", "${table_cell("$span$next", plain("Covered by Pier"))}${table_cell("", plain("Mon"))}${table_cell("", plain("Tue"))}"),
+        table_row("<w:gridBefore w:val=\"1\"/><w:gridAfter w:val=\"1\"/>", "${table_cell("", plain("North"))}${table_cell("", "${plain("Before")}$inner${plain("After")}")}"),
+        "<w:sdt><w:sdtPr/><w:sdtContent>${table_row("", "${table_cell(next, plain("Rope"))}${table_cell("", empty)}${table_cell(span, plain("Paint the rail"))}")}</w:sdtContent></w:sdt>",
+        table_row("", "${table_cell(next, empty)}${table_cell("", plain("South"))}${table_cell("", empty)}${table_cell("", empty)}"),
+    ]
+    let titles = "<w:tblCaption w:val=\"Harbour plan\"/><w:tblDescription w:val=\"Work by pier and day\"/>"
+    let boxed = para("", text_box("${cell("", plain("Tea"))}$empty"))
+    [
+        Case {
+            check: "read", name: "tables",
+            why: "The tables hold merged cells in both directions, a covered cell with text, skipped columns, a row in a content control, two levels of inner tables and no rows at all.",
+            parts: [document("$boxed${table_of(titles, 4, std.text.join(rows, ""))}$empty${table_of("", 2, "")}$empty")],
+        },
+    ]
+}
+
 pub fn cases() -> Vec<Case> {
     let all = leftovers()
     all.append_move(opens())
@@ -709,6 +742,7 @@ pub fn cases() -> Vec<Case> {
     all.append_move(contrast())
     all.append_move(broken_links())
     all.append_move(font_files())
+    all.append_move(tables())
     all
 }
 
