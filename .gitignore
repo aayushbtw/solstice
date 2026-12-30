@@ -1,3 +1,4 @@
 .blood/
 *.o
 /solstice
+__pycache__/

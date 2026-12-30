@@ -1,0 +1,77 @@
+# Kinds of content that `solstice read` still only names in `not_checked`.
+# One line for each: the element or `part:<kind>`, then the issue that takes it off the list.
+
+# Tables
+w:tbl #52
+
+# Lists and their labels
+w:numPr #53
+w:numId #53
+w:ilvl #53
+w:lvl #53
+w:numFmt #53
+w:lvlText #53
+w:abstractNum #53
+w:num #53
+w:p #53
+
+# Notes, comments, headers and footers
+w:footnote #54
+w:endnote #54
+w:comment #54
+w:footnoteReference #54
+w:endnoteReference #54
+w:commentReference #54
+w:annotationRef #54
+w:commentRangeStart #54
+w:commentRangeEnd #54
+w:headerReference #54
+w:footerReference #54
+part:footnotes #54
+part:endnotes #54
+part:comments #54
+part:header #54
+part:footer #54
+
+# Tracked changes
+w:ins #55
+w:del #55
+w:delText #55
+w:moveFrom #55
+w:moveTo #55
+w:cellIns #55
+w:cellDel #55
+w:cellMerge #55
+w:rPrChange #55
+w:pPrChange #55
+w:sectPrChange #55
+w:tblPrChange #55
+w:tblPrExChange #55
+w:trPrChange #55
+w:tcPrChange #55
+w:tblGridChange #55
+w:numberingChange #55
+w:moveFromRangeStart #55
+w:moveFromRangeEnd #55
+w:moveToRangeStart #55
+w:moveToRangeEnd #55
+w:vanish #55
+w:strike #55
+w:dstrike #55
+w:vertAlign #55
+w:position #55
+w:rFonts #55
+w:r #55
+
+# Drawings, pictures, objects, symbols, text boxes, WordArt and the text of equations
+w:drawing #56
+w:pict #56
+w:object #56
+w:sym #56
+w:txbxContent #56
+equation-text #56
+w:background #56
+
+# Data of charts and diagrams
+part:chart #63
+part:diagram #64
