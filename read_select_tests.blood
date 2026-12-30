@@ -363,6 +363,30 @@ test "a comment on another place does not move the place where a run can start" 
     assert pieces(file, ["--limit", "10"])?.len() == 3
 }
 
+test "a note that prints before its place in its part starts a run only at that place" {
+    let note = block_at("footnotes.p5", .Note { mark: Mark { number: 1 }, on: place_of("p1"), paragraph: Paragraph { content: [.Text("Kites")] } })
+    let table = [block_at("footnotes.t2", .Table { rows: 1, columns: 1 }), word_row("footnotes.t2!1", [(1, "footnotes.p7", "Wall")])].to_vec()
+    let file = invented(.Word, "p1 to p2", ["p1:p2"], [
+        Passage { after: [note], ..alone(paragraph_at("p1", "Boat")) }, Passage { after: table, ..alone(paragraph_at("p2", "Rope")) },
+        alone(paragraph_at("footnotes.p1", "Tide")), alone(block_at("footnotes.t1", .Table { rows: 2, columns: 1 })), alone(word_row("footnotes.t1!1", [(1, "footnotes.p2", "North")])), alone(word_row("footnotes.t1!2", [(1, "footnotes.p3", "South")])), alone(paragraph_at("footnotes.p4", "Gate")),
+    ])
+    let whole = block_lines(text_with(file, ["--json", "--limit", "0"])?)
+    for limit in ["1", "200", "400"] {
+        let got: Vec<str> = []
+        for piece in pieces(file, ["--json", "--limit", limit.clone()])? {
+            for line in block_lines(piece) {
+                if !(is_opener(line) && got.contains(line)) { got.push(line.clone()) }
+            }
+        }
+        std.r#test.assert_eq_str("--limit $limit", std.text.join(got, "\n"), std.text.join(whole, "\n"))
+    }
+    for (from, first, lost) in [("footnotes.p5", "Boat", "nothing"), ("footnotes.p7", "Rope", "Boat"), ("footnotes.t2", "Rope", "Boat"), ("footnotes.t2!1", "Rope", "Boat"), ("footnotes.p1", "Tide", "Rope"), ("footnotes.p3", "South", "Tide"), ("footnotes.t1!2", "South", "Rope"), ("footnotes.p4", "Gate", "South")] {
+        let text = text_with(file, ["--from", from.clone()])?
+        std.r#test.assert_msg(text.contains(first) && text.contains("Gate") && !text.contains(lost), "$from: $text")
+    }
+    std.r#test.assert_eq("missing", read_invented(file, ["--from", "footnotes.p8"])?.0.exit, 1)
+}
+
 test "a header, footer or text box without a place stays with what follows it" {
     let passages = [alone(paragraph_at("p1", "Boat")), alone(Block { body: .TextBox(place_of("p9")) }), alone(paragraph_at("p10", "Rope")), alone(Block { body: .Header { pages: "all pages" } }), alone(paragraph_at("header1.p1", "Kites")), alone(Block { body: .Footer { pages: "all pages" } })].to_vec()
     let file = invented(.Word, "p1 to p10", ["p1:p10"], move passages)

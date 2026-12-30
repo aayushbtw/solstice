@@ -1,7 +1,8 @@
 namespace solstice
 
 /// What one section of the file has had so far. `numbers` are the paragraphs of a slide, which has its title first. `paragraph`, `table` and `row` are the highest numbers, and `row` counts in a sheet.
-priv struct Seen { section: Section, paragraph: u64 = 0, numbers: std.BTreeMap<u64, bool> = std.BTreeMap.new(), table: u64 = 0, row: u64 = 0, tables: std.BTreeMap<u64, SeenTable> = std.BTreeMap.new(), is_past: bool = false }
+/// `own_paragraph` and `own_table` leave out the blocks after a passage, because a note can print long before its place in its part.
+priv struct Seen { section: Section, paragraph: u64 = 0, own_paragraph: u64 = 0, numbers: std.BTreeMap<u64, bool> = std.BTreeMap.new(), table: u64 = 0, own_table: u64 = 0, row: u64 = 0, tables: std.BTreeMap<u64, SeenTable> = std.BTreeMap.new(), is_past: bool = false }
 
 @derive(Copy)
 priv struct SeenTable { size: Option<(u64, u64)> = .None, row: u64 = 0, is_past: bool = false }
@@ -156,16 +157,16 @@ priv fn Choice.is_past(c: Choice, section: Section) -> bool {
     }
 }
 
-/// Whether a passage so far was at this place or after it.
+/// Whether a passage so far was at this place or after it. The blocks after a passage do not count.
 priv fn Choice.is_reached(c: Choice, p: Place) -> bool {
     if c.is_past(p.section) { return true }
     let .Some(i) = c.seen_at(p.section) else { return false }
     match p.spot {
         .Whole => true,
-        .Paragraph(number) => if slide_of(p.section) is .Some(_) { c.seen[i].numbers.get_cloned(number) is .Some(_) } else { c.seen[i].paragraph >= number },
+        .Paragraph(number) => if slide_of(p.section) is .Some(_) { c.seen[i].numbers.get_cloned(number) is .Some(_) } else { c.seen[i].own_paragraph >= number },
         .Table { number, cells } => {
-            let .Some(rows) = cells else { return c.seen[i].table >= number }
-            let .Some(table) = c.seen[i].tables.get_cloned(number) else { return c.seen[i].table > number }
+            let .Some(rows) = cells else { return c.seen[i].own_table >= number }
+            let .Some(table) = c.seen[i].tables.get_cloned(number) else { return c.seen[i].own_table > number }
             table.is_past || table.row >= rows.top()
         },
         .Grid(cells) => c.seen[i].row >= cells.top(),
@@ -191,19 +192,21 @@ priv fn Choice.section_index(mut c: Choice, section: Section) -> u64 {
     c.latest
 }
 
-priv fn Choice.count(mut c: Choice, p: Place, size: Option<(u64, u64)>) {
+priv fn Choice.count(mut c: Choice, p: Place, size: Option<(u64, u64)>, is_own: bool) {
     let i = c.section_index(p.section)
     match p.spot {
         .Whole => {},
         .Paragraph(number) => {
             c.seen[i].paragraph = std.num.max(c.seen[i].paragraph, number)
+            if is_own { c.seen[i].own_paragraph = std.num.max(c.seen[i].own_paragraph, number) }
             if slide_of(p.section) is .Some(_) { c.seen[i].numbers.insert(number, true) }
         },
         .Table { number, cells } => {
             c.seen[i].table = std.num.max(c.seen[i].table, number)
+            if is_own { c.seen[i].own_table = std.num.max(c.seen[i].own_table, number) }
             let table = c.seen[i].tables.get_cloned(number) ?? SeenTable {}
             if size is .Some(_) { table.size = size }
-            if cells is .Some(rows) { table.row = std.num.max(table.row, rows.top()) }
+            if is_own && cells is .Some(rows) { table.row = std.num.max(table.row, rows.top()) }
             c.seen[i].tables.insert(number, table)
         },
         .Grid(cells) => c.seen[i].row = std.num.max(c.seen[i].row, cells.top()),
@@ -234,15 +237,21 @@ pub fn Choice.look(mut c: Choice, p: Passage) -> Pick {
     // A block that only belongs to a place, such as a comment, does not stand there.
     let is_there = has_at || p.block.body is .Slide { .. } | .SlideNotes(_)
     let cut: Option<Place> = if own is .Some(place) && is_there && !c.is_reached(place) { .Some(place.clone()) } else { .None }
-    let blocks = blocks_in(p)
+    let blocks: Vec<Block> = []
+    add_blocks(p.block, mut blocks)
+    let own_blocks = blocks.len()
+    for b in p.after { add_blocks(b, mut blocks) }
     if is_there && own is .Some(place) {
         c.enter(place)
-        c.count(place, .None)
+        c.count(place, .None, true)
     }
-    for b in blocks {
-        if b.at is .Some(at) { c.count(at, if b.body is .Table { rows, columns, .. } { .Some((rows, columns)) } else { .None }) }
+    for i in 0..blocks.len() {
+        if blocks[i].at is .Some(at) { c.count(at, if blocks[i].body is .Table { rows, columns, .. } { .Some((rows, columns)) } else { .None }, i < own_blocks) }
     }
-    if !c.is_started && c.from is .Some(from) { c.is_started = c.is_reached(from) }
+    if !c.is_started && c.from is .Some(from) {
+        let asked = Places { first: from.clone(), last: from.clone() }
+        c.is_started = c.is_reached(from) || blocks.any({ b => b.at is .Some(at) && asked.covers(at) })
+    }
     let .Some(place) = own else { return Pick { is_printed: c.was_printed } }
     if !c.is_started { cut = .None }
     if c.only.is_empty() {
