@@ -5,6 +5,7 @@ const MAYBE_DATE: str = "This cell can show a date or a time. Solstice prints th
 const UNKNOWN_FORMAT: str = "Solstice cannot tell the number format of this cell, so its number can stand for a date or a time."
 const FROM_1904: str = "The days of this workbook count from 1904-01-01 as 0."
 const DAY_SECONDS: u64 = 86_400
+const SAFE_CONVERSION_BOUND: f64 = 3_000_000.0
 
 /// `shown` has one entry for each cell format of the workbook.
 struct DateFormats { shown: Vec<Shown> = [] }
@@ -20,7 +21,6 @@ priv fn Styles.shown(s: Styles, style: u64) -> Shown {
     if s.codes.get_view(id) is .Some(code) { shown_by(code) } else { shown_by_id(id) }
 }
 
-/// `HH:MM:SS`, with more digits for the hours when they need them.
 priv fn clock_text(seconds: u64) -> str {
     let out = ""
     for part in [seconds / 3600, seconds / 60 % 60, seconds % 60] {
@@ -36,8 +36,7 @@ fn DateFormats.value(d: DateFormats, style: u64, text: str, is_1904: bool) -> Op
     if shown is .Number | .Maybe { return .None }
     let .Some(number) = solstice.parse_number(text) else { return .None }
     let serial = std.num.parse_f64(number.digits) ?? -1.0
-    // A larger number may not fit in an integer. The exact last day is checked below.
-    if !(serial >= 0.0 && serial < 3_000_000.0) { return .None }
+    if !(serial >= 0.0 && serial < SAFE_CONVERSION_BOUND) { return .None }
     let total = std.f64.round(serial * DAY_SECONDS.to_f64()).to_u64()
     let day = total / DAY_SECONDS
     // Excel counts a 1900-02-29 as day 60, so the days before it start one later.
@@ -50,9 +49,8 @@ fn DateFormats.value(d: DateFormats, style: u64, text: str, is_1904: bool) -> Op
     let clock = clock_text(total % DAY_SECONDS)
     if day == 0 && (!is_1904 || shown is .Time) { return .Some(.Time { text: clock, stored }) }
     let date = std.time.format_date(std.time.civil_from_days(civil))
-    // `edit --set` writes a date without a time, so only a whole number may print as one.
-    let is_bare = shown is .Date && serial == std.f64.floor(serial)
-    .Some(.Date { text: if is_bare { date } else { "$date $clock" }, stored })
+    let is_form_set_takes = shown is .Date && serial == std.f64.floor(serial)
+    .Some(.Date { text: if is_form_set_takes { date } else { "$date $clock" }, stored })
 }
 
 /// Why the number that a cell with this format prints says too little, or "".

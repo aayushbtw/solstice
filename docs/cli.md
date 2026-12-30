@@ -114,7 +114,8 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 - A cell with a formula shows the last stored value. Without a stored value, the cell is left out.
 - A date prints as `2026-01-05`, a date with a time as `2026-01-05 10:30:00`, a time as `10:30:00`, and a duration as `37:30:00`. A date has a time when its cell format shows only a time or when its number has a fraction.
 - Times are rounded to whole seconds. JSON has the exact number of the file in `stored`.
-- A date or time prints as its number when Excel has no real date for it, such as 0 in a date format, 60 (Excel's false 1900-02-29), a negative number, or a day after 9999-12-31. It also prints as its number when Solstice cannot tell whether the cell format shows a date. `not_checked` then says when the days count from 1904.
+- A date or time prints as its number when Excel has no real date for it, such as a negative number or a day after 9999-12-31. In a workbook that counts days from 1900, so do 0 in a date format and 60 (Excel's false 1900-02-29). In one that counts from 1904, 0 is 1904-01-01 and 60 is a date.
+- A number also prints as it is when Solstice cannot tell whether the cell format shows a date. Examples are a format with a condition, or with number digits next to date letters, such as `0 days`. `not_checked` then says when the days count from 1904.
 - An error prints as itself, such as `#N/A`. A picture in a cell or another rich value prints as `<!-- rich value -->`, because Excel stores it as an error.
 - Text that does not fit the type of its cell prints as it is stored.
 

@@ -1,15 +1,12 @@
 namespace solstice.excel
 
-/// The ids of a date, a time and a duration format.
 const DATE_ID: str = "14"
 const TIME_ID: str = "20"
 const ELAPSED_ID: str = "46"
-/// What 46027 prints as in each of them.
 const AS_DATE: str = "2026-01-05"
 const AS_TIME: str = "2026-01-05 00:00:00"
 const AS_ELAPSED: str = "1104648:00:00"
 
-/// A workbook with this row, where style 1 has the number format `id`, which means `code` unless that is empty.
 fn dated_parts(cells: str, id: str, code: str, is_1904: bool) -> Vec<solstice.testdata.Part> {
     let format = if code == "" { "" } else { "<numFmts><numFmt numFmtId=\"$id\" formatCode=\"${code.replace("\"", "&quot;").replace("<", "&lt;")}\"/></numFmts>" }
     let styles = root("styleSheet", "$format<cellXfs><xf/><xf numFmtId=\"$id\"/></cellXfs>")
@@ -22,32 +19,31 @@ fn printed_cell(file: solstice.Opened) -> str fails { solstice.Fault } {
 }
 
 test "a stored number prints as the date, time or duration that its format shows" {
-    // Without a key, the number prints as it is and is named.
     let from_1900: Vec<(str, str, str, str)> = [
-        (DATE_ID, "0", "", "0"), (DATE_ID, "-0", "", "-0"), (DATE_ID, "0.4375", "time", "10:30:00"), (DATE_ID, "1", "date", "1900-01-01"), (DATE_ID, "59", "date", "1900-02-28"), (DATE_ID, "59.9999999", "", "59.9999999"),
-        (DATE_ID, "60", "", "60"), (DATE_ID, "60.5", "", "60.5"), (DATE_ID, "60.9999999", "date", "1900-03-01 00:00:00"), (DATE_ID, "61", "date", "1900-03-01"),
+        (DATE_ID, "0", "number", "0"), (DATE_ID, "-0", "number", "-0"), (DATE_ID, "0.4375", "time", "10:30:00"), (DATE_ID, "1", "date", "1900-01-01"), (DATE_ID, "59", "date", "1900-02-28"), (DATE_ID, "59.9999999", "number", "59.9999999"),
+        (DATE_ID, "60", "number", "60"), (DATE_ID, "60.5", "number", "60.5"), (DATE_ID, "60.9999999", "date", "1900-03-01 00:00:00"), (DATE_ID, "61", "date", "1900-03-01"),
         (DATE_ID, "46027", "date", "2026-01-05"), (DATE_ID, "46027.0", "date", "2026-01-05"), (DATE_ID, "4.6027E4", "date", "2026-01-05"), (DATE_ID, "46027.4375", "date", "2026-01-05 10:30:00"),
         (DATE_ID, "46027.000001", "date", "2026-01-05 00:00:00"), (DATE_ID, "46027.999999999", "date", "2026-01-06 00:00:00"),
-        (DATE_ID, "-1", "", "-1"), (DATE_ID, "2958465", "date", "9999-12-31"), (DATE_ID, "2958465.9999999", "", "2958465.9999999"), (DATE_ID, "2958466", "", "2958466"),
-        (TIME_ID, "0", "time", "00:00:00"), (TIME_ID, "0.4375", "time", "10:30:00"), (TIME_ID, "0.999999", "date", "1900-01-01 00:00:00"), (TIME_ID, "1", "date", "1900-01-01 00:00:00"), (TIME_ID, "60.5", "", "60.5"),
-        (TIME_ID, "46027", "date", "2026-01-05 00:00:00"), (TIME_ID, "-0.5", "", "-0.5"), (TIME_ID, "2958466", "", "2958466"),
+        (DATE_ID, "-1", "number", "-1"), (DATE_ID, "2958465", "date", "9999-12-31"), (DATE_ID, "2958465.9999999", "number", "2958465.9999999"), (DATE_ID, "2958466", "number", "2958466"),
+        (TIME_ID, "0", "time", "00:00:00"), (TIME_ID, "0.4375", "time", "10:30:00"), (TIME_ID, "0.999999", "date", "1900-01-01 00:00:00"), (TIME_ID, "1", "date", "1900-01-01 00:00:00"), (TIME_ID, "60.5", "number", "60.5"),
+        (TIME_ID, "46027", "date", "2026-01-05 00:00:00"), (TIME_ID, "-0.5", "number", "-0.5"), (TIME_ID, "2958466", "number", "2958466"),
         (ELAPSED_ID, "0", "duration", "00:00:00"), (ELAPSED_ID, "0.999999", "duration", "24:00:00"), (ELAPSED_ID, "1.5625", "duration", "37:30:00"), (ELAPSED_ID, "60", "duration", "1440:00:00"),
-        (ELAPSED_ID, "-1", "", "-1"), (ELAPSED_ID, "2958466", "", "2958466"),
+        (ELAPSED_ID, "-1", "number", "-1"), (ELAPSED_ID, "2958466", "number", "2958466"),
     ]
     let from_1904: Vec<(str, str, str, str)> = [
         (DATE_ID, "0", "date", "1904-01-01"), (DATE_ID, "0.4375", "date", "1904-01-01 10:30:00"), (DATE_ID, "1", "date", "1904-01-02"), (DATE_ID, "59", "date", "1904-02-29"), (DATE_ID, "60", "date", "1904-03-01"), (DATE_ID, "60.5", "date", "1904-03-01 12:00:00"),
-        (DATE_ID, "44565", "date", "2026-01-05"), (DATE_ID, "-1", "", "-1"), (DATE_ID, "2957003", "date", "9999-12-31"), (DATE_ID, "2957004", "", "2957004"),
+        (DATE_ID, "44565", "date", "2026-01-05"), (DATE_ID, "-1", "number", "-1"), (DATE_ID, "2957003", "date", "9999-12-31"), (DATE_ID, "2957004", "number", "2957004"),
         (TIME_ID, "0", "time", "00:00:00"), (TIME_ID, "0.4375", "time", "10:30:00"), (TIME_ID, "0.999999", "date", "1904-01-02 00:00:00"), (TIME_ID, "44565", "date", "2026-01-05 00:00:00"),
-        (ELAPSED_ID, "1.5625", "duration", "37:30:00"), (ELAPSED_ID, "60", "duration", "1440:00:00"), (ELAPSED_ID, "2957004", "", "2957004"),
+        (ELAPSED_ID, "1.5625", "duration", "37:30:00"), (ELAPSED_ID, "60", "duration", "1440:00:00"), (ELAPSED_ID, "2957004", "number", "2957004"),
     ]
     for (is_1904, cases) in [(false, from_1900), (true, from_1904)] {
         for (id, text, key, want) in cases {
             let label = "$id $text $is_1904"
             let file = opened(dated_parts("<c r=\"A1\" s=\"1\"><v>$text</v></c>", id, "", is_1904))?
             std.r#test.assert_eq_str(label, printed_cell(file)?, want)
-            let json = if key == "" { text.clone() } else { "{\"$key\": \"$want\", \"stored\": \"$text\"}" }
+            let json = if key == "number" { text.clone() } else { "{\"$key\": \"$want\", \"stored\": \"$text\"}" }
             std.r#test.assert_eq_str(label, printed_json(file)?.lines()[1], "{\"at\": \"Kites!1\", \"cells\": {\"A\": $json}}")
-            std.r#test.assert_eq_str(label, unread(file, "xl/worksheets/s0.xml")?, if key == "" { "c 1 0 $DATE_AS_NUMBER" } else { "" })
+            std.r#test.assert_eq_str(label, unread(file, "xl/worksheets/s0.xml")?, if key == "number" { "c 1 0 $DATE_AS_NUMBER" } else { "" })
         }
     }
 }
@@ -82,6 +78,8 @@ test "the number format decides what a number shows" {
         ("[$-409]mmmm\\ d\\,\\ yyyy;@", AS_DATE, ""), ("d h:mm", AS_DATE, ""), ("[h]:mm d", AS_DATE, ""), ("yyyy [h]", AS_DATE, ""), ("mm:ss", AS_TIME, ""), ("[$-409]h:mm AM/PM", AS_TIME, ""),
         ("[h]:mm", AS_ELAPSED, ""), ("[hh]:mm:ss", AS_ELAPSED, ""), ("[mm]:ss", AS_ELAPSED, ""), ("[m]", AS_ELAPSED, ""), ("[ss]", AS_ELAPSED, ""), ("[s].00", AS_ELAPSED, ""), ("[h]\"h \"m\"m\"", AS_ELAPSED, ""),
         ("[=0]?;hh:mm", "46027", MAYBE_DATE), ("[<1]0;[h]:mm", "46027", MAYBE_DATE), ("\"Day\" 0", "46027", ""), ("[Red]0", "46027", ""),
+        ("0.0 mm", "46027", MAYBE_DATE), ("0 days", "46027", MAYBE_DATE), ("SEK 0", "46027", MAYBE_DATE), ("mm:ss.000", AS_TIME, ""), ("d h:mm:ss.0", AS_DATE, ""), ("ss.00 0", "46027", MAYBE_DATE),
+        ("[€]0", "46027", ""), ("[¥]d", AS_DATE, ""), ("AM/PM", AS_TIME, ""), ("A/P", AS_TIME, ""),
     ] { cases.push(("200", code.clone(), want.clone(), why.clone())) }
     for (id, code, want, why) in cases {
         let file = opened(dated_parts("<c s=\"1\"><v>46027</v></c>", id, code, false))?
