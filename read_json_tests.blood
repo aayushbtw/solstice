@@ -127,7 +127,7 @@ test "every other block has its type and fields" {
     check_body(.Diagram { on: on_p2(), part: "d.xml" }, "{\"type\": \"diagram\", \"on\": \"p2\", \"part\": \"d.xml\", \"edit\": false}")?
     check_body(.Equation { on: on_p2(), part: "d.xml", text: "x=2" }, "{\"type\": \"equation\", \"on\": \"p2\", \"part\": \"d.xml\", \"text\": \"x=2\", \"edit\": false}")?
     for (kind, name) in [(ListKind.NumberFormats, "number_formats"), (.Merged, "merged"), (.Hidden, "hidden"), (.Names, "names"), (.Tables, "tables"), (.Links, "links")] {
-        check_body(.List { kind, on: sure_place("Costs"), items: [ListItem { range: "B4", value: "x" }, ListItem { range: "C5" }] }, "{\"type\": \"$name\", \"on\": \"Costs\", \"items\": [{\"range\": \"B4\", \"value\": \"x\"}, {\"range\": \"C5\"}], \"edit\": false}")?
+        check_body(.List { kind, on: place_of("Costs"), items: [ListItem { range: "B4", value: "x" }, ListItem { range: "C5" }] }, "{\"type\": \"$name\", \"on\": \"Costs\", \"items\": [{\"range\": \"B4\", \"value\": \"x\"}, {\"range\": \"C5\"}], \"edit\": false}")?
     }
 }
 

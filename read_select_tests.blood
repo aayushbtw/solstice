@@ -35,18 +35,21 @@ fn sheet_row(name: str, row: u64, cells: Vec<(u64, str)>) -> Passage {
     alone(Block { at: .Some(Place { section: .Named(name.clone()), spot: .Grid(.Rows { first: row, last: row }) }), body: .Row(.Values([(c.0, a_text(c.1)) for c in cells])) })
 }
 
-fn listed_after(move p: Passage, kind: ListKind, range: str) -> Passage {
-    let on = own_place(p.block) ?? sure_place("p1")
-    p.after.push(Block { body: .List { kind, on, items: [ListItem { range: range.clone() }] } })
+fn with_after(move p: Passage, after: Vec<Block>) -> Passage {
+    p.after.append_cloned(after)
     p
 }
+
+fn list_of(kind: ListKind, items: Vec<ListItem>) -> Block { Block { body: .List { kind, on: place_of("Costs"), items: items.clone() } } }
+
+fn comment_at(cell: str) -> Block { Block { body: .Comment { on: place_of(cell), text: "" } } }
 
 const ODD_NAME: str = "Kim's --> <!-- a!1"
 
 /// The third row of Costs comes late in the file, and the name of the second sheet is hard on a shell and on a comment.
 fn two_sheets() -> Invented {
-    let passages: Vec<Passage> = [listed_after(alone(sheet_at("Costs", "A1:D7", [1, 2, 4])), .Names, "Total")]
-    for row in [1u64, 2, 4, 5, 3, 7] { passages.push(listed_after(sheet_row("Costs", row, [(1, "item $row"), (2, "price $row"), (4, "due $row")]), .NumberFormats, "B$row")) }
+    let passages: Vec<Passage> = [with_after(alone(sheet_at("Costs", "A1:D7", [1, 2, 4])), [list_of(.Names, [ListItem { name: "Total", range: "D7" }])])]
+    for row in [1u64, 2, 4, 5, 3, 7] { passages.push(with_after(sheet_row("Costs", row, [(1, "item $row"), (2, "price $row"), (4, "due $row")]), [comment_at("Costs!B$row")])) }
     passages.push(alone(sheet_at(ODD_NAME, "A1:B2", [1, 2])))
     passages.push(sheet_row(ODD_NAME, 1, [(1, "north"), (2, "south")]))
     passages.push(sheet_row(ODD_NAME, 2, [(2, "east")]))
@@ -291,7 +294,7 @@ test "a part of a table names its rows and columns and has its header" {
         (a_document(), ["--only", "t1!1", "--only", "t1!3"], "<!-- table t1, row 1 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
         (a_document(), ["--only", "t1!C1"], "<!-- table t1, row 1 of 3, column C, merged: B1:C1, A2:A3 -->\n| |\n| --- |\n"),
         (a_document(), ["--only", "t1!B2", "--only", "p12"], "<!-- table t1, row 2 of 3, column B, merged: B1:C1, A2:A3 -->\n| Length (m) |\n| --- |\n| 120 |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
-        (two_sheets(), ["--only", "Costs!B2:B4", "--only", "Costs!D7"], "<!-- sheet Costs, A1:D7, rows 2 to 4 -->\n| | B | D |\n| --- | --- | --- |\n| 2 | price 2 | due 2 |\n| 4 | price 4 | due 4 |\n<!-- number formats: B2 -->\n<!-- number formats: B4 -->\n<!-- sheet Costs, A1:D7, row 3 -->\n| | B | D |\n| --- | --- | --- |\n| 3 | price 3 | due 3 |\n<!-- number formats: B3 -->\n<!-- sheet Costs, A1:D7, row 7 -->\n| | B | D |\n| --- | --- | --- |\n| 7 | price 7 | due 7 |\n<!-- number formats: B7 -->\n"),
+        (two_sheets(), ["--only", "Costs!B2:B4", "--only", "Costs!D7"], "<!-- sheet Costs, A1:D7, rows 2 to 4 -->\n| | B | D |\n| --- | --- | --- |\n| 2 | price 2 | due 2 |\n| 4 | price 4 | due 4 |\n<!-- comment on Costs!B2 -->\n<!-- comment on Costs!B4 -->\n<!-- sheet Costs, A1:D7, row 3 -->\n| | B | D |\n| --- | --- | --- |\n| 3 | price 3 | due 3 |\n<!-- comment on Costs!B3 -->\n<!-- sheet Costs, A1:D7, row 7 -->\n| | B | D |\n| --- | --- | --- |\n| 7 | price 7 | due 7 |\n<!-- comment on Costs!B7 -->\n"),
         (two_sheets(), ["--only", "Costs!C3"], "<!-- sheet Costs, A1:D7 -->\n"),
     ] {
         let text = text_with(file, args)?

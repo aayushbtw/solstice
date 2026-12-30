@@ -1,7 +1,7 @@
 namespace solstice
 
 @derive(Copy)
-priv struct TextSize { characters: u64 = 0, bytes: u64 = 0 }
+struct TextSize { characters: u64 = 0, bytes: u64 = 0 }
 
 priv struct FormulaItem { start: str, area: solstice.excel.Area, text: str }
 
@@ -28,12 +28,12 @@ priv fn FormulaItem.name(i: FormulaItem) -> str { "${i.start}${i.area.name()}" }
 
 priv fn FormulaItem.print(i: FormulaItem) -> str { if i.text == "" { i.name() } else { "${i.name()} ${i.text}" } }
 
-priv fn TextSize.add(mut s: TextSize, text: str) {
+fn TextSize.add(mut s: TextSize, text: str) {
     s.characters += std.text.char_count(text)
     s.bytes += text.len()
 }
 
-priv fn TextSize.take(mut s: TextSize, text: str) {
+fn TextSize.take(mut s: TextSize, text: str) {
     s.characters -= std.text.char_count(text)
     s.bytes -= text.len()
 }

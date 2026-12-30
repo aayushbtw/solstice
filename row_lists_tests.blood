@@ -1,0 +1,206 @@
+namespace solstice
+
+fn blocks_text(text: str) -> str fails { NotFound } { text[std.text.find(text, "\n")? + 1..].clone() }
+
+fn a_format(range: str, code: str) -> Block { list_of(.NumberFormats, [ListItem { range: range.clone(), value: code.clone() }]) }
+
+fn ranges_of(kind: ListKind, ranges: Vec<str>) -> Block { list_of(kind, [ListItem { range: r.clone() } for r in ranges]) }
+
+/// Row 5 has only a comment and a text box on a column without cells, and row 6 has nothing.
+fn listed_sheet() -> Invented {
+    let merged = ranges_of(.Merged, ["A1:B2"])
+    let columns = ranges_of(.Hidden, ["C:D"])
+    let box = [Block { body: .TextBox(place_of("Costs!C5")) }, Block { is_searched: false, ..paragraph_at("Costs!C5", "Ask first") }].to_vec()
+    let last = [comment_at("Costs!C5")].to_vec()
+    last.append_move(box)
+    invented(.Excel, "2 sheets", ["Costs", "Last"], [
+        alone(sheet_at("Costs", "A1:D4", [1, 2, 4])),
+        with_after(sheet_row("Costs", 1, [(1, "Item"), (2, "Price")]), [merged.clone(), columns.clone()]),
+        with_after(sheet_row("Costs", 2, [(1, "Bolt"), (2, "5"), (4, "6")]), [merged, columns.clone(), a_format("B2", "0%"), a_format("D2", "0.0"), list_of(.Names, [ListItem { name: "Rate", range: "B2" }])]),
+        with_after(sheet_row("Costs", 3, [(1, "Nut"), (2, "7"), (4, "8")]), [columns.clone(), ranges_of(.Hidden, ["3:3"]), a_format("B3", "0%"), a_format("D3", "0;-0;\"-->\"")]),
+        with_after(sheet_row("Costs", 4, [(1, "Pin"), (2, "9"), (4, "3")]), [columns, ranges_of(.Hidden, ["4:4"]), a_format("B4:D4", "0%")]),
+        with_after(sheet_row("Costs", 5, []), last), sheet_row("Costs", 6, []),
+        alone(sheet_at("Last", "A1:A1", [1])), sheet_row("Last", 1, [(1, "end")]),
+        alone(Block { body: .List { kind: .Names, items: [ListItem { range: "", name: "Tax", value: "=0.2" }] } }),
+    ])
+}
+
+test "the lists of a sheet join the items of its rows, and a row without cells prints what belongs to it" {
+    let text = blocks_text(text_with(listed_sheet(), [])?)?
+    std.r#test.assert_eq_str("Markdown", text, """
+        <!-- sheet Costs, A1:D4 -->
+        | | A | B | D |
+        | --- | --- | --- | --- |
+        | 1 | Item | Price | |
+        | 2 | Bolt | '5 | '6 |
+        | 3 | Nut | '7 | '8 |
+        | 4 | Pin | '9 | '3 |
+        <!-- comment on Costs!C5 -->
+        <!-- text box on Costs!C5 -->
+        Ask first <!-- Costs!C5 -->
+        <!-- number formats: B2:B3 0%; D2 0.0; D3 0;-0;"--\\>"; B4:D4 0% -->
+        <!-- merged: A1:B2 -->
+        <!-- hidden: C:D; 3:4 -->
+        <!-- names: Rate B2 -->
+        <!-- sheet Last, A1 -->
+        | | A |
+        | --- | --- |
+        | 1 | end |
+        <!-- names: Tax =0.2 -->
+
+        """)
+    let json = text_with(listed_sheet(), ["--json"])?
+    let _ = std.json.Value.parse(json)?
+    let lines = block_lines(json)
+    std.r#test.assert_eq_str("JSON", std.text.join(lines.slice(5, lines.len()), "\n"), """
+        {"at": "Costs!5", "cells": {}}
+        {"type": "comment", "on": "Costs!C5", "edit": false}
+        {"type": "text_box", "on": "Costs!C5"}
+        {"at": "Costs!C5", "type": "paragraph", "text": "Ask first", "edit": false}
+        {"type": "number_formats", "on": "Costs", "items": [{"range": "B2:B3", "value": "0%"}, {"range": "D2", "value": "0.0"}, {"range": "D3", "value": "0;-0;\\"-->\\""}, {"range": "B4:D4", "value": "0%"}], "edit": false}
+        {"type": "merged", "on": "Costs", "items": [{"range": "A1:B2"}], "edit": false}
+        {"type": "hidden", "on": "Costs", "items": [{"range": "C:D"}, {"range": "3:4"}], "edit": false}
+        {"type": "names", "on": "Costs", "items": [{"name": "Rate", "range": "B2"}], "edit": false}
+        {"at": "Last", "type": "sheet", "name": "Last", "range": "A1"}
+        {"at": "Last!1", "cells": {"A": "end"}}
+        {"type": "names", "items": [{"name": "Tax", "value": "=0.2"}], "edit": false}
+        """.trim())
+}
+
+test "a part of a sheet lists only what belongs to its cells" {
+    let start = "<!-- sheet Costs, A1:D4"
+    for (args, want) in [
+        (["--only", "Costs!B3"].to_vec(), "$start, row 3 -->\n| | B |\n| --- | --- |\n| 3 | '7 |\n<!-- number formats: B3 0% -->\n<!-- hidden: 3:3 -->\n"),
+        (["--only", "Costs!C4"], "$start, row 4 -->\n<!-- number formats: C4 0% -->\n<!-- hidden: C:D; 4:4 -->\n"),
+        (["--only", "Costs!A1:A2"], "$start, rows 1 to 2 -->\n| | A |\n| --- | --- |\n| 1 | Item |\n| 2 | Bolt |\n<!-- merged: A1:B2 -->\n"),
+        (["--only", "Costs!C5"], "$start, row 5 -->\n<!-- comment on Costs!C5 -->\n<!-- text box on Costs!C5 -->\nAsk first <!-- Costs!C5 -->\n"),
+        (["--only", "Costs!5"], "$start, row 5 -->\n<!-- comment on Costs!C5 -->\n<!-- text box on Costs!C5 -->\nAsk first <!-- Costs!C5 -->\n"),
+        (["--only", "Costs!B5"], "$start -->\n"), (["--only", "Costs!6"], "$start -->\n"),
+        (["--only", "Last"], "<!-- sheet Last, A1 -->\n| | A |\n| --- | --- |\n| 1 | end |\n"),
+        (["--from", "Costs!5"], "$start, row 5 -->\n<!-- comment on Costs!C5 -->\n<!-- text box on Costs!C5 -->\nAsk first <!-- Costs!C5 -->\n<!-- sheet Last, A1 -->\n| | A |\n| --- | --- |\n| 1 | end |\n<!-- names: Tax =0.2 -->\n"),
+    ] { std.r#test.assert_eq_str(args[1], blocks_text(text_with(listed_sheet(), args)?)?, want) }
+    let json = block_lines(text_with(listed_sheet(), ["--only", "Costs!C5", "--json"])?)
+    std.r#test.assert_eq_str("JSON", std.text.join(json.slice(1, 3), "\n"), "{\"at\": \"Costs!5\", \"cells\": {}}\n{\"type\": \"comment\", \"on\": \"Costs!C5\", \"edit\": false}")
+}
+
+test "rows out of order and ranges that repeat are listed once" {
+    let passages: Vec<Passage> = [alone(sheet_at("Costs", "A1:A9", [1]))]
+    for row in [1u64, 2, 2, 5, 3, 4, 7] { passages.push(with_after(sheet_row("Costs", row, [(1, "x")]), [a_format("A$row", "0%"), ranges_of(.Merged, ["B1:C9"])])) }
+    let text = text_with(invented(.Excel, "1 sheet", ["Costs"], move passages), [])?
+    std.r#test.assert_msg(text.ends_with("\n<!-- number formats: A1:A2 0%; A5 0%; A3:A4 0%; A7 0% -->\n<!-- merged: B1:C9 -->\n"), text)
+}
+
+/// Ten rows and a second sheet. Each row has a format of its own, one that all rows share, a merged range over two rows and a comment.
+fn long_sheet() -> Invented {
+    let passages: Vec<Passage> = [alone(sheet_at("Costs", "A1:B10", [1, 2]))]
+    for row in 1u64..=10 {
+        let top = row - (row - 1) % 2
+        passages.push(with_after(sheet_row("Costs", row, [(1, "é"), (2, "x")]), [a_format("A$row", "0\" é$row\u{A0}\""), a_format("B$row", "0%"), ranges_of(.Merged, ["C$top:D${top + 1}"]), ranges_of(.Hidden, ["$row:$row"]), comment_at("Costs!A$row")]))
+    }
+    passages.push(alone(sheet_at("Last", "A1:A1", [1])))
+    passages.push(sheet_row("Last", 1, [(1, "end")]))
+    passages.push(alone(Block { body: .List { kind: .Names, items: [ListItem { range: "", name: "Tax", value: "=0.2" }] } }))
+    invented(.Excel, "2 sheets", ["Costs", "Last"], move passages)
+}
+
+fn row_span(kind: str, first: u64, last: u64) -> str { if first == last && kind != "" { "$kind$first" } else { "$kind$first:$kind$last" } }
+
+test "each piece lists what belongs to its own rows, within the limit, and nothing is lost" {
+    for limit in 300u64..=900 {
+        let from: u64 = 1
+        let ends: u64 = 0
+        for text in pieces(long_sheet(), ["--limit", "$limit"])? {
+            let own = std.text.join([l.clone() for l in text.lines() if !l.starts_with("<!-- solstice") && !l.starts_with("<!-- cut")], "\n")
+            std.r#test.assert_msg(std.text.char_count(own) < limit, "$limit: $text")
+            ends += own.split("names: Tax").len() - 1
+            let count = own.split("comment on Costs!").len() - 1
+            if count == 0 {
+                std.r#test.assert_msg(!own.contains("hidden:"), text)
+                continue
+            }
+            let last = from + count - 1
+            let merged = ["C${n - 1}:D$n" for n in 2u64..=10 if n % 2 == 0 && n >= from && n - 1 <= last]
+            let formats = ["A$n 0\" é$n\u{A0}\"" for n in from..=last]
+            formats.push("B:")
+            for line in ["<!-- merged: ${std.text.join(merged, "; ")} -->", "<!-- hidden: ${row_span("", from, last)} -->"] { std.r#test.assert_msg(own.contains(line), "$limit, $line: $text") }
+            for n in from..=last { std.r#test.assert_msg(own.contains("A$n 0\" é$n\u{A0}\"") && own.contains("| $n | é | x |"), "$limit, $n: $text") }
+            std.r#test.assert_msg(own.contains("${row_span("B", from, last)} 0%") && own.split("0\" é").len() == count + 1, "$limit: $text")
+            from = last + 1
+        }
+        std.r#test.assert_eq("$limit", (from, ends), (11, 1))
+    }
+}
+
+test "the lists of the JSON count towards the limit in every piece" {
+    for limit in 700u64..=1300 {
+        let rows: u64 = 0
+        for text in pieces(long_sheet(), ["--limit", "$limit", "--json"])? {
+            let lines = block_lines(text)
+            std.r#test.assert_msg(std.text.char_count(std.text.join(lines, ",\n")) <= limit, "$limit: $text")
+            let count = [l.clone() for l in lines if l.contains("\"comment\"")].len()
+            if count > 0 { std.r#test.assert_msg(text.contains("\"type\": \"hidden\", \"on\": \"Costs\", \"items\": [{\"range\": \"${rows + 1}:${rows + count}\"}]"), text) }
+            rows += count
+        }
+        std.r#test.assert_eq("$limit", rows, 10)
+    }
+}
+
+test "the size of the lists is the length that they print with" {
+    let costs = long_sheet()
+    costs.passages.truncate(11)
+    costs.survey.places.truncate(1)
+    for (args, note) in [(["--json"].to_vec(), 0u64), ([], ROWS_NOTE)] {
+        let text = text_with(costs, args)?
+        let length = std.text.char_count(if note == 0 { std.text.join(block_lines(text), ",\n") } else { blocks_text(text)? }) + note
+        for (limit, is_cut) in [(length, false), (length - 1, true)] {
+            let all = args.clone()
+            all.append_move(["--limit", "$limit"].to_vec())
+            std.r#test.assert_eq("$limit", read_invented(costs, all)?.0.note != "", is_cut)
+        }
+    }
+}
+
+/// The lines about the row that a run prints, and in turn those of each `--only` that it names.
+fn all_parts(file: Invented, args: Vec<str>, only: Option<str>, mut lines: Vec<str>) fails { BadArguments, Fault, NotFound, std.json.Bad } {
+    let all = args.clone()
+    if only is .Some(place) { all.append_move(["--only", place.clone()].to_vec()) }
+    for l in text_with(file, all)?.lines() {
+        if (try std.text.find(l, "--only ")).ok() is .Some(at) && l.starts_with("<!-- row ") {
+            all_parts(file, args, .Some(unquoted_word(l[at + 7..l.len() - 4])), mut lines)?
+        } else if (try std.text.find(l, "\"only\": \"")).ok() is .Some(at) {
+            all_parts(file, args, .Some(l[at + 9..l.len() - (if l.ends_with(",") { 18 } else { 17 })].clone()), mut lines)?
+        } else { lines.push(l.clone()) }
+    }
+}
+
+test "what belongs to columns that do not fit is reached by the --only of the row" {
+    let cells: Vec<(u64, str)> = [(n, "r$n") for n in 3u64..=20]
+    let after = [comment_at("Costs!A1"), comment_at("Costs!J1"), comment_at("Costs!Y1"), Block { body: .TextBox(place_of("Costs!Z1")) }, paragraph_at("Costs!Z1", "boxed"), ranges_of(.Merged, ["C1:X1", "V1:W1"]), a_format("C1:T1", "0%")].to_vec()
+    let file = invented(.Excel, "1 sheet", ["Costs"], [alone(sheet_at("Costs", "C1:T1", [n for n in 3u64..=20])), with_after(sheet_row("Costs", 1, cells), after)])
+    for limit in 1u64..=1200 {
+        if limit > 40 && limit % 7 != 0 { continue }
+        for is_json in [false, true] {
+            let args = ["--limit", "$limit"].to_vec()
+            if is_json { args.push("--json") }
+            let lines: Vec<str> = []
+            all_parts(file, args, .None, mut lines)?
+            let text = std.text.join(lines, "\n")
+            for n in 3u64..=20 { std.r#test.assert_eq("$limit, r$n", text.split(if is_json { "\"r$n\"" } else { " r$n " }).len(), 2) }
+            for word in ["Costs!A1", "Costs!J1", "Costs!Y1", "boxed", "V1:W1"] {
+                let count = [l.clone() for l in lines if l.contains(word) && !l.contains("\"shown\"") && !l.contains("solstice read")].len()
+                std.r#test.assert_eq("$limit, $is_json, $word", count, 1)
+            }
+            std.r#test.assert_msg(text.contains("C1:X1"), text)
+            let formatted: u64 = 0
+            for l in lines {
+                for word in l.split(if is_json { "\"" } else { " " }) {
+                    if (l.contains("number formats") || l.contains("number_formats")) && parse_range(word) is .Some(range) && range.columns is .Some(own) { formatted += own.1 - own.0 + 1 }
+                }
+            }
+            std.r#test.assert_eq("$limit, $is_json, formats", formatted, 18)
+        }
+    }
+    let text = text_with(file, ["--limit", "1"])?
+    std.r#test.assert_eq_str("one column", blocks_text(text)?, "<!-- sheet Costs, C1:T1 -->\n<!-- comment on Costs!A1 -->\n<!-- row 1: columns C to Z are not shown. Show them with --only 'Costs!C1:Z1' -->\n")
+    std.r#test.assert_msg(text.starts_with("<!-- solstice read in: Excel workbook, Costs!A1 of 1 sheet -->\n"), text)
+}

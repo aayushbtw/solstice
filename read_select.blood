@@ -87,8 +87,8 @@ fn own_place(b: Block) -> Option<Place> {
     match b.body {
         .Slide { number, .. } => .Some(Place { section: .Slide(number), spot: .Whole }),
         .SlideNotes(on) => .Some(Place { section: if on.section is .Slide(number) { .Notes(number) } else { on.section.clone() }, spot: .Whole }),
-        .List { on, .. } | .ColumnsLeftOut { on, .. } => .Some(on.clone()),
-        .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
+        .ColumnsLeftOut { on, .. } => .Some(on.clone()),
+        .List { on, .. } | .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
         .Paragraph(_) | .Table { .. } | .Sheet { .. } | .Row(_) | .Header { .. } | .Footer { .. } => .None,
     }
 }
@@ -252,7 +252,7 @@ pub fn Choice.look(mut c: Choice, p: Passage) -> Pick {
         let asked = Places { first: from.clone(), last: from.clone() }
         c.is_started = c.is_reached(from) || blocks.any({ b => b.at is .Some(at) && asked.covers(at) })
     }
-    let .Some(place) = own else { return Pick { is_printed: c.was_printed } }
+    let .Some(place) = own else { return Pick { is_printed: if p.block.body is .List { .. } { c.prints_the_rest() } else { c.was_printed } } }
     if !c.is_started { cut = .None }
     if c.only.is_empty() {
         c.was_printed = c.is_started

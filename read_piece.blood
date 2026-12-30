@@ -45,6 +45,8 @@ priv struct Saved {
     line: Option<LineRows> = .None
     reserved: u64 = 0
     shown: ShownMark = ShownMark {}
+    /// The lists that `end_table` printed after this.
+    lists: Option<RowLists> = .None
 }
 
 /// The output of one run. It takes passages until one does not fit, and then ends at the last place where the next run can start.
@@ -59,6 +61,8 @@ pub struct OutputPiece {
     priv bytes: u64 = 0
     priv lines: Vec<TableLine> = []
     priv reserved: u64 = 0
+    /// Printed when the sheet ends.
+    priv lists: RowLists
     /// Headers, footers, text boxes and the marks of notes that wait for the next passage with a place.
     priv held: Vec<Passage> = []
     priv open: Option<Opener> = .None
@@ -69,7 +73,7 @@ pub struct OutputPiece {
 }
 
 /// A `limit` of 0 means none. `max_bytes` always counts.
-pub fn OutputPiece.new(is_json: bool, limit: u64, max_bytes: u64) -> OutputPiece { OutputPiece { is_json, limit, max_bytes } }
+pub fn OutputPiece.new(is_json: bool, limit: u64, max_bytes: u64) -> OutputPiece { OutputPiece { is_json, limit, max_bytes, lists: RowLists { is_json } } }
 
 pub fn OutputPiece.is_full(s: OutputPiece) -> bool { s.next is .Some(_) }
 
@@ -146,12 +150,13 @@ priv fn paragraphs_of(p: Passage, section: Section) -> Option<Places> {
 }
 
 priv fn OutputPiece.size(s: OutputPiece) -> u64 {
-    if s.is_json { return s.characters }
+    let lists = s.lists.size().characters
+    if s.is_json { return s.characters + lists }
     let end = s.lines.len()
-    size_of(s.markdown) + s.reserved + (if end > 0 && s.lines[end - 1].rows.is_open && !s.lines[end - 1].rows.is_partial { ROWS_NOTE } else { 0 })
+    size_of(s.markdown) + lists + s.reserved + (if end > 0 && s.lines[end - 1].rows.is_open && !s.lines[end - 1].rows.is_partial { ROWS_NOTE } else { 0 })
 }
 
-priv fn OutputPiece.byte_count(s: OutputPiece) -> u64 { if s.is_json { s.bytes } else { bytes_of(s.markdown) } }
+priv fn OutputPiece.byte_count(s: OutputPiece) -> u64 { s.lists.size().bytes + (if s.is_json { s.bytes } else { bytes_of(s.markdown) }) }
 
 priv fn OutputPiece.fits(s: OutputPiece) -> bool { (s.limit == 0 || s.size() <= s.limit) && s.byte_count() <= s.max_bytes }
 
@@ -171,12 +176,17 @@ priv fn OutputPiece.put_held(mut s: OutputPiece) {
     for p in s.held.clone() { s.put(p) }
 }
 
-/// Text that waited at the saved place goes to the output here, so it is kept for `back`.
+/// Text and lists that waited at the saved place go to the output here, so they are kept for `back`.
 priv fn OutputPiece.end_table(mut s: OutputPiece) {
     s.saved.markdown.keep(s.markdown)
     s.markdown.end_table()
     let end = s.lines.len()
     if end > 0 { s.lines[end - 1].rows.is_open = false }
+    if s.lists.is_empty() { return }
+    let lists = std.mem.replace(mut s.lists, RowLists { is_json: s.is_json })
+    let blocks = lists.blocks()
+    for block in move blocks { s.put(Passage { block }) }
+    if s.saved.lists is .None { s.saved.lists = .Some(lists) }
 }
 
 /// Notes that the open table has rows which are not printed below its last comment.
@@ -200,6 +210,7 @@ priv fn OutputPiece.begin(mut s: OutputPiece, place: Option<Place>, is_in_table:
         return true
     }
     let end = s.lines.len()
+    s.lists.mark()
     s.saved = Saved {
         place: place.clone(), has_before: s.byte_count() > 0, is_in_table, markdown: s.markdown.mark(), texts: s.texts.len(), characters: s.characters, bytes: s.bytes,
         lines: end, line: if end > 0 { .Some(s.lines[end - 1].rows) } else { .None }, reserved: s.reserved, shown: s.shown.mark(),
@@ -216,6 +227,8 @@ priv fn OutputPiece.back(mut s: OutputPiece) {
     if s.saved.line is .Some(rows) { s.lines[s.saved.lines - 1].rows = rows }
     s.reserved = s.saved.reserved
     s.shown.back(s.saved.shown)
+    if std.mem.replace(mut s.saved.lists, .None) is .Some(lists) { s.lists = lists }
+    s.lists.back()
 }
 
 /// Comes after each passage. Goes back to the last place where the piece can end when this one did not fit.
@@ -311,12 +324,13 @@ priv fn repeated_row(b: Block) -> Block {
     b.clone()
 }
 
-/// The row up to `last_column`, with a block that names the cells that this leaves out.
+/// The row up to `last_column`, with a block that names the columns that this leaves out.
 priv fn cut_row(p: Passage, at: Place, row: u64, last_column: u64) -> Passage {
-    let left = [c for c in columns_of(p.block) if c > last_column]
+    if last_column == std.u64.MAX { return p.clone() }
+    let left = [c for c in columns_needed(p, 1) if c > last_column]
     let .Row(cells) = p.block.body else { return p.clone() }
     if left.is_empty() { return p.clone() }
-    let after = p.after.clone()
+    let after = blocks_within(p.after, (1, last_column))
     let area = solstice.excel.Area { top: row, left: left[0], bottom: row, right: left[left.len() - 1] }
     after.push(Block { body: .ColumnsLeftOut { on: at.clone(), only: Place { section: at.section.clone(), spot: .Grid(.Area(area)) } } })
     Passage { block: Block { body: .Row(row_cells(cells, .None, last_column)), ..p.block.clone() }, after }
@@ -332,7 +346,18 @@ priv fn OutputPiece.put_row(mut s: OutputPiece, open: Opener, p: Passage, at: Pl
         if open.has_rows { s.leave_rows_out() }
         if !s.is_json && open.has_rows && open.header is .Some(first) && first.body is .Row(cells) { s.put(Passage { block: Block { body: .Row(row_cells(cells, open.columns, std.u64.MAX)), ..first.clone() } }) }
     }
-    s.put(cut_row(p, at, row, last_column))
+    let shown = cut_row(p, at, row, last_column)
+    if !(open.block.body is .Sheet { .. }) {
+        s.put(shown)
+        return
+    }
+    let after: Vec<Block> = []
+    let items: Vec<(ListKind, ListItem)> = []
+    for b in shown.after {
+        if b.body is .List { kind, items: own, .. } { for item in own { items.push((kind, item.clone())) } } else { after.push(b.clone()) }
+    }
+    s.put(Passage { block: shown.block.clone(), after })
+    for (kind, item) in items { s.lists.add(open.block.at, kind, item) }
 }
 
 priv fn OutputPiece.tries(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64, last_column: u64) -> bool {
@@ -341,11 +366,15 @@ priv fn OutputPiece.tries(mut s: OutputPiece, open: Opener, p: Passage, at: Plac
     s.fits()
 }
 
-/// Prints a row of a sheet again with as many columns as fit, but at least one. Gives the last of them.
-priv fn OutputPiece.narrow(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64) -> u64 {
-    let used = columns_of(p.block)
-    let end = used[used.len() - 1]
-    let columns: Vec<u64> = if !s.is_json && open.block.body is .Sheet { columns: all, .. } { [c for c in all if is_within(c, open.columns) && c <= end] } else { used }
+/// Prints a row of a sheet again with as many columns as fit, but at least one of those that it needs. Gives the last of them.
+priv fn OutputPiece.narrow(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64, needed: Vec<u64>) -> u64 {
+    let end = needed[needed.len() - 1]
+    let columns = needed.clone()
+    if !s.is_json && open.block.body is .Sheet { columns: all, .. } {
+        columns.append_move([c for c in all if is_within(c, open.columns) && c <= end])
+        columns.sort()
+        columns.dedup()
+    }
     if s.tries(open, p, at, row, end) { return end }
     let low: u64 = 1
     let high: u64 = 1
@@ -369,9 +398,9 @@ priv fn OutputPiece.row(mut s: OutputPiece, mut open: Opener, p: Passage, pick: 
     let .Row(all) = p.block.body else { return }
     let row = cells.top()
     let is_sheet = open.block.body is .Sheet { .. }
-    let shown = Passage { block: Block { body: .Row(row_cells(all, pick.columns, std.u64.MAX)), ..p.block.clone() }, after: p.after.clone() }
+    let shown = Passage { block: Block { body: .Row(row_cells(all, pick.columns, std.u64.MAX)), ..p.block.clone() }, after: if is_sheet && pick.columns is .Some(columns) { blocks_within(p.after, columns) } else { p.after.clone() } }
     let used = columns_of(shown.block)
-    if pick.is_printed && is_sheet && used.is_empty() { return }
+    if pick.is_printed && is_sheet && used.is_empty() && shown.after.is_empty() { return }
     if !pick.is_printed {
         s.held.clear()
         s.leave_rows_out()
@@ -406,10 +435,13 @@ priv fn OutputPiece.row(mut s: OutputPiece, mut open: Opener, p: Passage, pick: 
     let place = if !open.is_printed && open.pick.cut is .Some(_) { open.pick.cut.clone() } else { pick.cut.clone() }
     if s.begin(place, goes_on) { return }
     s.put_row(open, shown, at, row, !goes_on, std.u64.MAX)
-    let last = std.u64.MAX
-    if is_sheet && place is .Some(_) && !s.saved.has_before && !s.fits() {
-        last = s.narrow(open, shown, at, row)
+    let shown_columns = pick.columns
+    let first = if pick.columns is .Some(c) { c.0 } else { 1 }
+    let needed: Vec<u64> = if is_sheet && place is .Some(_) && !s.saved.has_before && !s.fits() { columns_needed(shown, first) } else { [] }
+    if !needed.is_empty() {
+        let last = s.narrow(open, shown, at, row, needed)
         if !s.is_json { open.last_column = last }
+        if needed[needed.len() - 1] > last { shown_columns = .Some((if pick.columns is .Some(_) { first } else { open.first_column(needed[0]) }, last)) }
     }
     s.held.clear()
     let lines = s.lines.len()
@@ -419,12 +451,8 @@ priv fn OutputPiece.row(mut s: OutputPiece, mut open: Opener, p: Passage, pick: 
     }
     if !open.has_rows && open.is_whole(pick) && table_place(at) is .Some(table) { s.shown.start(table) }
     if is_sheet || pick.is_by_table {
-        let columns = pick.columns
-        if end > last {
-            s.shown.whole = .None
-            columns = .Some((if columns is .Some(c) { c.0 } else { open.first_column(end) }, last))
-        }
-        s.shown.add(rows_place(open.block, at, row, columns))
+        if shown_columns != pick.columns { s.shown.whole = .None }
+        s.shown.add(rows_place(open.block, at, row, shown_columns))
     } else if paragraphs_of(p, at.section) is .Some(run) { s.shown.add(run) }
     open.keep_header(p.block)
     open.is_printed = true
@@ -435,7 +463,7 @@ priv fn OutputPiece.row(mut s: OutputPiece, mut open: Opener, p: Passage, pick: 
 
 priv fn Opener.is_whole(o: Opener, pick: Pick) -> bool { o.pick.is_printed && o.pick.columns is .None && (o.block.body is .Sheet { .. } || pick.is_by_table) }
 
-priv fn Opener.first_column(o: Opener, end: u64) -> u64 { if o.block.body is .Sheet { columns, .. } && !columns.is_empty() { columns[0] } else { end } }
+priv fn Opener.first_column(o: Opener, needed: u64) -> u64 { if o.block.body is .Sheet { columns, .. } && !columns.is_empty() { std.num.min(columns[0], needed) } else { needed } }
 
 priv fn Opener.keep_header(mut o: Opener, b: Block) {
     if !o.has_rows && o.block.body is .Table { .. } { o.header = .Some(repeated_row(b)) }
@@ -483,6 +511,7 @@ pub fn OutputPiece.finish(mut s: OutputPiece, prints_held: bool) -> Vec<str> fai
         s.check()?
     }
     if !s.is_full() { s.shown.end() }
+    s.end_table()
     if s.is_json { return std.mem.take(mut s.texts) }
     let printed = std.mem.replace(mut s.markdown, Markdown.new()).finish()
     let out = ""
