@@ -1,6 +1,9 @@
 namespace solstice
 
-const READ_USAGE: str = "usage: solstice read FILE [--json]"
+const READ_USAGE: str = "usage: solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]"
+
+/// In characters, about 5,000 tokens.
+const DEFAULT_LIMIT: u64 = 20_000
 
 /// One run prints at most this much, because the whole output is in memory.
 const MAX_OUTPUT_BYTES: u64 = 67_108_864
@@ -110,47 +113,49 @@ pub fn measure(package: Package, index: u64) -> (str, u64) fails { Fault } {
 
 pub fn extent_of(count: u64, one: str, many: str) -> str { if count == 0 { "no $many" } else { counted(count, one, many) } }
 
-fn Survey.report(move s: Survey, file: str, format: Format, has_blocks: bool) -> ReadReport {
-    let shown: Vec<Places> = if has_blocks { s.places.clone() } else { [] }
-    let start = if s.places.is_empty() { "" } else if has_blocks { "all of " } else { "none of " }
-    ReadReport { file: file.clone(), format: .Some(format), extent: "$start${s.extent}", places: s.places.clone(), shown, holds: s.holds.clone(), not_checked: s.not_checked.clone() }
-}
+/// What was printed of the file, and where the next run goes on.
+struct Printed { shown: Vec<Places> = [], next: Option<Place> = .None, blocks: Vec<str> = [] }
 
-/// JSON gives one text for each passage, Markdown one for all of them.
-priv fn print_blocks(is_json: bool, limit: u64, next: () -> Option<Passage> fails E) -> Vec<str> fails { Fault, E } {
-    let texts: Vec<str> = []
-    let markdown = Markdown.new()
-    let size: u64 = 0
-    while next()? is .Some(passage) {
-        if is_json {
-            texts.push(passage.json())
-            size += texts[texts.len() - 1].len()
-        } else {
-            markdown.add(passage)
-            size = markdown.out.len() + markdown.waiting.len()
+fn Survey.report(move s: Survey, file: str, format: Format, printed: Printed, asked: Asked) -> ReadReport {
+    let names = [p.words() for p in printed.shown]
+    let what = if names.is_empty() { "none" } else { first_names(names, 5) }
+    let is_all = printed.next is .None && !asked.has_choice() && !names.is_empty() && (format is .Word || printed.shown == s.places)
+    let shown = printed.shown.clone()
+    if is_all && format is .Word {
+        // Paragraphs at the ends that are not read count as shown, because `not_checked` names them.
+        shown = s.places.clone()
+        for p in printed.shown {
+            if !(p.first.section is .Main) { shown.push(p.clone()) }
         }
-        if size > limit { fail Fault { kind: .TooLarge, why: "The output would take more than $limit bytes, which is the limit." } }
     }
-    let text = markdown.finish()
-    if text != "" { texts.push(text) }
-    texts
+    let extent = if printed.next is .Some(next) {
+        let of = if s.places.is_empty() { "" } else if s.places.len() == 1 && s.places[0].first.section is .Main { " of ${s.places[0].last.name()}" } else { " of ${s.extent}" }
+        "cut: $what$of are shown. Continue with --from ${shell_text(next, format is .Excel)}${if asked.only.is_empty() && asked.slide is .None { "" } else { " and the same --only" }}"
+    } else if s.places.is_empty() { s.extent.clone() } else { "${if is_all { "all" } else { what }} of ${s.extent}" }
+    ReadReport { file: file.clone(), format: .Some(format), extent, places: s.places.clone(), shown, next: printed.next.clone(), holds: s.holds.clone(), not_checked: s.not_checked.clone() }
 }
 
-priv fn blocks_of(file: Opened, format: Format, is_json: bool) -> Vec<str> fails { Fault } {
-    match format {
-        .Word => {
-            let blocks = solstice.word.Blocks.new(file)?
-            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
-        },
-        .Excel => {
-            let blocks = solstice.excel.Blocks.new(file)?
-            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
-        },
-        .PowerPoint => {
-            let blocks = solstice.powerpoint.Blocks.new(file)?
-            print_blocks(is_json, MAX_OUTPUT_BYTES) { => blocks.next(file)? }?
-        },
+/// Asks for passages until the output is full or nothing that was asked for can follow.
+priv fn print_blocks(mut choice: Choice, mut piece: OutputPiece, next: () -> Option<Passage> fails E) -> Printed fails { Fault, E } {
+    let waiting: Vec<Passage> = []
+    while !piece.is_full() && !choice.is_done() {
+        let passage = next()?
+        if passage is .Some(p) && choice.waits(p, !waiting.is_empty()) {
+            waiting.push(p.clone())
+            continue
+        }
+        if !waiting.is_empty() { choice.settle(waiting, passage) }
+        let is_last = passage is .None
+        if passage is .Some(p) { waiting.push(p.clone()) }
+        for p in std.mem.take(mut waiting) {
+            if piece.is_full() { break }
+            let pick = choice.look(p)
+            piece.add(p.clone(), pick)?
+        }
+        if is_last { break }
     }
+    let blocks = piece.finish(choice.prints_the_rest())?
+    Printed { shown: piece.shown(), next: piece.next.clone(), blocks }
 }
 
 priv fn survey_of(file: Opened, format: Format) -> Survey fails { Fault } {
@@ -166,31 +171,121 @@ priv fn ReadReport.refuse(mut r: ReadReport, move problem: Problem) {
     r.problems.push(problem)
 }
 
-priv fn read_office(file: str, is_json: bool) -> (ReadReport, Vec<str>) needs { std.sys.Fs } {
-    let report = ReadReport { file: file.clone(), extent: "" }
+/// The arguments. Places are texts until the format of the file is known.
+struct Asked { file: str = "", only: Vec<str> = [], slide: Option<u64> = .None, from: Option<str> = .None, limit: u64 = DEFAULT_LIMIT, is_json: bool = false }
+
+priv fn Asked.has_choice(a: Asked) -> bool { !a.only.is_empty() || a.slide is .Some(_) || a.from is .Some(_) }
+
+priv fn bad_read(why: str) -> BadArguments { BadArguments { why: why.clone(), usage: READ_USAGE } }
+
+priv fn choice_of(asked: Asked, format: Format, places: Vec<Places>) -> Choice fails { BadArguments } {
+    let in_workbook = format is .Excel
+    let examples = if in_workbook { "Costs, Costs!B2, Costs!5:9 or 'Old prices'!A5:D20" } else { "p12, p12:p40, t3, t3!5:20, header1.p2, slide3 or slide3.notes.p1" }
+    let only: Vec<Places> = []
+    for text in asked.only {
+        only.push(find_places(text, places, in_workbook) ?? fail bad_read("\"$text\" is not a place. Write a place as $examples."))
+    }
+    if asked.slide is .Some(number) {
+        let slide = Place { section: .Slide(number), spot: .Whole }
+        only.push(Places { first: slide.clone(), last: slide })
+    }
+    let from: Option<Place> = .None
+    if asked.from is .Some(text) {
+        let found = find_places(text, places, in_workbook) ?? fail bad_read("\"$text\" is not a place. Write a place as $examples.")
+        from = start_of(found)
+        if from is .None { fail bad_read("--from needs one place, not the range \"$text\".") }
+    }
+    Choice.new(places, in_workbook, only, from)
+}
+
+/// The report and the texts of the blocks. A place that the file does not have leaves no blocks.
+priv fn read_passages(asked: Asked, format: Format, move survey: Survey, next: () -> Option<Passage> fails E) -> (ReadReport, Vec<str>) fails { Fault, BadArguments, E } {
+    let choice = choice_of(asked, format, survey.places)?
+    let missing = choice.unknown()
+    let printed = Printed {}
+    if missing.is_empty() {
+        // The lines around the blocks repeat the places at most a few times, as what is shown and where to go on.
+        let around = survey.clone().report(asked.file, format, Printed { shown: survey.places.clone() }, asked)
+        let taken = 2 * (if asked.is_json { around.json([]) } else { around.markdown() }).len() + 4096
+        let piece = OutputPiece.new(asked.is_json, asked.limit, MAX_OUTPUT_BYTES - std.num.min(taken, MAX_OUTPUT_BYTES))
+        printed = print_blocks(mut choice, mut piece, next)?
+        if printed.next is .None { missing = choice.missing() }
+    }
+    if !missing.is_empty() { printed = Printed {} }
+    let report = survey.report(asked.file, format, printed, asked)
+    for place in missing { report.problems.push(choice.missing_problem(place)) }
+    if !missing.is_empty() { report.exit = 1 }
+    (report, printed.blocks)
+}
+
+priv fn read_office(asked: Asked) -> (ReadReport, Vec<str>) needs { std.sys.Fs } fails { BadArguments } {
+    let report = ReadReport { file: asked.file.clone(), extent: "" }
     try {
-        let opened = open(read_file(file)?)?
+        let opened = open(read_file(asked.file)?)?
         if format_of(opened.roots[0]) is .Some(format) {
             report.format = .Some(format)
             let survey = survey_of(opened, format)?
-            let blocks = blocks_of(opened, format, is_json)?
-            return (survey.report(file, format, !blocks.is_empty()), blocks)
+            match format {
+                .Word => {
+                    let blocks = solstice.word.Blocks.new(opened)?
+                    return read_passages(asked, format, survey) { => blocks.next(opened)? }?
+                },
+                .Excel => {
+                    let blocks = solstice.excel.Blocks.new(opened)?
+                    return read_passages(asked, format, survey) { => blocks.next(opened)? }?
+                },
+                .PowerPoint => {
+                    let blocks = solstice.powerpoint.Blocks.new(opened)?
+                    return read_passages(asked, format, survey) { => blocks.next(opened)? }?
+                },
+            }
         }
         report.refuse(unknown_format_problem(opened.main))
     } catch {
         Unreadable { why } => report.refuse(unreadable_problem(why)),
         Fault { kind, part, why } => report.refuse(fault_problem(Fault { kind, part, why })),
+        BadArguments { why, usage } => fail BadArguments { why, usage },
     }
     (report, [])
 }
 
-fn read_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
-    let words = [arg.clone() for arg in args if arg != "--json"]
-    for word in words {
-        if word.starts_with("-") { fail BadArguments { why: "There is no option $word.", usage: READ_USAGE } }
+fn parse_read(args: Vec<str>) -> Asked fails { BadArguments } {
+    let file: Option<str> = .None
+    let limit: Option<u64> = .None
+    let asked = Asked {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        let takes_value = word == "--only" || word == "--slide" || word == "--from" || word == "--limit"
+        if takes_value && i + 1 == args.len() { fail bad_read("$word needs a value.") }
+        if word == "--slide" && asked.slide.is_some() || word == "--from" && asked.from.is_some() || word == "--limit" && limit.is_some() { fail bad_read("$word is given twice.") }
+        match word {
+            "--only" => asked.only.push(args[i + 1].clone()),
+            "--slide" => asked.slide = .Some(whole_number(args[i + 1]) ?? fail bad_read("--slide needs a whole number of 1 or more, not \"${args[i + 1]}\".")),
+            "--from" => asked.from = .Some(args[i + 1].clone()),
+            "--limit" => limit = .Some(if args[i + 1] == "0" { 0 } else { whole_number(args[i + 1]) ?? fail bad_read("--limit needs a whole number of 0 or more, not \"${args[i + 1]}\".") }),
+            "--json" => asked.is_json = true,
+            _ => {
+                if word.starts_with("-") { fail bad_read("There is no option $word.") }
+                if file.is_some() { fail bad_read("read needs one file, not two.") }
+                file = .Some(word)
+            },
+        }
+        i += if takes_value { 2 } else { 1 }
     }
-    if words.len() != 1 { fail BadArguments { why: "read needs one file, not ${words.len()}.", usage: READ_USAGE } }
-    let is_json = args.contains("--json")
-    let (report, blocks) = read_office(words[0], is_json)
-    Output { text: if is_json { report.json(blocks) } else { "${report.markdown()}${std.text.join(blocks, "")}" }, exit: report.exit }
+    asked.file = file ?? fail bad_read("read needs a file.")
+    asked.limit = limit ?? DEFAULT_LIMIT
+    asked
+}
+
+fn read_output(asked: Asked, report: ReadReport, blocks: Vec<str>) -> Output {
+    let note = if report.next is .Some(_) { report.extent.clone() } else { "" }
+    let end = if note == "" { "" } else { text_of_lines([comment_line(note)]) }
+    Output { text: if asked.is_json { report.json(blocks) } else { "${report.markdown()}${std.text.join(blocks, "")}$end" }, exit: report.exit, note }
+}
+
+fn read_command(args: Vec<str>) -> Output needs { std.sys.Fs } fails { BadArguments } {
+    let asked = parse_read(args)?
+    let (report, blocks) = read_office(asked)?
+    read_output(asked, report, blocks)
 }

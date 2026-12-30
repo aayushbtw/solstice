@@ -1,0 +1,427 @@
+namespace solstice
+
+/// What one section of the file has had so far. `numbers` are the paragraphs of a slide, which has its title first. `paragraph`, `table` and `row` are the highest numbers, and `row` counts in a sheet.
+priv struct Seen { section: Section, paragraph: u64 = 0, numbers: std.BTreeMap<u64, bool> = std.BTreeMap.new(), table: u64 = 0, row: u64 = 0, tables: std.BTreeMap<u64, SeenTable> = std.BTreeMap.new(), is_past: bool = false }
+
+@derive(Copy)
+priv struct SeenTable { size: Option<(u64, u64)> = .None, row: u64 = 0, is_past: bool = false }
+
+/// What to print of the file, and what the passages so far had. It prints nothing itself.
+pub struct Choice {
+    priv only: Vec<Places> = []
+    priv from: Option<Place> = .None
+    priv places: Vec<Places> = []
+    priv in_workbook: bool = false
+    priv sheets: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    priv seen: Vec<Seen> = []
+    priv index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    priv latest: u64 = 0
+    /// The section of the last passage that has a place.
+    priv section: Option<Section> = .None
+    priv table: u64 = 0
+    priv is_started: bool
+    priv was_printed: bool
+}
+
+/// What to do with one passage.
+pub struct Pick {
+    pub is_printed: bool
+    /// Its place when a later run can start at it.
+    pub cut: Option<Place> = .None
+    /// The first and the last column to show of a table or sheet, or of one of its rows.
+    pub columns: Option<(u64, u64)> = .None
+    /// Whether only places of its table chose it.
+    pub is_by_table: bool = false
+    /// The cells that `--only` names in the sheet.
+    pub asked: Vec<Places> = []
+}
+
+pub fn Choice.new(places: Vec<Places>, in_workbook: bool, only: Vec<Places>, from: Option<Place>) -> Choice {
+    let sheets: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..places.len() {
+        if in_workbook && places[i].first.section is .Named(name) { sheets.insert(name.clone(), i) }
+    }
+    let is_all = only.is_empty() && from is .None
+    Choice { only: only.clone(), from: from.clone(), places: places.clone(), in_workbook, sheets, is_started: from is .None, was_printed: is_all }
+}
+
+fn Cells.top(c: Cells) -> u64 {
+    match c {
+        .Area(area) => area.top,
+        .Rows { first, .. } => first,
+    }
+}
+
+fn Cells.bottom(c: Cells) -> u64 {
+    match c {
+        .Area(area) => area.bottom,
+        .Rows { last, .. } => last,
+    }
+}
+
+priv fn Cells.meets(a: Cells, b: Cells) -> bool {
+    if a is .Area(x) && b is .Area(y) && (x.right < y.left || y.right < x.left) { return false }
+    a.top() <= b.bottom() && b.top() <= a.bottom()
+}
+
+priv fn cells_of(p: Place) -> Option<Cells> {
+    match p.spot {
+        .Grid(cells) => .Some(cells),
+        .Table { cells, .. } => cells,
+        _ => .None,
+    }
+}
+
+fn slide_of(s: Section) -> Option<u64> {
+    match s {
+        .Slide(number) => .Some(number),
+        .Notes(slide) => .Some(slide),
+        _ => .None,
+    }
+}
+
+/// The place of the block itself, else the one that it belongs to.
+fn own_place(b: Block) -> Option<Place> {
+    if b.at is .Some(_) { return b.at.clone() }
+    match b.body {
+        .Slide { number, .. } => .Some(Place { section: .Slide(number), spot: .Whole }),
+        .SlideNotes(on) => .Some(Place { section: if on.section is .Slide(number) { .Notes(number) } else { on.section.clone() }, spot: .Whole }),
+        .List { on, .. } | .ColumnsLeftOut { on, .. } => .Some(on.clone()),
+        .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
+        .Paragraph(_) | .Table { .. } | .Sheet { .. } | .Row(_) | .Header { .. } | .Footer { .. } => .None,
+    }
+}
+
+/// The table or the sheet of a place in one.
+fn table_place(p: Place) -> Option<Place> {
+    match p.spot {
+        .Table { number, .. } => .Some(Place { section: p.section.clone(), spot: .Table { number } }),
+        .Grid(_) => .Some(Place { section: p.section.clone(), spot: .Whole }),
+        .Whole if p.section is .Named(_) => .Some(p.clone()),
+        _ => .None,
+    }
+}
+
+/// The block and the blocks in its cells, also in tables inside them.
+priv fn add_blocks(b: Block, mut out: Vec<Block>) {
+    if b.body is .Row(cells) && cells is .Blocks(list) {
+        for c in list {
+            for inner in c.1 { add_blocks(inner, mut out) }
+        }
+        out.push(Block { at: b.at.clone(), body: .Row(.Blocks([])) })
+    } else if b.body is .Row(_) {
+        out.push(Block { at: b.at.clone(), body: .Row(.Blocks([])) })
+    } else {
+        out.push(b.clone())
+    }
+}
+
+/// Every block of a passage. Rows come without their cells, which follow as blocks of their own.
+fn blocks_in(p: Passage) -> Vec<Block> {
+    let out: Vec<Block> = []
+    add_blocks(p.block, mut out)
+    for b in p.after { add_blocks(b, mut out) }
+    out
+}
+
+fn Places.covers(o: Places, p: Place) -> bool {
+    if o.first.section is .Slide(a) && o.first.spot is .Whole && o.last.section is .Slide(b) { return slide_of(p.section) is .Some(n) && a <= n && n <= b }
+    if o.first.section != p.section { return false }
+    match o.first.spot {
+        .Whole => true,
+        .Paragraph(a) => o.last.spot is .Paragraph(b) && p.spot is .Paragraph(n) && a <= n && n <= b,
+        .Table { number: a, cells: asked } => {
+            let .Table { number: n, cells } = p.spot else { return false }
+            if asked is .Some(x) { return n == a && cells is .Some(y) && x.meets(y) }
+            o.last.spot is .Table { number: b, .. } && a <= n && n <= b
+        },
+        .Grid(x) => p.spot is .Grid(y) && x.meets(y),
+    }
+}
+
+/// Whether `o` names this table or sheet, or cells of it.
+priv fn Places.names(o: Places, table: Place) -> bool { o.covers(table) || cells_of(o.first) is .Some(_) && table_place(o.first) is .Some(own) && own == table }
+
+priv fn Choice.seen_at(c: Choice, section: Section) -> Option<u64> { if c.latest < c.seen.len() && c.seen[c.latest].section == section { .Some(c.latest) } else { c.index.get_cloned(section.name()) } }
+
+priv fn Choice.is_past(c: Choice, section: Section) -> bool {
+    let .Some(now) = c.section else { return false }
+    if c.seen_at(section) is .Some(i) && c.seen[i].is_past { return true }
+    if now == section { return false }
+    match section {
+        .Main => true,
+        .Slide(number) => slide_of(now) is .Some(n) && n >= number,
+        .Notes(slide) => slide_of(now) is .Some(n) && n > slide,
+        .Named(name) => now is .Named(other) && c.sheets.get_cloned(name) is .Some(i) && c.sheets.get_cloned(other) is .Some(j) && j > i,
+    }
+}
+
+/// Whether a passage so far was at this place or after it.
+priv fn Choice.is_reached(c: Choice, p: Place) -> bool {
+    if c.is_past(p.section) { return true }
+    let .Some(i) = c.seen_at(p.section) else { return false }
+    match p.spot {
+        .Whole => true,
+        .Paragraph(number) => if slide_of(p.section) is .Some(_) { c.seen[i].numbers.get_cloned(number) is .Some(_) } else { c.seen[i].paragraph >= number },
+        .Table { number, cells } => {
+            let .Some(rows) = cells else { return c.seen[i].table >= number }
+            let .Some(table) = c.seen[i].tables.get_cloned(number) else { return c.seen[i].table > number }
+            table.is_past || table.row >= rows.top()
+        },
+        .Grid(cells) => c.seen[i].row >= cells.top(),
+    }
+}
+
+/// Whether these cells start to the right of the last column of their table.
+priv fn Choice.is_beside(c: Choice, o: Places) -> bool {
+    let .Table { number, cells } = o.first.spot else { return false }
+    let .Some(.Area(area)) = cells else { return false }
+    let .Some(i) = c.seen_at(o.first.section) else { return false }
+    c.seen[i].tables.get_cloned(number) is .Some(table) && table.size is .Some(size) && area.left > size.1
+}
+
+priv fn Choice.section_index(mut c: Choice, section: Section) -> u64 {
+    if c.seen_at(section) is .Some(i) {
+        c.latest = i
+        return i
+    }
+    c.index.insert(section.name(), c.seen.len())
+    c.seen.push(Seen { section: section.clone() })
+    c.latest = c.seen.len() - 1
+    c.latest
+}
+
+priv fn Choice.count(mut c: Choice, p: Place, size: Option<(u64, u64)>) {
+    let i = c.section_index(p.section)
+    match p.spot {
+        .Whole => {},
+        .Paragraph(number) => {
+            c.seen[i].paragraph = std.num.max(c.seen[i].paragraph, number)
+            if slide_of(p.section) is .Some(_) { c.seen[i].numbers.insert(number, true) }
+        },
+        .Table { number, cells } => {
+            c.seen[i].table = std.num.max(c.seen[i].table, number)
+            let table = c.seen[i].tables.get_cloned(number) ?? SeenTable {}
+            if size is .Some(_) { table.size = size }
+            if cells is .Some(rows) { table.row = std.num.max(table.row, rows.top()) }
+            c.seen[i].tables.insert(number, table)
+        },
+        .Grid(cells) => c.seen[i].row = std.num.max(c.seen[i].row, cells.top()),
+    }
+}
+
+/// Ends the section and the table before this place when it is in another one.
+priv fn Choice.enter(mut c: Choice, own: Place) {
+    let is_new = !(c.section is .Some(now) && now == own.section)
+    if c.section is .Some(before) && c.table > 0 && (is_new || !(own.spot is .Table { number, .. } && number == c.table)) {
+        let i = c.section_index(before)
+        let table = c.seen[i].tables.get_cloned(c.table) ?? SeenTable {}
+        table.is_past = true
+        c.seen[i].tables.insert(c.table, table)
+        c.table = 0
+    }
+    if is_new && c.section is .Some(before) {
+        let i = c.section_index(before)
+        c.seen[i].is_past = true
+    }
+    c.section = .Some(own.section.clone())
+    if own.spot is .Table { number, .. } { c.table = number }
+}
+
+pub fn Choice.look(mut c: Choice, p: Passage) -> Pick {
+    let own = own_place(p.block)
+    let has_at = p.block.at is .Some(_)
+    // A block that only belongs to a place, such as a comment, does not stand there.
+    let is_there = has_at || p.block.body is .Slide { .. } | .SlideNotes(_)
+    let cut: Option<Place> = if own is .Some(place) && is_there && !c.is_reached(place) { .Some(place.clone()) } else { .None }
+    let blocks = blocks_in(p)
+    if is_there && own is .Some(place) {
+        c.enter(place)
+        c.count(place, .None)
+    }
+    for b in blocks {
+        if b.at is .Some(at) { c.count(at, if b.body is .Table { rows, columns, .. } { .Some((rows, columns)) } else { .None }) }
+    }
+    if !c.is_started && c.from is .Some(from) { c.is_started = c.is_reached(from) }
+    let .Some(place) = own else { return Pick { is_printed: c.was_printed } }
+    if !c.is_started { cut = .None }
+    if c.only.is_empty() {
+        c.was_printed = c.is_started
+        return Pick { is_printed: c.is_started, cut }
+    }
+    let places: Vec<Place> = []
+    for b in blocks {
+        if own_place(b) is .Some(found) { places.push(found) }
+    }
+    let only = [o.clone() for o in c.only if !c.is_beside(o)]
+    let chosen = [o.clone() for o in only if places.any({ found => o.covers(found) })]
+    c.was_printed = c.is_started && !chosen.is_empty()
+    let pick = Pick { is_printed: c.was_printed, cut }
+    if !has_at || !(p.block.body is .Table { .. } | .Sheet { .. } | .Row(_)) { return pick }
+    let .Some(table) = table_place(place) else { return pick }
+    pick.is_by_table = chosen.all({ o => o.first.spot is .Table { .. } && o.names(table) })
+    let named = [o.clone() for o in only if o.names(table)]
+    if c.is_started { pick.asked = [o.clone() for o in named if o.first.spot is .Grid(_)] }
+    if chosen.any({ o => !o.names(table) }) { return pick }
+    for o in named {
+        let .Some(.Area(area)) = cells_of(o.first) else {
+            pick.columns = .None
+            break
+        }
+        pick.columns = .Some(if pick.columns is .Some(span) { (std.num.min(span.0, area.left), std.num.max(span.1, area.right)) } else { (area.left, area.right) })
+    }
+    pick
+}
+
+/// Whether this passage has to wait, because the paragraph of a slide where printing starts can still come. `is_waiting` is whether one waits already.
+pub fn Choice.waits(c: Choice, p: Passage, is_waiting: bool) -> bool {
+    let .Some(from) = c.from else { return false }
+    if c.is_started || !(from.spot is .Paragraph(_)) || slide_of(from.section) is .None { return false }
+    let .Some(own) = own_place(p.block) else { return is_waiting }
+    own.section == from.section && !blocks_in(p).any({ b => b.at is .Some(at) && at == from })
+}
+
+/// When the paragraph to start at did not come, starts at the next higher one of those that waited.
+pub fn Choice.settle(mut c: Choice, waiting: Vec<Passage>, last: Option<Passage>) {
+    let .Some(from) = c.from else { return }
+    let .Paragraph(number) = from.spot else { return }
+    if last is .Some(p) && blocks_in(p).any({ b => b.at is .Some(at) && at == from }) { return }
+    let next: Option<u64> = .None
+    for p in waiting {
+        for b in blocks_in(p) {
+            if b.at is .Some(at) && at.section == from.section && at.spot is .Paragraph(n) && n > number && !(next is .Some(best) && best <= n) { next = .Some(n) }
+        }
+    }
+    if next is .Some(n) { c.from = .Some(Place { section: from.section.clone(), spot: .Paragraph(n) }) }
+}
+
+/// Whether nothing that was asked for can follow.
+pub fn Choice.is_done(c: Choice) -> bool {
+    !c.only.is_empty() && c.is_started && c.only.all({ o => if o.last.section is .Slide(number) && o.last.spot is .Whole { c.is_past(.Notes(number)) } else { (c.in_workbook || slide_of(o.last.section) is .Some(_)) && c.is_past(o.last.section) } })
+}
+
+/// Whether the passages without a place at the end of the file are printed.
+pub fn Choice.prints_the_rest(c: Choice) -> bool { c.only.is_empty() && c.is_started }
+
+priv fn Choice.highest(c: Choice, number: Place -> Option<u64>) -> u64 {
+    let out: u64 = 0
+    for p in c.places {
+        if number(p.last) is .Some(n) { out = std.num.max(out, n) }
+    }
+    out
+}
+
+/// What the survey alone knows. A place that it does not know can still be missing.
+priv fn Choice.is_unknown(c: Choice, p: Place) -> bool {
+    if c.in_workbook { return !(p.section is .Named(name) && c.sheets.get_cloned(name) is .Some(_)) }
+    if slide_of(p.section) is .Some(n) { return n > c.highest({ last => slide_of(last.section) }) }
+    p.section is .Main && p.spot is .Paragraph(n) && n > c.highest({ last => if last.section is .Main && last.spot is .Paragraph(number) { .Some(number) } else { .None } })
+}
+
+/// Right only when the whole file was read, or `is_done`.
+priv fn Choice.has(c: Choice, p: Place) -> bool {
+    if c.is_unknown(p) { return false }
+    if c.in_workbook || p.section is .Slide(_) && p.spot is .Whole || p.section is .Main && p.spot is .Paragraph(_) { return true }
+    let .Some(i) = c.seen_at(p.section) else { return false }
+    if p.spot is .Table { number, cells } && cells is .Some(asked) && c.seen[i].tables.get_cloned(number) is .Some(table) && table.size is .Some(size) {
+        return asked.top() <= size.0 && (if asked is .Area(area) { area.left } else { 1 }) <= size.1
+    }
+    match p.spot {
+        .Whole => true,
+        .Paragraph(number) => c.seen[i].paragraph >= number,
+        .Table { number, .. } => c.seen[i].table >= number,
+        .Grid(_) => false,
+    }
+}
+
+/// The first of each `--only`, and `--from`.
+priv fn Choice.asked(c: Choice) -> Vec<Place> {
+    let out = [o.first.clone() for o in c.only]
+    if c.from is .Some(from) { out.push(from.clone()) }
+    out
+}
+
+pub fn Choice.unknown(c: Choice) -> Vec<Place> { [p.clone() for p in c.asked() if c.is_unknown(p)] }
+
+pub fn Choice.missing(c: Choice) -> Vec<Place> { [p.clone() for p in c.asked() if !c.has(p)] }
+
+fn Places.words(p: Places) -> str { if p.first == p.last { p.first.name() } else { "${p.first.name()} to ${p.last.name()}" } }
+
+fn first_names(names: Vec<str>, max: u64) -> str { if names.len() <= max { std.text.join(names, ", ") } else { "${std.text.join(names.slice(0, max), ", ")} and ${names.len() - max} more" } }
+
+pub fn Choice.missing_problem(c: Choice, p: Place) -> Problem {
+    let names = [known.words() for known in c.places]
+    for s in c.seen {
+        let first = Place { section: s.section.clone(), spot: .Paragraph(1) }
+        if s.paragraph > 0 && !(s.section is .Main) { names.push(Places { first: first.clone(), last: Place { spot: .Paragraph(s.paragraph), ..first.clone() } }.words()) }
+        if s.table > 0 { names.push(Places { first: Place { spot: .Table { number: 1 }, ..first.clone() }, last: Place { spot: .Table { number: s.table }, ..first } }.words()) }
+    }
+    Problem {
+        check: "places", kind: "unknown_place", severity: "error", message: "The file has no place ${p.name()} that Solstice can read.",
+        fix: if names.is_empty() { "Read the file without --only, --slide and --from. It has no places." } else { "Use one of its places: ${first_names(names, 50)}." },
+    }
+}
+
+priv fn sheet_index(names: Vec<str>, name: str) -> Option<u64> {
+    let same = names.find_index({ n => n == name })
+    if same is .Some(_) { same } else { names.find_index({ n => std.text.eq_fold(n, name) }) }
+}
+
+/// The places that a text means in this file. A sheet can be written in other capitals, and a name such as `a!1` without its quotes.
+fn find_places(text: str, places: Vec<Places>, in_workbook: bool) -> Option<Places> {
+    let read = parse_places(text, in_workbook)
+    if !in_workbook { return read }
+    let names: Vec<str> = []
+    for p in places {
+        if p.first.section is .Named(name) { names.push(name.clone()) }
+    }
+    if read is .Some(found) && found.first.section is .Named(name) {
+        if sheet_index(names, name) is .Some(i) {
+            return one_place(Place { section: .Named(names[i].clone()), spot: found.first.spot })
+        }
+    }
+    if sheet_index(names, text) is .Some(i) { return sheet_place(names[i], .None) }
+    read
+}
+
+/// Where `--from` starts. None for a range. A cell means its row.
+fn start_of(p: Places) -> Option<Place> {
+    if p.first != p.last { return .None }
+    let .Some(cells) = cells_of(p.first) else { return .Some(p.first.clone()) }
+    if cells is .Area(area) && area.left != area.right || cells.top() != cells.bottom() { return .None }
+    let row: Cells = .Rows { first: cells.top(), last: cells.top() }
+    .Some(Place { section: p.first.section.clone(), spot: if p.first.spot is .Table { number, .. } { .Table { number, cells: .Some(row) } } else { .Grid(row) } })
+}
+
+/// A place as a shell needs it. The text holds nothing that would end or start an HTML comment, because it stands in one.
+fn shell_text(p: Place, in_workbook: bool) -> str {
+    let text = p.name()
+    if p.section is .Named(name) {
+        let plain = "$name${text[place_name(name).len()..]}"
+        if parse_places(plain, in_workbook) is .Some(same) && same.first == p && same.last == p { text = plain }
+    }
+    if std.text.find_byte_from(text, 0, { b => !(std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '_' || b == '.' || b == ':' || b == '-') }) is .None { return text }
+    let out = "'"
+    for c in text.chars() {
+        if c == '\'' {
+            out.push("'\\''")
+        } else if c == '>' && out.ends_with("--") {
+            out.push("'\\>'")
+        } else if c == '!' && (out.ends_with("--") || out.ends_with("<")) {
+            out.push("'\\!'")
+        } else if is_control(c) || std.text.is_term_hazard(c) || c == '\t' || c == '\n' || c == '\r' {
+            let raw = ""
+            std.text.push_char(mut raw, c)
+            out.push("'$$'")
+            for i in 0..raw.len() {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, raw.byte(i).to_u64(), 2)
+            }
+            out.push("''")
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out.push("'")
+    out
+}

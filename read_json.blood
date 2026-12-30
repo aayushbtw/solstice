@@ -196,6 +196,7 @@ priv fn type_name(b: Body) -> str {
         .Diagram { .. } => "diagram",
         .Equation { .. } => "equation",
         .List { kind, .. } => list_name(kind).replace(" ", "_"),
+        .ColumnsLeftOut { .. } => "columns_left_out",
     }
 }
 
@@ -282,6 +283,10 @@ priv fn JsonFields.body(mut f: JsonFields, b: Body) {
         .List { on, items, .. } => {
             f.text("on", on.name())
             f.list("items", [item_json(i) for i in items])
+        },
+        .ColumnsLeftOut { on, only } => {
+            f.text("on", on.name())
+            f.text("only", only.name())
         },
     }
 }

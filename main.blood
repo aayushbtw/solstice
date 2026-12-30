@@ -2,7 +2,8 @@ namespace solstice
 
 const USAGE: str = "$CHECK_USAGE\n$READ_USAGE\n$EDIT_USAGE\n$DIFF_USAGE\n$BUILD_USAGE"
 
-pub struct Output { pub text: str, pub exit: u8 }
+/// `note` goes to stderr after the text.
+pub struct Output { pub text: str, pub exit: u8, pub note: str = "" }
 
 pub struct BadArguments { pub why: str, pub usage: str }
 
@@ -20,6 +21,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             other => fail BadArguments { why: "There is no command $other.", usage: USAGE },
         }
         std.sys.Stdio.write_out(output.text)?
+        if output.note != "" { std.sys.Stdio.eprintln(std.text.escape_term_hazards(output.note)) }
         output.exit
     } catch {
         BadArguments { why, usage } => {

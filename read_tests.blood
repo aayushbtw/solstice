@@ -54,7 +54,7 @@ const TIDE_JSON: str = """
     """
 
 const EXCEL_TEXT: str = """
-    <!-- solstice read plan.xlsx: Excel workbook, all of 4 sheets -->
+    <!-- solstice read plan.xlsx: Excel workbook, Costs, Again of 4 sheets -->
     <!-- the file holds: 2 hidden sheets -->
     <!-- not checked: xl/workbook.xml: The file has no part for the sheet "Gone". -->
     <!-- not checked: xl/chartsheets/sheet1.xml: chartsheet, 1 time: "Old prices" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet. -->
@@ -71,7 +71,7 @@ const EXCEL_TEXT: str = """
 
 const EXCEL_JSON: str = """
     {"schema": 1, "file": "plan.xlsx", "exit": 0, "format": "excel",
-    "places": ["Costs", "'Old prices'", "Gone", "Again"], "shown": ["Costs", "'Old prices'", "Gone", "Again"], "next": "", "holds": {"hidden_sheets": 2},
+    "places": ["Costs", "'Old prices'", "Gone", "Again"], "shown": ["Costs", "Again"], "next": "", "holds": {"hidden_sheets": 2},
     "blocks": [
     {"at": "Costs", "type": "sheet", "name": "Costs", "range": "A1"},
     {"at": "Costs!1", "cells": {"A": 1234}},
@@ -83,7 +83,7 @@ const EXCEL_JSON: str = """
     """
 
 const POWERPOINT_TEXT: str = """
-    <!-- solstice read plan.pptx: PowerPoint presentation, all of 3 slides -->
+    <!-- solstice read plan.pptx: PowerPoint presentation, slide1, slide3 of 3 slides -->
     <!-- the file holds: 1 hidden slide -->
     <!-- not checked: ppt/presentation.xml: Solstice did not find slide 2, which the presentation lists. -->
     <!-- slide1, hidden -->
@@ -94,7 +94,7 @@ const POWERPOINT_TEXT: str = """
 
 const POWERPOINT_JSON: str = """
     {"schema": 1, "file": "plan.pptx", "exit": 0, "format": "powerpoint",
-    "places": ["slide1:slide3"], "shown": ["slide1:slide3"], "next": "", "holds": {"hidden_slides": 1},
+    "places": ["slide1:slide3"], "shown": ["slide1", "slide3"], "next": "", "holds": {"hidden_slides": 1},
     "blocks": [
     {"at": "slide1", "type": "slide", "number": 1, "hidden": true},
     {"at": "slide3", "type": "slide", "number": 3},
@@ -164,10 +164,10 @@ priv fn read_data(name: str, data: Vec<u8>, is_json: bool, exit: u8) -> str need
     }
 }
 
-priv fn read_parts(parts: Vec<testdata.Part>) -> ReadReport fails { zip.Error, std.sys.IoError } {
+priv fn read_parts(parts: Vec<testdata.Part>) -> ReadReport fails { zip.Error, std.sys.IoError, BadArguments } {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("in", zipped(parts)?)?
-        read_office("in", true).0
+        read_office(Asked { file: "in", is_json: true })?.0
     }
 }
 
@@ -211,8 +211,8 @@ test "headings, links, fields and line breaks print as Markdown and as JSON" {
 test "the content tells the format, whatever the name, the content type or the dialect" {
     for (parts, usual, others, title) in [
         (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, all of p1 to p5"),
-        (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, all of 4 sheets"),
-        (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, all of 3 slides"),
+        (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, Costs, Again of 4 sheets"),
+        (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, slide1, slide3 of 3 slides"),
     ] {
         let want = read_data("wrong.txt", zipped(parts)?, false, 0)?
         std.r#test.assert_msg(want.starts_with("<!-- solstice read wrong.txt: $title -->\n"), want)
@@ -325,26 +325,6 @@ test "the same element left out for the same reason adds up in one entry" {
     assert unread_lines(s.not_checked) == ["a|m:oMath|2|7|R.", "b|m:oMath|1|1|R.", "a|w:p|1|1|R.", "a|m:oMath|1|1|S.", "a||0|0|R."]
 }
 
-test "blocks print until there is no next one, and then the report shows all places" {
-    for (is_json, want) in [(true, ["{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"one\"}", "{\"at\": \"p2\", \"type\": \"paragraph\", \"text\": \"two\"}"].to_vec()), (false, ["one <!-- p1 -->\ntwo <!-- p2 -->\n"])] {
-        let left = [alone(paragraph_at("p2", "two")), alone(paragraph_at("p1", "one"))].to_vec()
-        assert print_blocks(is_json, 200) { => (try left.pop()).ok() }? == want
-    }
-    let survey = Survey.new()
-    survey.extent = "p1 to p2"
-    survey.places.push(Places { first: sure_place("p1"), last: sure_place("p2") })
-    let r = survey.report("in", .Word, true)
-    assert r.extent == "all of p1 to p2" && r.shown == [Places { first: sure_place("p1"), last: sure_place("p2") }]
-}
-
-test "output beyond the limit is refused" {
-    for is_json in [true, false] {
-        let left = [alone(paragraph_at("p$i", "one")) for i in 1..9]
-        let why = try { let _ = print_blocks(is_json, 100) { => (try left.pop()).ok() }?; "" } catch { Fault { why, .. } => why }
-        std.r#test.assert_eq_str("JSON $is_json", why, "The output would take more than 100 bytes, which is the limit.")
-    }
-}
-
 test "a file that cannot be read exits 2 with one problem" {
     let drawing = swap(xlsx("", ""), "xl/workbook.xml", SHEET_NS, "http://schemas.microsoft.com/office/visio/2012/main")
     let broken = swap(small_word(), "word/header1.xml", "</w:hdr>", "")
@@ -368,15 +348,51 @@ test "a file that cannot be read exits 2 with one problem" {
     }
 }
 
-test "read takes one file and no other option" {
+test "a cut workbook exits 0, says so on stderr and goes on where it stopped" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let sheet = sheet_part("xl/worksheets/sheet1.xml", "worksheet", "<sheetData>${std.text.join(["<row r=\"$n\"><c r=\"A$n\"><v>$n</v></c></row>" for n in 1..9u64], "")}</sheetData>")
+        let parts = [if p.path == sheet.path { sheet.clone() } else { p.clone() } for p in excel_with("<sheet name=\"Old prices\" r:id=\"s1\"/>", [])]
+        std.sys.Fs.write("in", zipped(parts)?)?
+        assert run(["read", "in", "--limit", "140"]) == 0
+        std.r#test.assert_eq_str("stdout", std.sys.Stdio.Capture.stdout_text()?, """
+            <!-- solstice read in: Excel workbook, cut: 'Old prices'!1:4 of 1 sheet are shown. Continue with --from 'Old prices!5' -->
+            <!-- not checked: xl/chartsheets/sheet1.xml: chartsheet, 1 time: Solstice does not read this part yet. -->
+            <!-- sheet 'Old prices', A1:A8, rows 1 to 4 -->
+            | | A |
+            | --- | --- |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+            <!-- cut: 'Old prices'!1:4 of 1 sheet are shown. Continue with --from 'Old prices!5' -->
+
+            """)
+        std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "cut: 'Old prices'!1:4 of 1 sheet are shown. Continue with --from 'Old prices!5'\n")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(["read", "--from", "Old prices!5", "in"]) == 0
+        std.r#test.assert_msg(std.sys.Stdio.Capture.stdout_text()?.ends_with("<!-- sheet 'Old prices', A1:A8, rows 5 to 8 -->\n| | A |\n| --- | --- |\n| 5 | 5 |\n| 6 | 6 |\n| 7 | 7 |\n| 8 | 8 |\n"), std.sys.Stdio.Capture.stdout_text()?)
+        assert std.sys.Stdio.Capture.stderr_text()? == "" && run(["read", "in", "--only", "Prices"]) == 1
+    }
+}
+
+test "wrong arguments exit 2 and print nothing on stdout" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.docx", zipped(small_word())?)?
+        std.sys.Fs.write("in.xlsx", zipped(small_excel())?)?
         let bad: Vec<(Vec<str>, str)> = [
-            (["read"], "read needs one file, not 0."), (["read", "--json"], "read needs one file, not 0."), (["read", "a.docx", "b.docx"], "read needs one file, not 2."), (["read", "a.docx", "--fix"], "There is no option --fix."),
+            ([], "read needs a file."), (["--json"], "read needs a file."), (["a.docx", "b.docx"], "read needs one file, not two."), (["a.docx", "--fix"], "There is no option --fix."),
+            (["a.docx", "--only"], "--only needs a value."), (["a.docx", "--limit", "1", "--limit", "1"], "--limit is given twice."), (["a.docx", "--from", "p1", "--from", "p2"], "--from is given twice."), (["a.docx", "--slide", "1", "--slide", "1"], "--slide is given twice."),
+            (["a.docx", "--limit", "+5"], "--limit needs a whole number of 0 or more, not \"+5\"."), (["a.docx", "--limit", "-1"], "--limit needs a whole number of 0 or more, not \"-1\"."), (["a.docx", "--slide", "0"], "--slide needs a whole number of 1 or more, not \"0\"."),
+            (["in.docx", "--only", "page 3"], "\"page 3\" is not a place. Write a place as p12, p12:p40, t3, t3!5:20, header1.p2, slide3 or slide3.notes.p1."), (["in.docx", "--from", "p1:p3"], "--from needs one place, not the range \"p1:p3\"."), (["in.docx", "--from", "t1!B2:C4"], "--from needs one place, not the range \"t1!B2:C4\"."),
+            (["in.xlsx", "--only", "a:b"], "\"a:b\" is not a place. Write a place as Costs, Costs!B2, Costs!5:9 or 'Old prices'!A5:D20."), (["in.xlsx", "--from", "Costs!5:9"], "--from needs one place, not the range \"Costs!5:9\"."), (["in.xlsx", "--from", "Costs!B2:C2"], "--from needs one place, not the range \"Costs!B2:C2\"."),
         ]
         for (args, why) in bad {
             std.sys.Stdio.Capture.clear_stderr()
-            assert run(args) == 2
-            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\nusage: solstice read FILE [--json]\n")
+            let all = ["read"].to_vec()
+            for a in args { all.push(a.clone()) }
+            std.r#test.assert_eq(why, run(all), 2)
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "$why\n$READ_USAGE\n")
         }
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }

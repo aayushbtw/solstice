@@ -484,7 +484,19 @@ priv fn Markdown.print(mut m: Markdown, line: str) { m.size += add_lines(mut m.o
 
 priv fn Markdown.wait(mut m: Markdown, text: str) { m.size += add_lines(mut m.waiting, text) }
 
-priv fn Markdown.end_table(mut m: Markdown) {
+/// A state that `back` returns to. When the table ended after it, `kept` has the text that waited.
+struct MarkdownMark { out: u64 = 0, waiting: u64 = 0, size: u64 = 0, table: OpenTable = OpenTable {}, kept: Option<str> = .None }
+
+fn Markdown.mark(m: Markdown) -> MarkdownMark { MarkdownMark { out: m.out.len(), waiting: m.waiting.len(), size: m.size, table: m.table.clone() } }
+
+fn Markdown.back(mut m: Markdown, mark: MarkdownMark) {
+    m.out = m.out[..mark.out].clone()
+    m.waiting = mark.kept.clone() ?? m.waiting[..mark.waiting].clone()
+    m.size = mark.size
+    m.table = mark.table.clone()
+}
+
+fn Markdown.end_table(mut m: Markdown) {
     let gap = m.gap()
     m.size += gap.len()
     m.out.push(gap)
@@ -500,7 +512,11 @@ priv fn Markdown.put(mut m: Markdown, b: Block) {
     m.end_table()
     m.print(block_line(b))
     match b.body {
-        .Table { columns, .. } | .Chart { columns, .. } => m.table = OpenTable { is_open: true, columns: [n for n in 1..=columns] },
+        .Table { columns, shown_columns, .. } => {
+            let (first, last) = shown_columns ?? (1u64, columns)
+            m.table = OpenTable { is_open: true, columns: [n for n in first..=last] }
+        },
+        .Chart { columns, .. } => m.table = OpenTable { is_open: true, columns: [n for n in 1..=columns] },
         .Sheet { columns, .. } => m.table = OpenTable { is_open: true, is_sheet: true, columns: columns.clone() },
         _ => {},
     }
@@ -676,6 +692,8 @@ priv fn rows_shown(shown: Option<(u64, u64)>) -> str {
     if rows.0 == rows.1 { "row ${rows.0}" } else { "rows ${rows.0} to ${rows.1}" }
 }
 
+priv fn columns_named(first: u64, last: u64) -> str { if first == last { "column ${column_name(first)}" } else { "columns ${column_name(first)} to ${column_name(last)}" } }
+
 priv fn change_text(kind: ChangeKind, text: str, before: str, is_paragraph_end: bool) -> str {
     let verb = match kind {
         .Insertion => "inserted",
@@ -703,9 +721,9 @@ priv fn block_line(b: Block) -> str {
             let start = signed(on_place("change${if on is .Some(_) { " in" } else { "" }}", on), author, date)
             comment_line("$start: ${change_text(kind, text, before, is_paragraph_end)}")
         },
-        .Table { rows, merged, shown, .. } => {
+        .Table { rows, merged, shown, shown_columns, .. } => {
             let extent = if shown is .Some(_) { "${rows_shown(shown)} of $rows" } else if rows == 1 { "all 1 row" } else { "all $rows rows" }
-            comment_line(commas([on_place("table", b.at), extent, if merged.is_empty() { "" } else { "merged: ${std.text.join([a.name() for a in merged], ", ")}" }]))
+            comment_line(commas([on_place("table", b.at), extent, if shown_columns is .Some(c) { columns_named(c.0, c.1) } else { "" }, if merged.is_empty() { "" } else { "merged: ${std.text.join([a.name() for a in merged], ", ")}" }]))
         },
         .Sheet { name, range, is_hidden, shown, .. } => comment_line(commas(["sheet ${place_name(name)}", if range is .Some(a) { a.name() } else { "empty" }, if is_hidden { "hidden" } else { "" }, rows_shown(shown)])),
         .Row(_) => "",
@@ -719,6 +737,11 @@ priv fn block_line(b: Block) -> str {
         .Diagram { on, part } => comment_line(commas([on_thing("diagram", on), from_part(part)])),
         .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), Setting { starts_line: true }), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
         .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { as_item(item.range) } else { "${as_item(item.range)} ${as_item(item.value)}" } for item in items], "; ")}"),
+        .ColumnsLeftOut { on, only } => {
+            let .Some(.Area(area)) = cells_of(only) else { return "" }
+            let (are, them) = if area.left == area.right { ("is", "it") } else { ("are", "them") }
+            comment_line("row ${row_number(.Some(on.clone()))}: ${columns_named(area.left, area.right)} $are not shown. Show $them with --only ${shell_text(only, true)}")
+        },
     }
 }
 

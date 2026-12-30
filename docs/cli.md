@@ -32,7 +32,7 @@ JSON fields:
 ## `read`
 
 ```sh
-./solstice read FILE [--json]
+./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
 `read` prints the text and tables of Word files, the cells of Excel files, and the text of PowerPoint slides. For every format, it reports how much the file holds and names what Solstice did not read.
@@ -58,7 +58,7 @@ See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 | High | 12:25 |
 ```
 
-The first line says what is shown, such as `all of p1 to p16` for a Word file with text, or that nothing was shown when the file has no blocks. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
+The first line says what is shown, such as `all of p1 to p16`, `Costs!B2:D9 of 2 sheets`, or `none of p1 to p6` when nothing is shown. It names at most 5 places, then says how many more there are. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
 Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
@@ -94,26 +94,73 @@ Parts that hold no content for a reader are not listed under `not_checked`. Exam
 
 `characters` counts all text in a part or skipped element, and also any second copy stored for older programs. It leaves out white space that only lays out the XML.
 
+Options:
+
+- `--only PLACE` prints only this place. Give it several times to print several places. They print in the order of the file, each block once.
+- `--slide N` is the same as `--only slideN`.
+- `--from PLACE` starts at this place. With `--only`, it says where to start in what `--only` chooses.
+- `--limit N` stops after `N` characters. The default is 20,000, and `0` means no limit.
+
 Exit codes:
 
-- `0` means the file was read, even when `not_checked` has entries.
-- `2` means the file could not be read or the arguments were wrong.
+- `0` means the file was read, even when the output was cut or `not_checked` has entries.
+- `1` means the file does not have a place that you asked for. No blocks print, and `problems` lists the places that the file has.
+- `2` means the file could not be read or the arguments were wrong. A text that is not a place is a wrong argument.
+
+Solstice finds some missing places only when it has read the whole file. After a cut, it does not report them yet.
 
 JSON fields:
 
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
-- `shown`: the places that were shown. It is `[]` when the file has no blocks.
-- `next`: where to continue when output is cut short. It is `""` for now.
-- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, or `table`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text.
+- `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
+- `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
+- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, or `table`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
   - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
-- `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
+- `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 
-One run prints at most 64 MiB. A file that needs more exits `2` with the kind `too_large`, and so does a row whose shared texts take more than 64 MiB. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables.
+A row whose shared texts take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a single block that is over the 64 MiB of one run.
+
+### Places
+
+`read` prints places in this notation, and `--only` and `--from` take it:
+
+| Place | Means |
+| --- | --- |
+| `p12`, `p12:p40` | A paragraph or a range of paragraphs in the main part of a Word file. |
+| `t3`, `t3!5`, `t3!5:20`, `t3!B2`, `t3!A5:D20` | A table, a row, rows, a cell, or a range of cells. |
+| `header1`, `header1.p2`, `footnotes.p3` | Another part of a Word file, or a paragraph in it. |
+| `slide3`, `slide3:slide7`, `slide3.p5`, `slide3.t1`, `slide3.notes.p1` | Slides, or a paragraph, a table, or a paragraph of the notes of a slide. |
+| `Costs`, `Costs!201`, `Costs!201:400`, `Costs!B2`, `'Old prices'!A5:D20` | A sheet, a row, rows, a cell, or a range of cells. |
+
+- A sheet name works with or without its quotes, and in capitals or small letters.
+- `--only` prints a block with everything that belongs to it, such as its notes and comments. A paragraph in a table prints with its whole row.
+- When every `--only` for a table or sheet names cells, only the columns from the leftmost to the rightmost of these cells print.
+- `--from` takes one place, not a range. For a cell, it starts at the row of that cell.
+- When `--from` names a paragraph that is not printed, such as one in a text box that Solstice does not read yet, printing starts at the next higher one.
+- A range can end after the last place of the file. Only its start must exist.
+
+When a table or sheet starts at a later row, its comment and column letters print again. A table in a Word or PowerPoint file also has its first row again as the header. The comment says which rows follow, such as `rows 5 to 20 of 300`.
+
+### The limit
+
+The limit counts the characters of the blocks, in Markdown and in JSON. It does not count the lines before them. Solstice cuts only between blocks or between rows of a table. It names a cut in the first line, in the last line, and on stderr, also with `--json`:
+
+```markdown
+<!-- cut: Costs!1:212 of 2 sheets are shown. Continue with --from 'Costs!213' -->
+```
+
+The text after `Continue with` is quoted for a shell. When it ends with `and the same --only`, give the same `--only` and `--slide` again.
+
+- A single paragraph, cell, or row of a Word or PowerPoint table that is over the limit prints whole.
+- A sheet row that is over the limit prints with the columns that fit, but at least one. A comment below it gives the `--only` that prints the other cells: `<!-- row 5: columns F to Z are not shown. Show them with --only 'Costs!F5:Z5' -->`. `--from` does not reach these cells, so run that `--only` too.
+- A row whose number is not above all earlier rows of its sheet stays in one output with the row before it.
+- A block without a place of its own stays in one output with the block before it. This holds for each row of a chart, so a long chart can pass the limit.
+- One run prints at most 64 MiB, also with `--limit 0`. More than that is a cut too.
 
 ### Excel cells
 
