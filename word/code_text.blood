@@ -34,24 +34,47 @@ priv fn code_piece(d: solstice.Description, item: solstice.Value) -> Option<str>
     if texts.len() == 1 && !holds_more { d.string(texts[0]).map({ move text => text.replace("\r\n", "\n") }) } else { .None }
 }
 
-/// The code that a list of lines or spans stands for, as JSON text.
+/// Whether `v` holds a link or a footnote at any depth.
+priv fn has_beside(d: solstice.Description, v: solstice.Value) -> bool { d.children(v).any({ child => means(name_of(d, child), LINK_NAMES) || means(name_of(d, child), NOTE_NAMES) || has_beside(d, child) }) }
+
+/// The code that a list of lines or spans stands for, as a fix shows it.
 priv fn joined_code(d: solstice.Description, v: solstice.Value) -> Option<str> {
     let items: Vec<solstice.Value> = if d.kind(v) is .Array { d.children(v) } else { [v] }
-    let are_lines = items.all({ item => d.kind(item) is .Str })
-    let code = ""
-    for i in 0..items.len() {
-        let piece = code_piece(d, items[i])?
-        code.push(piece)
-        if are_lines && i + 1 < items.len() && !piece.ends_with("\n") { code.push("\n") }
+    let pieces: Vec<str> = []
+    for item in items { pieces.push(code_piece(d, item)?) }
+    if pieces.is_empty() { return .None }
+    // Strings are lines. With spans among them, a space or a line break at a join shows that the items are parts of a text.
+    // One space at a start can also indent a line, as in " * wet", so it alone does not settle it.
+    let are_strings = items.all({ item => d.kind(item) is .Str })
+    let has_end = false
+    let are_apart = true
+    let lines = pieces[0].clone()
+    let words = pieces[0].clone()
+    for i in 1..pieces.len() {
+        let (before, next) = (pieces[i - 1].clone(), pieces[i].clone())
+        let is_end = before.ends_with(" ") || before.ends_with("\n") || next.starts_with("\n")
+        has_end = has_end || is_end
+        are_apart = are_apart && (is_end || next.starts_with(" ") && !next.starts_with("  "))
+        if !before.ends_with("\n") && (are_strings || !next.starts_with("\n")) { lines.push("\n") }
+        if is_spaced(char_before(before, before.len())) && is_spaced(char_at(next, 0)) { words.push("\n") }
+        lines.push(next)
+        words.push(next)
     }
-    if is_code(code) { fitting(std.json.encode(code), MAX_FIXED) } else { .None }
+    if !is_code(lines) { return .None }
+    let line = std.text.join(pieces, "")
+    let guess = if are_strings || !has_end && !are_apart { lines.clone() } else { words.clone() }
+    let shown = fitting(std.json.encode(guess), MAX_FIXED)?
+    if are_strings || has_end && are_apart || line == lines { return .Some(shown) }
+    let (other, are) = if guess == line { (lines, "each a line") } else { (line, "parts of one line") }
+    .Some("$shown. If the items are $are, write ${fitting(std.json.encode(other), MAX_FIXED)?}")
 }
 
 /// Text that is kept exactly, with each line break as "\n".
 priv fn read_code(mut d: solstice.Description, v: solstice.Value) -> str {
     if d.kind(v) is .Array | .Object {
-        let how = if joined_code(d, v) is .Some(json) { ": $json" } else { ", such as $CODE_TEXT" }
-        d.wrong_type(v, "text in quotes", "Write the code as one text in quotes$how. A code block has no styles of its own.")
+        let shown = joined_code(d, v)
+        let how = if shown is .Some(json) { ": $json" } else { ", such as $CODE_TEXT" }
+        d.wrong_type(v, "text in quotes", "Write the code as one text in quotes$how. A code block has no styles of its own.${if shown is .None && has_beside(d, v) { " Put its links and footnotes in a paragraph block after the code." } else { "" }}")
         return ""
     }
     let code = (d.text_at(v, CODE_TEXT) ?? return "").replace("\r\n", "\n")

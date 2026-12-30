@@ -33,7 +33,8 @@ pub struct Mistake { pub kind: MistakeKind, pub at: str, pub line: u64, pub mess
 /// `example` is a valid value as JSON text. Fixes show it.
 /// `advice` is added to the fix for a field that is missing.
 /// `goes_with` names another field, and the only value of it, as JSON text, that this field can stand with.
-pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None, pub advice: str = "" }
+/// `apart` is the fix for a field that is repeated with other values.
+pub struct Field { pub name: str, pub example: str, pub required: bool = false, pub goes_with: Option<(str, str)> = .None, pub advice: str = "", pub apart: str = "" }
 
 /// A wrong name that people often write. With `instead`, its value is checked as that field.
 /// `settles` names a field that the fix already asks for, so that it is not reported as missing too.
@@ -452,6 +453,7 @@ priv fn Description.once(d: Description, field: Field, all: Vec<Value>) -> str {
         if !is_cut { return "$start, as \"${field.name}\": $text." }
         return if given.len() == all.len() { "Keep one of them. They are the same." } else { "Keep one that is not null." }
     }
+    if field.apart != "" { return field.apart.clone() }
     if !given.all({ v => d.kind(v) is .Number | .Bool }) { return "$start. If you need what each of them holds, put it together in that one field." }
     let fits = values.len() <= MAX_LISTED && values.all({ value => value.len() <= MAX_SHOWN })
     if fits { "$start, with the value you mean: ${either(values)}." } else { "$start, with the value you mean." }
@@ -658,11 +660,7 @@ pub fn Description.flag(mut d: Description, o: Object, name: str) -> Option<bool
     .None
 }
 
-/// A flag that is either written as `true` or left out. False when it is absent or reported.
-pub fn Description.only_true(mut d: Description, o: Object, name: str) -> bool {
-    if o.get(name) is .Some(v) { d.true_at(v, name) } else { false }
-}
-
+/// A flag that is either written as `true` or left out. False when it is reported.
 pub fn Description.true_at(mut d: Description, v: Value, name: str) -> bool {
     let on = "Write \"$name\": true"
     if d.kind(v) is .Bool {
@@ -883,7 +881,7 @@ priv fn read_text(mut d: Description, o: Object, shapes: Shapes) {
         if d.kind(item) is .Object {
             if d.object(item, shapes.span) is .Some(span) {
                 d.text(span, "text")
-                d.only_true(span, "bold")
+                if span.get("bold") is .Some(flag) { d.true_at(flag, "bold") }
             }
         } else {
             d.text_at(item, "\"The north wall\"")
@@ -1135,7 +1133,7 @@ test "readers return the values of correct fields and nothing for absent ones" {
     assert page.get("top") is .None && d.whole(page, "top", 0, 99) is .None
     let span = Description.parse(r#"{"text": "wet", "bold": true}"#)?
     let .Some(bold) = span.object(span.root(), shapes.span) else { fail std.Malformed { at: 0 } }
-    assert span.only_true(bold, "bold") && !span.only_true(bold, "italic")
+    assert bold.get("bold") is .Some(flag) && span.true_at(flag, "bold") && bold.get("italic") is .None
     assert d.mistakes().is_empty() && span.mistakes().is_empty()
 }
 

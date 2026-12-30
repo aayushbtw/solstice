@@ -27,7 +27,7 @@ priv fn contents_shape() -> solstice.Shape {
 
 priv fn read_contents(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, mut first_contents: Option<solstice.Value>) -> Option<Body> {
     if first_contents is .Some(other) {
-        d.mistake(v, .BadValue, "This is a second table of contents, and the one at ${d.place(other)} already lists every heading.", "Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its \"levels\", such as \"levels\": 2.")
+        d.mistake(v, .BadValue, "This is a second table of contents, and the one at ${d.place(other)} already lists every heading.", "Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its \"levels\", such as \"levels\": 2. If the one that you leave out stands alone on its page, leave out a page break beside it too.")
         return .None
     }
     first_contents = .Some(v)

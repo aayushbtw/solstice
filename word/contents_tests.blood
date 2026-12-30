@@ -109,7 +109,7 @@ test "each mistake in a contents block has a place, a message and a fix" {
     let cases: Vec<(str, str)> = [
         (r#"{"type": "contents"}"#, r#"missing_field content[0] This contents needs the field "title". | Add "title": "Contents" with your own value."#),
         (r#"{"type": "contents", "title": " "}"#, r#"bad_text content[0].title "title" holds no text. | Write the words that stand above the table, such as "Contents"."#),
-        (r#"{"type": "contents", "title": ["Contents"]}"#, r#"wrong_type content[0].title "title" must be text in quotes, not a list. | Write all its words as one text in quotes, such as "Contents". A title has no styles, links or footnotes."#),
+        (r#"{"type": "contents", "title": ["Contents"]}"#, r#"wrong_type content[0].title "title" must be text in quotes, not a list. | Write all its words as one text in quotes: "Contents". A title has no styles, links or footnotes."#),
         (r#"{"type": "contents", "title": "**Contents**"}"#, r#"markdown content[0].title "title" holds Markdown, which would print with its marks: "**Contents**". | Write it without the marks: "Contents"."#),
         (r#"{"type": "contents", "title": "In this\nsurvey"}"#, r#"bad_text content[0].title "title" has a line break, but a title is one line. | Write a space in its place: "In this survey"."#),
         (r#"{"type": "contents", "title": "a", "levels": 0}"#, r#"bad_value content[0].levels "levels" must be from 1 to 4, not 0. | Write a whole number from 1 to 4, such as "levels": 3 here."#),
@@ -121,7 +121,7 @@ test "each mistake in a contents block has a place, a message and a fix" {
 }
 
 test "a second table of contents is refused, also after one with a mistake" {
-    let second = r#"bad_value content[1] This is a second table of contents, and the one at content[0] already lists every heading. | Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its "levels", such as "levels": 2."#
+    let second = r#"bad_value content[1] This is a second table of contents, and the one at content[0] already lists every heading. | Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its "levels", such as "levels": 2. If the one that you leave out stands alone on its page, leave out a page break beside it too."#
     std.r#test.assert_eq_str("two", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS$HEADING_AFTER")?, second)
     std.r#test.assert_eq_str("no headings", contents_problems("$HARBOUR_CONTENTS, $HARBOUR_CONTENTS")?, "$NO_HEADINGS\n$second")
     let bad = r#"{"type": "contents", "title": ""}"#

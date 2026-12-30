@@ -20,7 +20,7 @@ test "a typed page number is refused, and the fix keeps the other words" {
         (r#""Pg 2""#, "[\"Pg \", $NUMBER]", r#"[{"text": "Pg 2"}]"#),
         (r#""Süd pg. 2 | May""#, "[\"Süd pg. \", $NUMBER, \" | May\"]", r#"[{"text": "Süd pg. 2 | May"}]"#),
         (r#"["Page ", "1"]"#, "[\"Page \", $NUMBER]", r#"["Page ", {"text": "1"}]"#),
-        (r#"["Page 1", "2 of 30"]"#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "Page 1"}, {"text": "2 of 30"}]"#),
+        (r#"["Page ", "12 of 30"]"#, "[\"Page \", $NUMBER, \" of \", $COUNT]", r#"["Page ", {"text": "12 of 30"}]"#),
         (r#"[{"field": "page_number"}, " of 3"]"#, "[$NUMBER, \" of \", $COUNT]", "[$NUMBER, {\"text\": \" of 3\"}]"),
         (r#"["2 / ", {"field": "page_count"}]"#, "[$NUMBER, \" / \", $COUNT]", "[{\"text\": \"2 / \"}, $COUNT]"),
         (r#""1 of 3""#, "[$NUMBER, \" of \", $COUNT]", r#"[{"text": "1 of 3"}]"#),
@@ -90,6 +90,14 @@ test "a typed page number is refused, and the fix keeps the other words" {
     }
 }
 
+test "a page number inside Markdown gets a field, not styled text" {
+    let cases = [
+        (r#""Page **1**""#, "[\"Page \", $NUMBER]"), (r#""**Page** 1 of `3`""#, "[{\"text\": \"Page\", \"bold\": true}, \" \", $NUMBER, \" of \", $COUNT]"),
+        (r#"["Page ", "**1**"]"#, NUMBER), (r#""Draft **4**x""#, r#"["Draft ", {"text": "4", "bold": true}, "x"]"#), (r#"["Draft ", "**4**"]"#, r#"{"text": "4", "bold": true}"#),
+    ]
+    for (text, want) in cases { std.r#test.assert_msg(problems(with_footer(text))?.contains(": $want. To print the marks"), text) }
+}
+
 test "the message names the typed part" {
     check_rows([
         Row { json: r#"["Page ", {"field": "page_number"}, " of 12"]"#, want: "bad_text footer.right \"right\" holds a typed page count, \"12\", which would be the same on every page. | Write it like this: [\"Page \", $NUMBER, \" of \", $COUNT]. To print the words as they are, write [\"Page \", $NUMBER, {\"text\": \" of 12\"}]." },
@@ -109,7 +117,7 @@ test "text that is no page number is accepted" {
     }
     for text in [
         r#"[{"text": "Page 1"}]"#, r#"[{"text": "Page 1", "bold": true}, " of 3"]"#, r#"["Page ", {"text": "1"}]"#, r#"["Page #", {"field": "page_number"}]"#, r#"["Page no. ", {"field": "page_number"}, "/", {"field": "page_count"}]"#,
-        r#"["Form", " 3 of 7"]"#, r#"["Home", "page 2"]"#, r#"["7", {"text": " m"}]"#,
+        r#"["Form", " 3 of 7"]"#, r#"["Home", {"text": "page 2"}]"#, r#"["7", {"text": " m"}]"#,
         r#"["May 2026 / ", {"field": "page_number"}]"#, r#"["See page 4 of ", {"text": "the handbook", "italic": true}]"#, r#"["Page: ", {"field": "page_number"}]"#, r#"["Page number ", {"field": "page_number"}, " of the survey"]"#,
     ] { std.r#test.assert_eq_str(text, problems(with_footer(text))?, "") }
 }

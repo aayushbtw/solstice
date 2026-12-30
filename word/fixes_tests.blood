@@ -1,0 +1,278 @@
+namespace solstice.word
+
+/// What a fix writes in place of the text from `from` to `to` of a description.
+priv struct Edit { from: u64, to: u64, new: str }
+
+/// Each place that takes text, with TEXT for it.
+const TEXT_PLACES: Vec<(str, str)> = [
+    ("title", "{\"format\": \"word/1\", \"title\": TEXT, \"language\": \"en-GB\", \"content\": [$PARAGRAPH]}"),
+    ("subtitle", "{\"subtitle\": TEXT, ${BEFORE[1..]}$PARAGRAPH]}"),
+    ("header", "{\"header\": {\"left\": TEXT}, ${BEFORE[1..]}$PARAGRAPH]}"),
+    ("footer", "{\"footer\": {\"right\": TEXT}, ${BEFORE[1..]}$PARAGRAPH]}"),
+    ("heading", "$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": TEXT}]}"),
+    ("paragraph", "$BEFORE{\"type\": \"paragraph\", \"text\": TEXT}]}"),
+    ("list item", "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [TEXT]}]}"),
+    ("inner item", "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [{\"text\": \"Quay\", \"items\": [TEXT]}]}]}"),
+    ("quote", "$BEFORE{\"type\": \"quote\", \"text\": TEXT}]}"),
+    ("code", "$BEFORE{\"type\": \"code\", \"text\": TEXT}]}"),
+    ("table header", "$BEFORE{\"type\": \"table\", \"header\": [TEXT, \"Quay\"], \"rows\": [[\"Dry\", \"Wet\"]]}]}"),
+    ("cell", "$BEFORE{\"type\": \"table\", \"header\": [\"Dry\", \"Wet\"], \"rows\": [[\"Quay\", TEXT]]}]}"),
+    ("caption", "$BEFORE{\"type\": \"table\", \"header\": [\"Dry\"], \"rows\": [[\"Quay\"]], \"caption\": TEXT}]}"),
+    ("image", "$BEFORE{\"type\": \"image\", \"path\": \"photos/wall.png\", \"alt\": \"Quay\", \"caption\": TEXT}]}"),
+    ("alt text", "$BEFORE{\"type\": \"image\", \"path\": \"photos/wall.png\", \"alt\": TEXT}]}"),
+    ("contents title", "$BEFORE{\"type\": \"contents\", \"title\": TEXT}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Quay\"}]}"),
+    ("footnote", "$BEFORE{\"type\": \"paragraph\", \"text\": [\"Quay\", {\"footnote\": TEXT}]}]}"),
+]
+
+const WRONG_TEXTS: Vec<str> = [
+    r#""The **north** wall""#, r##""# North\nwall""##, r#""- north\n- wall""#, r#""- 3. north\n- 4. wall\n- gate""#, r#""1) north""#, r#""  - north\n  - wall""#, r#""north\n  - wall""#,
+    r#""- north\n  - wall""#, r#""> north\n> wall""#, r#""See:\n```\nnorth\n\n- wall\n```\ngate""#, r#""```sh\nnorth\twall\n```""#, r#""[north]( https://example.com/one \"wall\") gate""#,
+    r##""[north wall](#gate)""##, r#""[[north](https://example.com/one) wall](https://example.com/two)""#, r#""![north](https://example.com/one)""#, r#""[north](https://exa..mple/one)""#,
+    r#""north\twall""#, r#""north\n\nwall""#, r#""north\nwall""#, "7", r#"["north", "wall"]"#, r#"["north", "wall", "gate **shut**"]"#, r#"["the ", "**north** wall"]"#, r#"[["north ", {"text": "wall", "bold": true}], " gate"]"#,
+    r##""**north** \n\n - wall""##, r#""```sh\n- north\n```""#, r#""Page **1**""#, r#"["Page ", "**1**"]"#, r#""**3.** north""#, r#""7. north\nwall""#, r#""3. north\n4. wall""#, r#""7. north\n9. wall""#,
+    r#"{"text": "north", "bold": true}"#, r#"[{"text": "north", "bold": "wall"}]"#, r#"[{"text": "north", "bold": "wall", "code": "gate"}]"#, r#"[{"text": "north", "bold": "wall", "footnote": "gate"}]"#, r#"["north ", {"bold": "wall", "footnote": "gate"}]"#,
+    r#"[{"text": "north", "bold": ["wall"]}]"#, r#"[{"code": "north"}, " wall"]"#, r#"[{"text": "north", "code": "wall", "code": "gate"}]"#, r#"[{"text": ["north", " wall"]}]"#, r#"[{"text": "north", "text": "wall"}]"#,
+    r#"[{"text": "north", "link": "https://example.com/one"}]"#, r#"[{"text": "north", "link": "ftp://example.com/one"}]"#, r#"[{"text": "north", "link": "wall.html"}]"#, r#"[{"text": "north", "href": "https://example.com/one"}]"#,
+    r#"[{"text": "north", "link": "ftp://example.com/one", "url": "ftp://example.com/two"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "url": "https://example.com/two"}]"#, r#"[{"text": "north", "link": "ftp://example.com/one", "link": "ftp://example.com/two"}]"#,
+    r#"[{"text": "north", "link": "https://example.com/one", "link": "https://example.com/two"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "url": "ftp://example.com/two"}]"#, r##"[{"text": "north", "link": "#gate"}]"##,
+    r#"[{"text": "north", "bold": "wall", "link": "ftp://example.com/one"}]"#, r#"[{"text": "north", "footnote": "wall"}]"#, r#"["north ", {"note": "wall"}]"#, r#"["north", {"footnote": [{"text": "wall", "footnote": "gate"}]}]"#, r#"["north", {"break": true}, "wall"]"#,
+    r#"[{"text": "north", "link": "https://example.com/one", "link": "https://example.com/two", "link": "https://example.com/three"}]"#, r#"[{"text": "north", "link": "ftp://example.com/one", "link": "ftp://example.com/two", "link": "ftp://example.com/three"}]"#,
+    r#"[{"text": "north", "link": "ftp://example.com/one", "link": "https://example.com/two", "link": "https://example.com/three"}]"#, r#"[{"text": "north", "link": "https://example.com/one", "link": "ftp://example.com/two"}]"#,
+    r#""> north:\n>     wall""#, r#""> north\n\n> wall""#, r#""> north\n> ```\n> wall\n>\n>   gate\n> ```""#, r#""north:\n  - 200 wall\n  = 800""#, r#"["north", {"footnote": "gate", "bold": "wall"}]"#, r#"["north", {"code": "wall"}]"#,
+    r#""north:\n```yaml\n- wall: gate\n```""#, r##""north:\n```\n# wall\n\n> gate\n```\n7 dry""##, r#""```\n- north\n```\n- wall""#, r#"[{"text": "/* north"}, {"text": " * wall"}, {"text": " */"}, {"text": "gate()"}]"#,
+    r#""* * * * * north""#, r#"["north", "wall\tgate"]"#, r#"["north", "gate **shut**", "wall"]"#,
+    r#""```\nnorth\n```\nwall\n> ```\n> gate\n> ```""#, r#""> ```\n> gate\n> ```\nwall\n```\nnorth\n```""#, r#""> ``` open the north\n> wall\n> ```""#,
+    r#""> ```\n> north\n>\n> ```sh gate\n> dry\n> ```""#, r#""> ````md\n> north\n>\n> ```python\n> dry\n> ```\n> ````\n> wall""#, r#""> ```\n> north\n```\nwall\n```\n> ```sh gate\n> dry\n> ```""#,
+    r#"["> ```\n> north \\\n", "> > wall\n> ```"]"#, r#"["```sh\n", "- north\n", "> wall\n", "```\n", "gate"]"#,
+    r#"["```\nnorth\n```", "wall"]"#, r#"["```sh", "north -l", "  - wall", "```", "gate"]"#,
+]
+
+const LIST_PLACES: Vec<(str, str)> = [
+    ("bullets", "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": TEXT}]}"),
+    ("numbers", "$BEFORE{\"type\": \"list\", \"style\": \"number\", \"items\": TEXT}]}"),
+]
+
+const WRONG_ITEMS: Vec<str> = [
+    r#"["3. north", "4. wall"]"#, r#"["1. north", "2. wall"]"#, r#"["1. north", "5. wall"]"#, r#"["1. north", "gate", "7. wall"]"#, r#"["- 3. **north**\n- 4. wall", "5. gate"]"#, r#"["**3.** north", "**4.** wall"]"#,
+    r#"[["3. ", {"text": "north", "bold": true}], "4. wall"]"#, r#"[["7. north ", {"text": "wall", "bold": true}], "gate"]"#, r#"[{"text": "3. north", "items": ["5. wall", "6. gate"]}]"#, r#""3. north\n4. wall""#, r#""3. north\n7. wall""#,
+    r#"["3. north", "2. wall", "1. gate"]"#, r#"["1. north", "2. wall", "4. gate"]"#, r#"["**3.** north", "**2.** wall", "**1.** gate"]"#, r#"["0. north", "1. wall"]"#, r#"[["  4. north ", {"text": "wall", "bold": true}], ["  5. gate"]]"#,
+    r#"[["  4. north ", {"text": "wall", "bold": true}], "2. gate"]"#, r#"[{"text": "  7. north", "items": ["wall"]}]"#, r#"["1. north:\n```\n1. wall\n```", "2. gate"]"#,
+]
+
+/// Fixes that show no JSON to copy, because only the author can write it. They name all that must stay.
+const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as "]
+
+/// Fixes that write words a second time. A link or a note that leaves its text takes the words it stood on, and a heading gets the id of a link.
+const REPEATS: Vec<str> = [" in a paragraph block", "add \"id\": ", "\"id\": \"gate\""]
+
+const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "https://example.com/three", "ftp://example.com/one", "ftp://example.com/two", "ftp://example.com/three", "exa..mple/one", "wall.html", "photos/wall.png"]
+
+priv fn range_of(d: solstice.Description, v: solstice.Value) -> (u64, u64) { (d.nodes[v.index.to_u64()].at.to_u64(), d.nodes[v.index.to_u64()].at.to_u64() + d.raw(v).len()) }
+
+/// Takes the field or the item at `v` out, with the comma beside it.
+priv fn taken_out(d: solstice.Description, source: str, v: solstice.Value) -> Edit {
+    let (at, to) = range_of(d, v)
+    let from = if d.is_item(v) { at } else { d.nodes[v.index.to_u64()].name.to_u64() }
+    if source[..from].ends_with(", ") { Edit { from: from - 2, to, new: "" } } else { Edit { from, to: if source[to..].starts_with(", ") { to + 2 } else { to }, new: "" } }
+}
+
+priv fn at_end(source: str, block: str) -> Edit {
+    let end = source.len() - (if source.ends_with("]}") { 2 } else { 0 })
+    Edit { from: end, to: end, new: ", $block" }
+}
+
+/// The edits for a "link" that is repeated in `span`.
+priv fn link_edits(d: solstice.Description, source: str, span: solstice.Value, fix: str) -> Vec<Edit> {
+    let kept = shown_after(fix, "Write it once, as \"link\": ")
+    let is_kept = fix.contains(" and leave out \"link\"")
+    let edits: Vec<Edit> = []
+    for child in d.children(span) {
+        let name = name_of(d, child)
+        if name == "text" && shown_after(fix, "write \"text\": ") is .Some(text) { edits.push(Edit { from: range_of(d, child).0, to: range_of(d, child).1, new: text }) }
+        if name != "link" { continue }
+        if !is_kept && (kept is .None || kept == .Some(d.raw(child).to_owned())) { is_kept = true } else { edits.push(taken_out(d, source, child)) }
+    }
+    if shown_after(fix, "on words of its own, such as ") is .Some(beside) { edits.push(Edit { from: range_of(d, span).1, to: range_of(d, span).1, new: ", $beside" }) }
+    edits
+}
+
+/// What someone who copies the JSON of a fix to the place that it names writes.
+priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> Vec<Edit> {
+    let .Some(v) = value_at(d, d.root(), m.at) else { return [] }
+    if m.kind is .RepeatedField { for i in v.index + 1..d.nodes.len().to_u32() { if d.place(solstice.Value { index: i }) == m.at { v = solstice.Value { index: i } } } }
+    let (from, to) = range_of(d, v)
+    let whole = m.fix.split(" To print the marks as they are, ")
+    let fix = whole[0].clone()
+    let edits: Vec<Edit> = []
+    if fix.contains("To keep the numbers, write ") {
+        let fields = fix.split("To keep the numbers, write ")[1].split(" on the list.")[0].clone()
+        let at = v
+        while name_of(d, at) != "items" { at = solstice.Value { index: d.nodes[at.index.to_u64()].parent } }
+        let list = solstice.Value { index: d.nodes[at.index.to_u64()].parent }
+        let start = d.nodes[at.index.to_u64()].name.to_u64()
+        edits.push(Edit { from: start, to: start, new: "$fields, " })
+        for child in d.children(list) { if fields.contains("${std.json.encode(name_of(d, child))}: ") { edits.push(taken_out(d, source, child)) } }
+    }
+    for lead in ["paragraph block: ", "to the heading that you mean, such as ", "right after the words it belongs to, such as "] {
+        if shown_after(fix, lead) is .Some(block) && block.starts_with("{\"type\"") { edits.push(at_end(source, block)) }
+    }
+    if shown_after(fix, "so write this there: ") is .Some(blocks) { edits.push(at_end(source, blocks)) }
+    if fix.contains("No text is left here. ") { edits.push(Edit { from, to, new: "\"Dry\"" }) }
+    if shown_after(fix, "add \"id\": ") is .Some(id) { edits.push(at_end(source, "{\"type\": \"heading\", \"level\": 1, \"text\": \"Quay\", \"id\": $id}")) }
+    if shown_after(fix, "in place of this one: ") is .Some(blocks) && value_at(d, d.root(), "content[0]") is .Some(block) {
+        edits.push(Edit { from: range_of(d, block).0, to: range_of(d, block).1, new: blocks })
+        return edits
+    }
+    if fix.contains("Write that part like this: ") { fix = "" }
+    for lead in ["like this: ", "in its place: ", "around it: ", "as a block: ", "rest of the text: ", "one text in quotes: ", "without the marks: ", "without the empty line: ", "Write \"link\": "] {
+        if shown_after(fix, lead) is .Some(json) {
+            edits.push(Edit { from, to, new: json })
+            return edits
+        }
+    }
+    let raw: str = d.raw(v).to_owned()
+    if fix.starts_with("Put its items in the outer list") { return [Edit { from, to, new: raw[1..raw.len() - 1].clone() }] }
+    if fix.starts_with("Write \\n in the text in its place") { return [Edit { from, to, new: "\"\\n\"" }] }
+    if fix.starts_with("Write a space in ") { return [Edit { from, to, new: if d.kind(v) is .Str { raw.replace("\\n", " ").replace("\\t", " ") } else { "\" \"" } }] }
+    let span = if d.kind(v) is .Object { v } else { solstice.Value { index: d.nodes[v.index.to_u64()].parent } }
+    if m.kind is .RepeatedField && name_of(d, v) == "link" { return link_edits(d, source, span, fix) }
+    if shown_after(fix, " this span as ") is .Some(beside) {
+        let at = if fix.contains("right before this span") { range_of(d, span).0 } else { range_of(d, span).1 }
+        edits.push(Edit { from: at, to: at, new: if at == range_of(d, span).0 { "$beside, " } else { ", $beside" } })
+        for child in d.children(span) { if fix.contains(", and take ${std.json.encode(name_of(d, child))} out") { edits.push(taken_out(d, source, child)) } }
+        return edits
+    }
+    if shown_after(fix, "on words of its own, such as ") is .Some(beside) && m.message.starts_with("This span has ") { return [Edit { from: range_of(d, span).1, to: range_of(d, span).1, new: ", $beside" }, taken_out(d, source, v)] }
+    if fix.starts_with("Rename it to ") && shown_after(fix, "Rename it to ") is .Some(name) { return [Edit { from: d.nodes[v.index.to_u64()].name.to_u64(), to: from, new: "$name: " }] }
+    if shown_after(fix, "write \"text\": ") is .Some(text) {
+        for child in d.children(span) {
+            if name_of(d, child) == "text" { edits.push(Edit { from: range_of(d, child).0, to: range_of(d, child).1, new: text.clone() }) } else if fix.split(" and leave out ")[1].contains(std.json.encode(name_of(d, child))) { edits.push(taken_out(d, source, child)) }
+        }
+        return edits
+    }
+    if fix.starts_with("Keep the words here without ") || fix.starts_with("Put it in a paragraph block") {
+        let gone = v
+        if d.kind(v) is .Object && d.children(v).len() > 1 { for child in d.children(v) { if NOTE_NAMES.contains(name_of(d, child)) { gone = child } } }
+        edits.push(taken_out(d, source, gone))
+        return edits
+    }
+    if whole.len() > 1 && shown_after(whole[1], "write ") is .Some(json) { return [Edit { from, to, new: json }] }
+    edits
+}
+
+/// Which of the fixes someone follows before the next build.
+@derive(Copy, Eq)
+priv enum Pace { All, First, Last }
+
+priv fn at_pace(d: solstice.Description, source: str, pace: Pace) -> Vec<solstice.Mistake> {
+    let all = d.mistakes()
+    if pace is .All { return all }
+    let with_edits = [m.clone() for m in all if !edits_of(d, source, m).is_empty()]
+    if with_edits.is_empty() { [] } else { [with_edits[if pace is .First { 0 } else { with_edits.len() - 1 }].clone()] }
+}
+
+/// `source` after the fixes of `all` are followed at once, and the edits that contradict each other.
+priv fn after_all(d: solstice.Description, source: str, all: Vec<solstice.Mistake>) -> (str, str) {
+    let edits: Vec<Edit> = []
+    for m in all { for edit in edits_of(d, source, m) { if edit.new.starts_with(", ") || !edits.any({ e => e.from == edit.from && e.to == edit.to && e.new == edit.new }) { edits.push(edit.clone()) } } }
+    let kept: Vec<Edit> = []
+    let clash = ""
+    for edit in edits {
+        let over = [other.clone() for other in edits if other.from < edit.to && edit.from < other.to && (other.from != edit.from || other.to != edit.to || other.new != edit.new)]
+        // Text that another fix moves whole keeps its own mistake for the next build.
+        let is_moved = over.all({ other => other.from <= edit.from && other.to >= edit.to && other.to - other.from > edit.to - edit.from }) && edits.any({ e => e.new.contains(source[edit.from..edit.to]) })
+        let is_mover = over.all({ other => other.from >= edit.from && other.to <= edit.to && other.to - other.from < edit.to - edit.from }) && over.all({ other => edits.any({ e => e.new.contains(source[other.from..other.to]) }) })
+        if over.is_empty() || is_mover { kept.push(edit.clone()) } else if !is_moved { clash.push("\n  against ${edit.new}") }
+    }
+    kept.sort_by { a, b => a.from.cmp(b.from) }
+    let out = ""
+    let from: u64 = 0
+    for edit in kept {
+        out.push(source[from..edit.from])
+        out.push(edit.new)
+        from = edit.to
+    }
+    out.push(source[from..])
+    (out, clash)
+}
+
+/// The words and the numbers of `text`, with one space around each.
+priv fn spaced_words(text: str) -> str {
+    let out = " "
+    for c in text.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } else if !out.ends_with(" ") { out.push(" ") } }
+    if out.ends_with(" ") { out } else { "$out " }
+}
+
+/// The items of `list` with the numbers that it draws. A typed number stands in for the drawn one.
+priv fn numbered(list: ListBlock) -> str {
+    let out = ""
+    for i in 0..list.items.len() {
+        let text = ""
+        for inline in list.items[i].text { if inline is .Span(span) { text.push(span.text) } }
+        if list.style is .Number && number_mark(text) == 0 { out.push("${list.start + i} $text ") }
+        if list.items[i].inner is .Some(inner) { out.push(numbered(inner)) }
+    }
+    out
+}
+
+priv fn count_of(words: str, word: str) -> u64 { words.split(" ").filter({ w => w == word }).len() }
+
+/// What of `text` is lost or doubled between `before` and `after`, which are whole descriptions. `repeats` is true when words may also stand twice.
+priv fn changed_words(text: str, before: str, after: str, repeats: bool) -> str fails { solstice.Mistake } {
+    let written = solstice.Description.parse(text)?
+    let own = spaced_words(if written.kind(written.root()) is .Number { text } else { raw_words(written, written.root()) })
+    let d = solstice.Description.parse(before)?
+    let was = spaced_words(raw_words(d, d.root()))
+    let again = solstice.Description.parse(after)?
+    let now = spaced_words(raw_words(again, again.root()))
+    let drawn = " "
+    if read_without_images(mut again) is .Some(doc) { for block in doc.content { if block.body is .List(list) { drawn.push(numbered(list)) } } }
+    drawn = spaced_words(drawn)
+    let out = ""
+    let words = own.trim().split(" ")
+    for i in 0..words.len() {
+        let word = words[i]
+        if !std.text.is_ascii_digit(word.byte(0)) {
+            if count_of(now, word) < count_of(was, word) || !repeats && count_of(now, word) > count_of(was, word) { out.push(" $word ${count_of(was, word)} -> ${count_of(now, word)}") }
+            continue
+        }
+        if after.contains("\"page_number\"") { continue }
+        // A list can draw a typed number, but only in front of the same words.
+        let with_next = if i + 1 < words.len() { " $word ${words[i + 1]} " } else { " $word " }
+        if !now.contains(with_next) && !drawn.contains(with_next) { out.push(" $word") }
+    }
+    out
+}
+
+test "someone who copies each fix loses no word, no address and no image" {
+    let faults: Vec<str> = []
+    for (places, texts) in [(TEXT_PLACES, WRONG_TEXTS), (LIST_PLACES, WRONG_ITEMS)] {
+        for (name, place) in places {
+            for text in texts {
+                for (pace, label) in [(Pace.All, "all"), (Pace.First, "first"), (Pace.Last, "last")] {
+                    let before = place.replace("TEXT", text)
+                    let source = before.clone()
+                    let steps = source.clone()
+                    let repeats = false
+                    for _ in 0..8 {
+                        let d = solstice.Description.parse(source)?
+                        read_without_images(mut d)
+                        if d.count() == 0 { break }
+                        repeats = repeats || d.mistakes().any({ m => REPEATS.any({ words => m.fix.contains(words) }) })
+                        let (next, clash) = after_all(d, source, at_pace(d, source, pace))
+                        if clash != "" { faults.push("$name, $label, two fixes clash: $steps$clash") }
+                        if next == source { break }
+                        source = next
+                        steps.push("\n  -> $source")
+                    }
+                    let left = problems(source)?
+                    if left != "" && !PROSE.any({ start => left.contains(" | $start") }) { faults.push("$name, $label: $steps\n  left: $left") }
+                    let changed = changed_words(text, before, source, repeats)?
+                    if changed != "" { faults.push("$name, $label, words changed:$changed: $steps") }
+                    for address in ADDRESSES { if before.contains(address) && !source.contains(address) { faults.push("$name, $label, lost $address: $steps") } }
+                }
+            }
+        }
+    }
+    std.r#test.assert_eq_str("faults", std.text.join(faults, "\n"), "")
+}

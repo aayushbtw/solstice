@@ -232,7 +232,7 @@ test "a header inside a second list is one mistake, and no row is blamed for it"
     check_rows([
         Row { json: r#""header": [["Item", "Qty"]], "rows": [["Bolt", "5"], ["Nut", "7"]]"#, want: r#"wrong_type content[0].header[0] This item must be text in quotes, not a list. | Write "header": ["Item", "Qty"]."# },
         Row { json: "\"header\": [[\"$long\", \"$long\"]], \"rows\": [[\"Bolt\", \"5\"]]", want: r#"wrong_type content[0].header[0] This item must be text in quotes, not a list. | Take out the outer [ ] of "header", so that each name is an item of its own."# },
-        Row { json: r#""header": [["Item", " Qty"]], "rows": [["Bolt"], [["Nut", "s"]]]"#, want: "" },
+        Row { json: r#""header": [["Item", " Qty"]], "rows": [["Bolt"], [["Nut", " s"]]]"#, want: "" },
         Row { json: r#""header": [["Item"]], "rows": [["Bolt"]]"#, want: "" },
         Row { json: r#""header": [["Item", {"footnote": "x"}]], "rows": [["Bolt", "5"]]"#, want: r#"bad_value content[0].rows[0] This row has 2 cells, but "header" has 1 cell. | Take out the cells that are too many, or add a name for each of them to "header"."# },
         Row { json: r#""header": [["Item", {"footnote": "x"}]], "rows": [["Bolt"]]"#, want: "" },
