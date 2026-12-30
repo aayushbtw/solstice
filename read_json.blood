@@ -45,7 +45,7 @@ priv fn with_codes(json: str) -> str {
     out
 }
 
-priv fn plain_text(content: Vec<Inline>) -> str {
+pub fn plain_text(content: Vec<Inline>) -> str {
     let out = ""
     for item in content {
         if item is .Text(text) { out.push(text) }
@@ -216,16 +216,18 @@ priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
             if p.kind is .Heading(level) | .ListItem(level) { f.number("level", level) }
             f.paragraph(p)
         },
-        .Note { mark, on, paragraph } => {
+        .Note { mark, on, paragraph, remark } => {
             f.on(on)
             f.text("mark", mark.name())
+            f.text("remark", remark)
             f.paragraph(paragraph)
         },
-        .Comment { on, author, date, about, text, replies, is_resolved } => {
+        .Comment { on, author, date, about, is_about_cut, text, replies, is_resolved } => {
             f.on(on)
             f.text("author", author)
             f.text("date", date)
             f.text("about", about)
+            f.flag("about_cut", is_about_cut, false)
             f.text("text", text)
             f.list("replies", [reply_json(r) for r in replies])
             f.flag("resolved", is_resolved, false)

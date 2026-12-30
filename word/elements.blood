@@ -67,7 +67,7 @@ enum Meaning {
     Subdocument
     /// Content that is only named. `unread_reason` says why.
     Named
-    /// The content of a text box or note, with paragraphs and fields of its own.
+    /// The content of a text box, note or comment, with paragraphs and fields of its own.
     Scope
     Branch
     Unknown
@@ -106,7 +106,7 @@ fn word_meaning(local: str) -> Meaning {
         "control" | "ffData" | "checkBox" | "textInput" | "ddList" | "listEntry" | "dropDownList" | "comboBox" | "listItem" => .Drawn,
         "subDoc" => .Subdocument,
         "altChunk" | "fldData" | "delText" | "delInstrText" | "pgNum" | "dayLong" | "dayShort" | "monthLong" | "monthShort" | "yearLong" | "yearShort" => .Named,
-        "txbxContent" | "footnote" | "endnote" => .Scope,
+        "txbxContent" | "footnote" | "endnote" | "comment" => .Scope,
         _ => if is_setting(local) { .Setting } else { .Unknown },
     }
 }

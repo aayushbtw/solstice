@@ -52,15 +52,16 @@ The exit status is `0` when at least one file is the same, none is different and
 - A field whose code is only a name and switches, given in `fields` by that name. Any other code has to be there whole or in `not_checked`.
 - The address of a field link over several paragraphs in `links` of one of them, or its code in `not_checked`
 - A link without text that is left out
+- A break or tab inside a field code, left out or named
 - A link to a bookmark that the file does not have, as plain text, when `w:hyperlink` or its field code is named
 - Parts that hold no content, such as settings, named or not
-- Only a part of the words in `about`
+- Only the start of the words in `about`, when `about_cut` is true
 - After a cut, the last `header`, `footer` or `text_box` line once more
 - A deleted or inserted row told by a change on a paragraph in that row
 
 ## What the script does not check
 
-- Whether a block is a heading, a list item or a paragraph, also in a note, heading levels, list labels, the numbers of note marks, `pages`, `shown` and `resolved`
+- Whether a block is a heading, a list item or a paragraph, also in a note, heading levels, list labels, the numbers of note marks, `remark`, `pages`, `shown` and `resolved`
 - The number of `header` and `footer` lines, and the order of WordArt blocks
 - Attributes that no standard has
 - Places in `places` besides those of the main part, and a report without `places`
@@ -74,7 +75,7 @@ The exit status is `0` when at least one file is the same, none is different and
 - Switches of a field that `fields` tells, and its text, which only has to be in the paragraph
 - An inserted paragraph mark, an insertion that someone else deleted again, and changes of the formatting of tables and sections
 - The date of a change of formatting, how often a change without words is there, and which of two changes by one author has which date or `before`
-- Entries of `holds` other than `tables`, `footnotes`, `endnotes` and `comments`. One for formatting changes excuses them when it is over 0.
+- Entries of `holds` other than `tables`, `footnotes`, `endnotes`, `comments` and `replies`. One for formatting changes excuses them when it is over 0.
 - Addresses in relationships that no element of the text uses, such as the template of a document
 - Charts and diagrams. A file with such a block is "not compared" until #67.
 - Text in document properties, custom data and copies of diagrams. The script prints how much it set aside.

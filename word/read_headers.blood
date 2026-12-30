@@ -9,9 +9,10 @@ enum Pages { Main, First, Even }
 /// A w:headerReference or w:footerReference in the section `section`, which counts from 1.
 struct PageReference { section: u64, is_footer: bool, pages: Pages, id: str }
 
-/// The sections of the main part, from its w:sectPr elements. `title_pages` is whether the first page of each section has headers of its own.
+/// The sections of the main part, from its w:sectPr elements. `title_pages` is whether the first page of each section has headers of its own, and `numbers` how its notes are numbered.
 struct PageSections {
     title_pages: Vec<bool> = []
+    numbers: Vec<SectionNumbers> = []
     references: Vec<PageReference> = []
     /// Whether a section is still without its w:sectPr.
     is_open: bool = true
@@ -34,9 +35,12 @@ fn PageSections.open(mut s: PageSections, r: solstice.Reader) {
     match tag.local {
         "titlePg" => s.title_pages[s.title_pages.len() - 1] = is_on(tag.attr(.Word, "val")),
         "headerReference" | "footerReference" => s.add_reference(tag),
-        _ => {},
+        _ => s.numbers[s.numbers.len() - 1].set(r),
     }
 }
+
+/// The section that is read, from 1. A paragraph with a w:sectPr is the last one of its section.
+fn PageSections.number(s: PageSections) -> u64 { s.title_pages.len() + if s.is_open { 1 } else { 0 } }
 
 fn PageSections.close(mut s: PageSections, r: solstice.Reader) {
     if r.depth() == s.changed { s.changed = 0 }
@@ -45,6 +49,7 @@ fn PageSections.close(mut s: PageSections, r: solstice.Reader) {
 
 fn PageSections.end_section(mut s: PageSections) {
     s.title_pages.push(false)
+    s.numbers.push(SectionNumbers {})
     s.is_open = false
 }
 
@@ -144,15 +149,22 @@ fn is_building_block(name: str) -> bool { name.contains("/glossary/") }
 
 fn is_page_part(root: solstice.Root) -> bool { root.space is .Word && (root.local == "hdr" || root.local == "ftr") }
 
-priv fn has_even_pages(file: solstice.Opened) -> bool fails { solstice.Fault } {
-    let .Some(name) = file.package.related(file.main, "settings")? else { return false }
-    let .Some(i) = file.package.find(name) else { return false }
-    if !file.roots.any({ root => root.index == i && root.space is .Word && root.local == "settings" }) { return false }
+struct PageSettings { has_even_pages: bool = false, numbers: SectionNumbers = SectionNumbers {} }
+
+fn PageSettings.read(file: solstice.Opened) -> PageSettings fails { solstice.Fault } {
+    let out = PageSettings {}
+    let .Some(name) = file.package.related(file.main, "settings")? else { return out }
+    let .Some(i) = file.package.find(name) else { return out }
+    if !file.roots.any({ root => root.index == i && root.space is .Word && root.local == "settings" }) { return out }
     let reader = solstice.Reader.new(name, file.package.read_xml(i)?)?
-    while !(reader.next()? is .End) {
-        if reader.tag().named(.Word, "evenAndOddHeaders") { return is_on(reader.tag().attr(.Word, "val")) }
+    while true {
+        let event = reader.next()?
+        if event is .End { break }
+        if !(event is .Open) || !(reader.tag().space is .Word) { continue }
+        if reader.tag().local == "evenAndOddHeaders" { out.has_even_pages = is_on(reader.tag().attr(.Word, "val")) }
+        out.numbers.set(reader)
     }
-    false
+    out
 }
 
 /// The parts of the references by their relationship ids, as places in `parts`.
@@ -169,11 +181,10 @@ priv fn targets_of(file: solstice.Opened, references: Vec<PageReference>, parts:
 }
 
 /// All headers and footers outside of building blocks. Those that a section refers to come first, in the order of the sections.
-fn headers_of(file: solstice.Opened, s: PageSections) -> Vec<PageHeader> fails { solstice.Fault } {
+fn headers_of(file: solstice.Opened, s: PageSections, has_even: bool) -> Vec<PageHeader> fails { solstice.Fault } {
     let parts = [PagePart { root: root.clone() } for root in file.roots if is_page_part(root) && !is_building_block("/${solstice.same_name(file.package.name(root.index))}")]
     if parts.is_empty() { return [] }
     let targets = targets_of(file, s.references, parts)?
-    let has_even = has_even_pages(file)?
     let count = s.title_pages.len()
     let used: Vec<bool> = Vec.filled(parts.len(), false)
     let order: Vec<u64> = []

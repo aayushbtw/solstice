@@ -77,7 +77,8 @@ AMONG_TEXT = frozenset(f"w:{name}" for name in CONTAINERS - {"drawing", "pict", 
 MAY_BE_NAMED = frozenset(("w:comboBox", "w:dropDownList"))
 # An entry of these says something about text that is printed. It never excuses text that is missing.
 REMARKS = frozenset("w:ins w:moveTo w:p w:r w:rFonts w:numPr w:hyperlink".split())
-SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split())
+MARKS = frozenset(("w:footnoteReference", "w:endnoteReference", "w:commentReference"))
+SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split()) | MARKS
 DRAWING_PREFIXES = frozenset("wp wps wpg wpc pic v mc".split())
 OTHER_KINDS = frozenset("""
     equation-text m:t m:r v:shape v:shapetype v:rect v:roundrect v:oval v:line v:polyline v:curve v:arc v:group v:image v:imagedata v:textbox v:textpath v:background
@@ -363,7 +364,7 @@ class Paragraph:
 class Holder:
     """A note or a comment."""
 
-    __slots__ = ("kind", "id", "is_normal", "is_special", "author", "date", "paragraphs", "last_id", "is_printed", "is_excused")
+    __slots__ = ("kind", "id", "is_normal", "is_special", "author", "date", "paragraphs", "table", "last_id", "is_printed", "is_excused")
 
     def __init__(self, kind: str, attributes: Dict[str, str]):
         self.kind, self.id = kind, attributes.get("w:id", "")
@@ -371,6 +372,11 @@ class Holder:
         self.is_normal = attributes.get("w:type", "normal") == "normal"
         self.author, self.date, self.last_id, self.is_printed = attributes.get("w:author", ""), attributes.get("w:date", ""), "", False
         self.paragraphs: List[Paragraph] = []
+        self.table: Optional[Table] = None
+        """The first one that is not named."""
+
+    def has_only_tables(self) -> bool:
+        return self.table is not None and all(one.cell or one.box or one.is_excused for one in self.paragraphs)
 
 
 class Range:
@@ -535,7 +541,7 @@ class Contents:
     def __init__(self, package: Package, unread: Set[str], named_parts: Set[str]):
         self.package, self.unread, self.named_parts, self.budget = package, unread, named_parts, package.budget
         self.stories: Dict[str, Story] = {}
-        self.references: Dict[Tuple[str, str], List[Paragraph]] = {}
+        self.references: Dict[Tuple[str, str], List[Spot]] = {}
         self.notes: Dict[Tuple[str, str], Holder] = {}
         self.comments: List[Holder] = []
         self.ranges: Dict[str, Range] = {}
@@ -571,6 +577,8 @@ class Walk:
         self.strays: Dict[str, Dict[Tuple[bool, bool], List[int]]] = {}
         """Text that only some elements of a name have to be named for. The key says whether it is in a copy or named content, and whether it is blank."""
         self.only_copies: List[Tuple[Copy, str, str]] = []
+        self.marks: Dict[str, List[Tuple[str, Tuple[bool, bool, bool]]]] = {}
+        """The ids that note and comment marks refer to, and whether each mark is deleted, in named content or in a second copy."""
 
     def run(self) -> "Walk":
         self.contents.package.parse(self.part, self.start, self.end, self.text)
@@ -768,6 +776,10 @@ class Walk:
         """The output must show this: it is not deleted, not a second copy and not named."""
         return not (self.context.change or self.context.excused or self.context.skip)
 
+    def add_mark(self, attributes: Dict[str, str]) -> None:
+        context = self.context
+        self.marks.setdefault(self.kind.name, []).append((attributes.get("w:id", ""), (context.change is not None, context.excused, context.skip is not None)))
+
     def say(self, readings: List[Tuple[str, ...]], text: str, kind: Optional[Kind], is_deleted: bool = False) -> None:
         """Adds text to the paragraph, to its changes and to the words that a comment may be about."""
         context, paragraph = self.context, self.context.paragraph
@@ -828,8 +840,18 @@ class Walk:
             self.lose(kind.name, len(node))
 
 
+def leave_loose(walk: Walk) -> Callable[[], None]:
+    """A paragraph or table outside every note of its part is only named."""
+    name, before = walk.kind.name, walk.sizes[0]
+    if not walk.story or walk.story.kind not in ("footnotes", "endnotes", "comments") or walk.context.holder or walk.context.excused or not walk.kind.entry:
+        return lambda: None
+    walk.context = walk.context.but(excused=True)
+    return lambda: walk.stray(name, walk.sizes[0] - before)
+
+
 @handles("w:p")
 def on_paragraph(walk: Walk, attributes: Dict[str, str]) -> Closer:
+    end_loose = leave_loose(walk)
     context, story = walk.context, walk.story
     assert story
     walk.budget.keep(1_100)
@@ -846,10 +868,11 @@ def on_paragraph(walk: Walk, attributes: Dict[str, str]) -> Closer:
         walk.waiting, walk.waiting_inside = [], []
         if context.holder:
             context.holder.paragraphs.append(paragraph)
-            context.holder.last_id = attributes.get("w14:paraId", "")
+            context.holder.last_id = attributes.get("w14:paraId", "").casefold()
     walk.context = context.but(paragraph=paragraph)
 
     def close() -> None:
+        end_loose()
         paragraph.words.seal()
         for group in paragraph.changes.values():
             group.words.seal()
@@ -868,6 +891,7 @@ def mark_place(walk: Walk, places: List[Spot]) -> None:
 
 @handles("w:tbl")
 def on_table(walk: Walk, attributes: Dict[str, str]) -> Closer:
+    end_loose = leave_loose(walk)
     context, story = walk.context, walk.story
     assert story
     walk.budget.keep(1_300)
@@ -880,8 +904,10 @@ def on_table(walk: Walk, attributes: Dict[str, str]) -> Closer:
         walk.waiting_inside += walk.waiting
         walk.waiting = []
         context.flow.is_full = context.flow.is_full or walk.is_live()
+        if context.holder and not context.excused:
+            context.holder.table = context.holder.table or table
     walk.context = context.but(table=table, cell=None, paragraph=None)
-    return None
+    return end_loose
 
 
 def own_table(walk: Walk) -> Optional[Table]:
@@ -945,6 +971,8 @@ def on_character(walk: Walk, attributes: Dict[str, str]) -> Closer:
     name, context = walk.kind.name, walk.context
     if walk.parent.name == "w:tabs" or not context.paragraph or context.reading is not None and not context.change:
         return None
+    if context.flow.open_codes:
+        walk.stray(name, 0)
     options: Tuple[str, ...] = CHARACTERS[name]
     if name == "w:br" and attributes.get("w:type") in ("page", "column"):
         options = ("\n", "")
@@ -1143,12 +1171,14 @@ def on_picture_link(walk: Walk, attributes: Dict[str, str]) -> Closer:
 
 @handles("w:footnoteReference w:endnoteReference")
 def on_note_reference(walk: Walk, attributes: Dict[str, str]) -> Closer:
+    """A mark says where its note belongs, also where the mark itself is not printed."""
     paragraph = walk.context.paragraph
+    walk.budget.keep(300)
+    key = walk.kind.name[2:].replace("Reference", ""), attributes.get("w:id", "")
+    mark_place(walk, walk.contents.references.setdefault(key, []))
     if paragraph and not walk.is_loose():
-        walk.budget.keep(300)
-        key = walk.kind.name[2:].replace("Reference", ""), attributes.get("w:id", "")
         paragraph.notes.append((key, walk.is_live()))
-        walk.contents.references.setdefault(key, []).append(paragraph)
+        walk.add_mark(attributes)
         walk.add_object()
     return None
 
@@ -1162,12 +1192,12 @@ def on_holder(walk: Walk, attributes: Dict[str, str]) -> Closer:
     walk.budget.keep(600)
     key = kind, attributes.get("w:id", "")
     holder = Holder(kind, attributes)
-    holder.is_special = is_special = kind != "comment" and not (holder.is_normal and key in contents.references)
+    holder.is_special = is_special = kind != "comment" and not holder.is_normal
     holder.is_excused = is_excused = walk.context.excused or is_special and bool(walk.kind.entry)
     if kind == "comment":
         contents.comments.append(holder)
-    else:
-        contents.notes.setdefault(key, holder)
+    elif key not in contents.notes or contents.notes[key].is_special or not contents.notes[key].paragraphs:
+        contents.notes[key] = holder
     walk.context = walk.context.but(flow=Flow(), holder=holder, excused=is_excused)
     before = walk.sizes[0]
 
@@ -1181,6 +1211,8 @@ def on_holder(walk: Walk, attributes: Dict[str, str]) -> Closer:
 @handles("w:commentRangeStart w:commentRangeEnd w:commentReference")
 def on_comment_mark(walk: Walk, attributes: Dict[str, str]) -> Closer:
     context, name = walk.context, walk.kind.name
+    if name == "w:commentReference" and context.paragraph:
+        walk.add_mark(attributes)
     if context.skip:
         return None
     walk.budget.keep(500)

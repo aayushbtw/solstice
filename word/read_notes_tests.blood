@@ -1,0 +1,270 @@
+namespace solstice.word
+
+/// A part such as `footnotes`, `header1` or `threads`, and what its root element holds. `footnotes links` are the links of that part.
+priv fn note_part(name: str, inner: str) -> solstice.testdata.Part {
+    if name.ends_with(" links") { return solstice.links("word/_rels/${name.replace(" links", "")}.xml.rels", inner) }
+    let root = match name {
+        "header1" => "w:hdr",
+        "footer1" => "w:ftr",
+        "threads" => "w15:commentsEx",
+        _ => "w:$name",
+    }
+    solstice.part("word/$name.xml", "<$root $W $MORE_NAMES xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">$inner</$root>")
+}
+
+priv fn noted(body: str, parts: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let links = "${solstice.link("web", "hyperlink", "https://example.com/tide")}"
+    for (name, _) in parts {
+        if !name.ends_with(" links") { links.push(solstice.link(name, if name == "header1" || name == "footer1" { name[..6].clone() } else { name.clone() }, "$name.xml")) }
+    }
+    let all: Vec<solstice.testdata.Part> = [
+        solstice.types(solstice.override_for("word/document.xml", "wordprocessingml.document.main")), solstice.links("_rels/.rels", solstice.link("d", "officeDocument", "word/document.xml")),
+        solstice.links("word/_rels/document.xml.rels", links), document_of(body),
+    ]
+    for (name, inner) in parts { all.push(note_part(name, inner)) }
+    solstice.zipped(all)?
+}
+
+priv fn footnote(id: str, inner: str) -> str { "<w:footnote w:id=\"$id\">$inner</w:footnote>" }
+
+priv fn endnote(id: str, inner: str) -> str { "<w:endnote w:id=\"$id\">$inner</w:endnote>" }
+
+/// A comment by Ana. The paragraph id is its id with `P` in front.
+priv fn comment(id: str, text: str) -> str { "<w:comment w:id=\"$id\" w:author=\"Ana\" w:date=\"2026-05-02\"><w:p w14:paraId=\"P$id\">${r(text)}</w:p></w:comment>" }
+
+priv fn to_foot(id: str) -> str { "<w:r><w:footnoteReference w:id=\"$id\"/></w:r>" }
+
+priv fn to_end(id: str) -> str { "<w:r><w:endnoteReference w:id=\"$id\"/></w:r>" }
+
+priv fn to_comment(id: str) -> str { "<w:r><w:commentReference w:id=\"$id\"/></w:r>" }
+
+/// What the comment `id` answers, or "".
+priv fn thread(id: str, parent: str, more: str) -> str { "<w15:commentEx w15:paraId=\"P$id\" ${if parent == "" { "" } else { "w15:paraIdParent=\"P$parent\"" }} $more/>" }
+
+priv fn from_here(id: str) -> str { "<w:commentRangeStart w:id=\"$id\"/>" }
+
+priv fn to_here(id: str) -> str { "<w:commentRangeEnd w:id=\"$id\"/>" }
+
+priv fn row_of(cells: Vec<str>) -> str { "<w:tr>${std.text.join(["<w:tc>$c</w:tc>" for c in cells], "")}</w:tr>" }
+
+priv fn table_with(rows: Vec<str>) -> str { "<w:tbl>${std.text.join(rows, "")}</w:tbl>" }
+
+priv fn assert_notes(parts: Vec<(str, str)>, cases: Vec<(str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (body, want) in cases { std.r#test.assert_eq_str(body, read_pages(noted(body, parts)?)?.markdown, want) }
+}
+
+priv fn holds_of(s: solstice.Survey) -> str { std.text.join(["${h.count} ${h.many}" for h in s.holds if h.count > 0], ", ") }
+
+priv fn named_of(s: solstice.Survey) -> str { std.text.join(["${u.part.replace("word/", "")} ${u.element} ${u.count} ${u.characters}" for u in s.not_checked], ", ") }
+
+test "a footnote and an endnote print after their paragraph, each with its own mark" {
+    let body = "${p("${r("Low")}${to_foot("2")}${r("tide")}${to_end("7")}")}${p("${r("High")}${to_foot("5")}")}"
+    let parts: Vec<(str, str)> = [("footnotes", "${footnote("5", p(r("five")))}${footnote("2", "${p("<w:r><w:footnoteRef/></w:r>${r("two")}")}")}"), ("endnotes", endnote("7", p(r("seven"))))]
+    let got = read_pages(noted(body, parts)?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "Low[^1]tide[^e1] <!-- p1 -->\n[^1]: two <!-- footnotes.p2 -->\n[^e1]: seven <!-- endnotes.p1, Word shows i, ii, iii -->\nHigh[^2] <!-- p2 -->\n[^2]: five <!-- footnotes.p1 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"Lowtide\", \"notes\": [\"footnotes.p2\", \"endnotes.p1\"]},\n{\"at\": \"footnotes.p2\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"text\": \"two\"},\n{\"at\": \"endnotes.p1\", \"type\": \"endnote\", \"on\": \"p1\", \"mark\": \"e1\", \"remark\": \"Word shows i, ii, iii\", \"text\": \"seven\"}\n{\"at\": \"p2\", \"type\": \"paragraph\", \"text\": \"High\", \"notes\": [\"footnotes.p1\"]},\n{\"at\": \"footnotes.p1\", \"type\": \"footnote\", \"on\": \"p2\", \"mark\": \"2\", \"text\": \"five\"}")
+    std.r#test.assert_eq_str("holds", holds_of(got.survey), "2 footnotes, 1 endnotes")
+    assert got.survey.not_checked.is_empty() && got.survey.extent == "p1 to p2"
+}
+
+test "a note prints once, wherever the file refers to it" {
+    let gone = "<w:del>${to_foot("1")}</w:del>"
+    let hidden = "<w:del>${p(to_foot("1"))}</w:del>"
+    let one: Vec<(str, str)> = [("footnotes", footnote("1", p(r("one"))))]
+    assert_notes(one, [
+        ("${p("${r("a")}${to_foot("1")}")}${p("${r("b")}${to_foot("1")}")}", "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\nb[^1] <!-- p2 -->\n"),
+        (p("${r("a")}$gone"), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
+        ("${p("${r("a")}$gone")}${p("${r("b")}${to_foot("1")}")}", "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\nb[^1] <!-- p2 -->\n"),
+        ("$hidden${p(r("b"))}", "b <!-- p2 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
+        (p("${r("a")}${box("${p(r("in"))}${p(to_foot("1"))}")}"), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n"),
+        ("${p(r("a"))}$hidden", "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, its mark is in deleted text -->\n"),
+        (p(r("a")), "a <!-- p1 -->\n[^1]: one <!-- footnotes.p1, nothing refers to it -->\n"),
+        ("", "[^1]: one <!-- footnotes.p1, nothing refers to it -->\n"),
+    ])?
+    let boxed = read_pages(noted(p("${r("a")}${box("${p(r("in"))}${p(to_foot("1"))}")}"), one)?)?
+    assert boxed.json.contains("\"type\": \"footnote\", \"on\": \"p3\"")
+}
+
+test "a note in a table prints after all rows and names its cell" {
+    let body = "${table_with([row_of([p(r("a")), p("${r("b")}${to_foot("1")}")]), row_of([p(to_foot("2")), p("${r("d")}${to_comment("0")}")])])}${p(r("end"))}"
+    let got = read_pages(noted(body, [("footnotes", "${footnote("1", p(r("one")))}${footnote("2", p(r("two")))}"), ("comments", comment("0", "why"))])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "<!-- table t1, all 2 rows -->\n| a | b[^1] |\n| --- | --- |\n| [^2] | d |\n\n[^1]: one <!-- footnotes.p1 -->\n[^2]: two <!-- footnotes.p2 -->\n<!-- comment on t1!B2 by Ana, 2026-05-02: why -->\nend <!-- p5 -->\n")
+    assert got.json.contains("{\"at\": \"footnotes.p1\", \"type\": \"footnote\", \"on\": \"t1!B1\", \"mark\": \"1\", \"text\": \"one\"}") && got.json.contains("\"on\": \"t1!A2\"")
+    let wide = "<w:tr><w:trPr><w:gridBefore w:val=\"1\"/></w:trPr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr>${p("")}</w:tc><w:tc>${table_with([row_of([p(to_foot("1"))])])}${p(to_foot("2"))}</w:tc></w:tr>"
+    let inner = read_pages(noted("<w:del>${p(to_foot("3"))}</w:del>${table_with([wide])}", [("footnotes", "${footnote("1", p(r("one")))}${footnote("2", p(r("two")))}${footnote("3", p(r("three")))}")])?)?
+    assert inner.json.contains("\"on\": \"t2!A1\", \"mark\": \"2\"") && inner.json.contains("\"on\": \"t1!D1\", \"mark\": \"3\"") && inner.json.contains("\"on\": \"p1\", \"mark\": \"1\"")
+}
+
+test "a header and a note can refer to notes" {
+    let body = "${p("${r("a")}${to_foot("1")}")}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header1\"/></w:sectPr>"
+    let notes = "${footnote("1", p("${r("one")}${to_foot("2")}"))}${footnote("2", p("${r("two")}${to_foot("1")}${to_end("1")}"))}${footnote("3", p(r("three")))}"
+    assert_notes([("footnotes", notes), ("endnotes", endnote("1", p(r("end")))), ("header1", p("${r("top")}${to_foot("3")}"))], [(body, "a[^1] <!-- p1 -->\n[^1]: one[^3] <!-- footnotes.p1 -->\n[^3]: two[^1][^e1] <!-- footnotes.p2 -->\n[^e1]: end <!-- endnotes.p1, Word shows i, ii, iii -->\n<!-- page header, all pages -->\ntop[^2] <!-- header1.p1 -->\n[^2]: three <!-- footnotes.p3 -->\n")])?
+    assert_notes([("footnotes", "${footnote("1", p(to_foot("2")))}${footnote("2", p(to_foot("1")))}")], [(p(r("a")), "a <!-- p1 -->\n[^2]: [^1] <!-- footnotes.p1 -->\n[^1]: [^2] <!-- footnotes.p2 -->\n")])?
+    assert_notes([("footnotes", footnote("1", p("${r("me")}${to_foot("1")}")))], [(p(to_foot("1")), "[^1] <!-- p1 -->\n[^1]: me[^1] <!-- footnotes.p1 -->\n")])?
+}
+
+test "a note keeps its paragraphs, tables, links and fields" {
+    let table = table_with([row_of([p("${r("cell")}${to_comment("4")}")]), row_of([p(r("next"))])])
+    let inner = "${p("${link_to("r:id=\"own\"", r("map"))}${link_to("w:anchor=\"here\"", r("up"))}")}$table${p(field_with("PAGE", r("3")))}"
+    let body = "${p("${r("a")}${to_foot("1")}${link_to("w:anchor=\"there\"", r("down"))}")}${p("<w:bookmarkStart w:name=\"here\"/>${r("b")}")}"
+    let got = read_pages(noted(body, [("footnotes", "${footnote("1", inner)}${footnote("2", p("<w:bookmarkStart w:name=\"there\"/>${r("other")}"))}"), ("comments", comment("4", "why")), ("footnotes links", "<Relationship Id=\"own\" Type=\"urn:hyperlink\" Target=\"https://example.com/map\" TargetMode=\"External\"/>")])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a[^1][down](#footnotes.p5) <!-- p1 -->\n[^1]: [map](https://example.com/map)[up](#p2) <!-- footnotes.p1 -->\n<!-- table footnotes.t1, all 2 rows -->\n| cell |\n| --- |\n| next |\n\n[^1]: 3 <!-- footnotes.p4, field PAGE -->\n<!-- comment on footnotes.t1!A1 by Ana, 2026-05-02: why -->\nb <!-- p2 -->\n[^2]: other <!-- footnotes.p5, nothing refers to it -->\n")
+}
+
+test "a note that holds only a table has a line with its mark" {
+    let table = table_with([row_of([p(r("low"))]), row_of([p(r("high"))])])
+    let own = "<w:r><w:footnoteReference w:customMarkFollows=\"1\" w:id=\"1\"/><w:t>*</w:t></w:r>"
+    let file = noted("${p("${r("a")}$own")}${p(r("b"))}", [("footnotes", "${footnote("2", table)}${footnote("1", table)}")])?
+    let got = read_pages(file)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a[^1]* <!-- p1 -->\n[^1]: <!-- label \"*\" -->\n<!-- table footnotes.t2, all 2 rows -->\n| low |\n| --- |\n| high |\n\nb <!-- p2 -->\n[^2]: <!-- nothing refers to it -->\n<!-- table footnotes.t1, all 2 rows -->\n| low |\n| --- |\n| high |\n")
+    assert got.json.contains("{\"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"label\": \"*\"},\n{\"at\": \"footnotes.t2\"")
+    let pieces = solstice.pieces(passages_of(file)?, ["--limit", "1"])?
+    std.r#test.assert_eq("the line stays with its table", pieces.filter({ text => text.contains("[^2]: <!-- nothing refers to it -->\n<!-- table footnotes.t1") }).len(), 1)
+    std.r#test.assert_eq("and prints once", pieces.filter({ text => text.contains("nothing refers to it") }).len(), 1)
+}
+
+test "text beside the notes of its part is named" {
+    let table = table_with([row_of([p(r("low"))])])
+    let got = read_pages(noted(p("${r("a")}${to_foot("1")}"), [("footnotes", "${p(r("loose"))}${footnote("1", p(r("one")))}$table<w:sdt><w:sdtContent>${p(r("kept"))}</w:sdtContent></w:sdt>"), ("endnotes", p(r("alone"))), ("comments", "${p(r("gone"))}${comment("1", "why")}")])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p2 -->\n<!-- comment comments.p2 by Ana, 2026-05-02: why -->\n")
+    std.r#test.assert_eq_str("named", named_of(got.survey), "footnotes.xml w:p 2 9, footnotes.xml w:tbl 1 3, endnotes.xml w:p 1 5, comments.xml w:p 1 4")
+}
+
+test "a mark in a reading aid is kept" {
+    let ruby = "<w:r><w:ruby><w:rt>${r("kai")}${to_foot("1")}</w:rt><w:rubyBase>${r("sea")}</w:rubyBase></w:ruby></w:r>"
+    assert_notes([("footnotes", footnote("1", p(r("one"))))], [(p("${r("a")}$ruby"), "a[^1]sea <!-- p1, reading \"kai\" over \"sea\" -->\n[^1]: one <!-- footnotes.p1 -->\n")])?
+}
+
+test "a mark of its own is a label, and the numbers go on without it" {
+    let own = "<w:r><w:footnoteReference w:customMarkFollows=\"1\" w:id=\"1\"/><w:t>*</w:t></w:r>"
+    let got = read_pages(noted(p("${r("a")}$own${to_foot("2")}"), [("footnotes", "${footnote("1", "${p(r("one"))}${p(r("more"))}")}${footnote("2", p(r("two")))}")])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a[^1]*[^2] <!-- p1 -->\n[^1]: one <!-- footnotes.p1, label \"*\" -->\n[^1]: more <!-- footnotes.p2 -->\n[^2]: two <!-- footnotes.p3 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"a*\", \"notes\": [\"footnotes.p1\", \"footnotes.p3\"]},\n{\"at\": \"footnotes.p1\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"label\": \"*\", \"text\": \"one\"},\n{\"at\": \"footnotes.p2\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"text\": \"more\"},\n{\"at\": \"footnotes.p3\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"2\", \"text\": \"two\"}")
+}
+
+test "a remark says how Word numbers the notes" {
+    let settings = "<w:footnotePr><w:numStart w:val=\"4\"/></w:footnotePr><w:endnotePr><w:numFmt w:val=\"decimal\"/></w:endnotePr>"
+    let body = std.text.join([
+        p("${to_foot("1")}${to_end("1")}<w:pPr><w:sectPr><w:footnotePr><w:numRestart w:val=\"eachPage\"/></w:footnotePr></w:sectPr></w:pPr>"),
+        p("${to_foot("2")}${to_foot("3")}<w:pPr><w:sectPr><w:footnotePr><w:numFmt w:val=\"chicago\"/><w:numStart w:val=\"1\"/><w:numRestart w:val=\"eachSect\"/></w:footnotePr></w:sectPr></w:pPr>"),
+        p("${to_foot("4")}${to_end("2")}"), "<w:sectPr><w:endnotePr><w:numStart w:val=\"9, hidden\"/><w:numFmt w:val=\"ganada\"/></w:endnotePr></w:sectPr>",
+    ], "")
+    let notes = std.text.join([footnote("$n", p(r("n$n"))) for n in 1..5u64], "")
+    assert_notes([("footnotes", notes), ("endnotes", "${endnote("1", p(r("e1")))}${endnote("2", p(r("e2")))}"), ("settings", settings)], [(body, "[^1][^e1] <!-- p1 -->\n[^1]: n1 <!-- footnotes.p1, Word restarts the numbers on each page, Word starts at 4 -->\n[^e1]: e1 <!-- endnotes.p1 -->\n[^2][^3] <!-- p2 -->\n[^2]: n2 <!-- footnotes.p2, Word restarts the numbers in each section, Word starts at 1, Word shows *, †, ‡ -->\n[^3]: n3 <!-- footnotes.p3 -->\n[^4][^e2] <!-- p3 -->\n[^4]: n4 <!-- footnotes.p4, Word no longer restarts the numbers, Word starts at 4, Word shows 1, 2, 3 -->\n[^e2]: e2 <!-- endnotes.p2, Word shows them as ganada -->\n")])?
+}
+
+test "odd notes are printed or named" {
+    let line = "<w:footnote w:type=\"separator\" w:id=\"0\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
+    let words = "<w:footnote w:type=\"continuationNotice\" w:id=\"9\">${p(r("over"))}</w:footnote>"
+    let cases: Vec<(str, str, str, str)> = [
+        ("the first note with an id counts", "${footnote("1", p(r("one")))}${footnote("1", p(r("again")))}", "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n[^2]: again <!-- footnotes.p2, nothing refers to it -->\n", ""),
+        ("there is no such note", footnote("2", p(r("two"))), "a <!-- p1 -->\n[^1]: two <!-- footnotes.p1, nothing refers to it -->\n", "document.xml w:footnoteReference 1 0"),
+        ("a note without paragraphs", footnote("1", ""), "a <!-- p1 -->\n", "document.xml w:footnoteReference 1 0"),
+        ("a line above the notes", "$line${footnote("1", p(r("one")))}", "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p2 -->\n", ""),
+        ("words above the notes", "$words${footnote("1", p(r("one")))}", "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p2 -->\n", "footnotes.xml w:footnote 1 4"),
+        ("a mark of a separator", line.replace("\"0\"", "\"1\""), "a <!-- p1 -->\n", "document.xml w:footnoteReference 1 0"),
+        ("a note without an id", "<w:footnote>${p(r("lost"))}</w:footnote>", "a <!-- p1 -->\n[^1]: lost <!-- footnotes.p1, nothing refers to it -->\n", "document.xml w:footnoteReference 1 0"),
+    ]
+    for (label, notes, want, names) in cases {
+        let got = read_pages(noted(p("${r("a")}${to_foot("1")}"), [("footnotes", notes.clone())])?)?
+        std.r#test.assert_eq_str(label, got.markdown, want)
+        std.r#test.assert_eq_str("$label, what is named", named_of(got.survey), names)
+    }
+}
+
+test "a comment has an author, a date, the words it is about, and its replies" {
+    let comments = std.text.join([comment("1", "why"), comment("2", "so"), comment("3", "ok"), comment("4", "lost"), comment("5", "left"), comment("6", "right"), "<w:comment w:id=\"7\">${p(r("bare"))}</w:comment>"], "")
+    let threads = "${thread("1", "", "w15:done=\"1\"")}${thread("2", "1", "")}${thread("3", "2", "")}${thread("4", "99", "")}${thread("5", "6", "")}${thread("6", "5", "")}"
+    let body = "${p("${r("The ")}${from_here("1")}${from_here("2")}${r("low")}${to_here("1")}${to_here("2")}${to_comment("1")}${to_comment("2")}${to_comment("3")}${r(" tide")}")}${p("${r("b")}${to_comment("4")}${to_comment("5")}${to_comment("6")}${to_comment("7")}")}"
+    let got = read_pages(noted(body, [("comments", comments.clone()), ("threads", threads.clone())])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "Thelowtide <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"low\", resolved: why -->\n<!-- reply by Ana, 2026-05-02: so -->\n<!-- reply by Ana, 2026-05-02: ok -->\nb <!-- p2 -->\n<!-- comment on p2 by Ana, 2026-05-02: lost -->\n<!-- comment on p2 by Ana, 2026-05-02: left -->\n<!-- comment on p2 by Ana, 2026-05-02: right -->\n<!-- comment on p2: bare -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"Thelowtide\"},\n{\"type\": \"comment\", \"on\": \"p1\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"about\": \"low\", \"text\": \"why\", \"replies\": [{\"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"so\"}, {\"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"ok\"}], \"resolved\": true, \"edit\": false}\n{\"at\": \"p2\", \"type\": \"paragraph\", \"text\": \"b\"},\n{\"type\": \"comment\", \"on\": \"p2\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"lost\", \"edit\": false},\n{\"type\": \"comment\", \"on\": \"p2\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"left\", \"edit\": false},\n{\"type\": \"comment\", \"on\": \"p2\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"right\", \"edit\": false},\n{\"type\": \"comment\", \"on\": \"p2\", \"text\": \"bare\", \"edit\": false}")
+    std.r#test.assert_eq_str("holds", holds_of(got.survey), "5 comments, 2 replies")
+    std.r#test.assert_eq_str("named", named_of(got.survey), "")
+    let other_case = read_pages(noted(body, [("comments", comments), ("threads", threads.replace("\"P", "\"p"))])?)?
+    std.r#test.assert_eq_str("ids in another case", other_case.json, got.json)
+}
+
+test "a comment is about the words of its range" {
+    let note: Vec<(str, str)> = [("comments", comment("1", "why"))]
+    let long = std.text.join(["tide" for _ in 0..60u64], " ")
+    let solid = std.text.join(["\u{6f6e}" for _ in 0..300u64], "")
+    let start = from_here("1")
+    let end = "${to_here("1")}${to_comment("1")}"
+    assert_notes(note, [
+        ("${p("${r("a ")}$start${r("b")}")}${p(r("c"))}${p("${r("d")}$end${r("e")}")}", "ab <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"b c d\": why -->\nc <!-- p2 -->\nde <!-- p3 -->\n"),
+        ("${table_with([row_of([p(r("a")), p("$start${r("b")}")])])}${p("${r("c")}$end")}", "<!-- table t1, all 1 row -->\n| a | b |\n| --- | --- |\n<!-- comment on t1!B1 by Ana, 2026-05-02, on \"b c\": why -->\nc <!-- p3 -->\n"),
+        ("${p(r("a"))}$start${p(r("b"))}${to_here("1")}${p(to_comment("1"))}", "a <!-- p1 -->\nb <!-- p2 -->\n<!-- comment on p2 by Ana, 2026-05-02, on \"b\": why -->\n<!-- p3 -->\n"),
+        ("${p(r("a"))}$start$end", "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),
+        (p("$start${r("a")}${to_comment("1")}${r("b")}"), "ab <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"a\": why -->\n"),
+        (p("$start${r("a")}${box("${p(r("in"))}${p(to_here("1"))}")}${r("b")}"), "ab <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),
+        (p("$start${r("a")}<w:del><w:r><w:delText>gone</w:delText></w:r></w:del>${copies("x", "y")}<w:r><w:tab/></w:r>${field_with("PAGE", r("3"))}$end"), "ax	3 <!-- p1, field PAGE \"3\" -->\n<!-- comment on p1 by Ana, 2026-05-02, on \"ax	3\": why -->\n"),
+        (p("$start${r(long)}$end"), "$long <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on text that starts with \"${long[..199]}\": why -->\n"),
+        (p("$start${r(solid)}$end"), "$solid <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02, on text that starts with \"${solid[..600]}\": why -->\n"),
+        (p("${r("a")}$end${to_comment("8")}"), "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n"),
+        (p(r("a")), "a <!-- p1 -->\n<!-- comment comments.p1 by Ana, 2026-05-02: why -->\n"),
+    ])?
+    assert_notes([("comments", "${comment("1", "why")}${comment("1", "again")}")], [(p("${r("a")}$end"), "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n<!-- comment on p1 by Ana, 2026-05-02: again -->\n")])?
+    assert_notes([("comments", comment("1", "why")), ("footnotes", footnote("1", p("$start${r("one")}$end")))], [(p("${r("a")}${to_foot("1")}"), "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n<!-- comment on footnotes.p1 by Ana, 2026-05-02, on \"one\": why -->\n")])?
+}
+
+test "a comment keeps the text of its paragraphs and names its links" {
+    let inner = "${p("${r("one")}${link_to("r:id=\"own\"", r("map"))}")}${table_with([row_of([p(r("x")), p(r("y"))])])}${p(field_with("PAGE", r("3")))}"
+    let got = read_pages(noted(p("${r("a")}${to_comment("1")}"), [("comments", "<w:comment w:id=\"1\" w:author=\"Ana -->\">$inner</w:comment>"), ("comments links", "<Relationship Id=\"own\" Type=\"urn:hyperlink\" Target=\"https://example.com/map\" TargetMode=\"External\"/>")])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a <!-- p1 -->\n<!-- comment on p1 by Ana --\\>: onemap x y 3 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"a\"},\n{\"type\": \"comment\", \"on\": \"p1\", \"author\": \"Ana -->\", \"text\": \"onemap\\nx\\ny\\n3\", \"edit\": false}")
+    std.r#test.assert_eq_str("named", named_of(got.survey), "comments.xml w:hyperlink 1 0, comments.xml w:instrText 1 4")
+}
+
+test "a comment names the lists and looks that its text loses" {
+    let heading = "<w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr>${r("top")}"
+    let ruby = "<w:r><w:ruby><w:rt>${r("kai")}</w:rt><w:rubyBase>${r("sea")}</w:rubyBase></w:ruby></w:r>"
+    let struck = "<w:r><w:rPr><w:strike/></w:rPr><w:t>old</w:t></w:r>"
+    let got = read_pages(noted(p("${r("a")}${to_comment("1")}"), [("comments", "<w:comment w:id=\"1\">${p(heading)}${p("$ruby$struck")}</w:comment>")])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "a <!-- p1 -->\n<!-- comment on p1: top seaold -->\n")
+    std.r#test.assert_eq_str("named", named_of(got.survey), "comments.xml w:p 1 0, comments.xml w:rt 1 3, comments.xml w:strike 1 0")
+    for u in got.survey.not_checked { std.r#test.assert_eq_str(u.element, u.reason, "Solstice prints the text of comments, not its lists and looks.") }
+    let styles = "<w:style w:type=\"character\" w:styleId=\"Gone\"><w:rPr><w:vanish/></w:rPr></w:style>"
+    let gone = "<w:r><w:rPr><w:rStyle w:val=\"Gone\"/></w:rPr><w:t>shy</w:t></w:r>"
+    let listed = "<w:pPr><w:outlineLvl w:val=\"0\"/><w:numPr><w:numId w:val=\"7\"/></w:numPr></w:pPr>${r("lost")}"
+    let more = read_pages(noted(p("${r("a")}${to_comment("1")}"), [("styles", styles), ("comments", "<w:comment w:id=\"1\">${paragraphs("1/0")}${p(listed)}${p(gone)}</w:comment>"), ("numbering", "${definition(0, levels("decimal:%1."))}${num(1, 0, "")}")])?)?
+    std.r#test.assert_eq_str("lists", more.markdown, "a <!-- p1 -->\n<!-- comment on p1: a lost shy -->\n")
+    std.r#test.assert_eq_str("lists are named", named_of(more.survey), "comments.xml w:p 2 0, comments.xml w:r 1 0")
+    for u in more.survey.not_checked { std.r#test.assert_eq_str(u.element, u.reason, "Solstice prints the text of comments, not its lists and looks.") }
+}
+
+priv fn passages_of(data: Vec<u8>) -> solstice.Invented fails { solstice.Fault } {
+    let file = solstice.open(data)?
+    let blocks = Blocks.new(file)?
+    let passages: Vec<solstice.Passage> = []
+    while blocks.next(file)? is .Some(passage) { passages.push(passage) }
+    solstice.Invented { format: .Word, survey: survey(file)?, passages }
+}
+
+test "notes can be chosen by their places, and a cut loses none" {
+    let table = table_with([row_of([p("${r("cell")}${to_foot("2")}")]), row_of([p(r("next"))])])
+    let body = "${p("${r("a")}${to_foot("3")}")}$table${p("${from_here("1")}${r("b")}${to_here("1")}${to_foot("1")}${to_foot("1")}")}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header1\"/></w:sectPr>"
+    let notes = "${footnote("1", "${p(r("one"))}${p(r("more"))}")}${footnote("2", p(r("two")))}${footnote("3", p(r("three")))}${footnote("4", "${p(r("four"))}${p(r("left"))}")}"
+    let file = passages_of(noted(body, [("footnotes", notes), ("endnotes", endnote("1", p(r("end")))), ("comments", "${comment("1", "why")}${comment("2", "alone")}"), ("header1", "${p(r("top"))}${p(r("page"))}")])?)?
+    let cases: Vec<(Vec<str>, str)> = [
+        (["--only", "footnotes.p3"], "<!-- the file holds: 1 table, 4 footnotes, 1 endnote, 2 comments, 1 header -->\n<!-- table t1, row 1 of 2 -->\n| cell[^2] |\n| --- |\n\n[^2]: two <!-- footnotes.p3 -->\n"),
+        (["--only", "header1.p2"], "<!-- the file holds: 1 table, 4 footnotes, 1 endnote, 2 comments, 1 header -->\npage <!-- header1.p2 -->\n"),
+        (["--only", "footnotes.p5:footnotes.p6"], "<!-- the file holds: 1 table, 4 footnotes, 1 endnote, 2 comments, 1 header -->\n[^4]: four <!-- footnotes.p5, nothing refers to it -->\n[^4]: left <!-- footnotes.p6 -->\n"),
+        (["--from", "footnotes.p5"], "<!-- the file holds: 1 table, 4 footnotes, 1 endnote, 2 comments, 1 header -->\n[^4]: four <!-- footnotes.p5, nothing refers to it -->\n[^4]: left <!-- footnotes.p6 -->\n[^e1]: end <!-- endnotes.p1, nothing refers to it -->\n<!-- comment comments.p2 by Ana, 2026-05-02: alone -->\n"),
+        (["--from", "header1.p2"], "<!-- the file holds: 1 table, 4 footnotes, 1 endnote, 2 comments, 1 header -->\npage <!-- header1.p2 -->\n[^4]: four <!-- footnotes.p5, nothing refers to it -->\n[^4]: left <!-- footnotes.p6 -->\n[^e1]: end <!-- endnotes.p1, nothing refers to it -->\n<!-- comment comments.p2 by Ana, 2026-05-02: alone -->\n"),
+    ]
+    for (args, want) in cases {
+        let text = solstice.text_with(file, args)?
+        std.r#test.assert_eq_str(args[1], text[std.text.find(text, "\n")? + 1..], want)
+    }
+    let whole = solstice.block_lines(solstice.text_with(file, ["--json", "--limit", "0"])?)
+    for limit in ["120", "200", "300", "600"] {
+        let got: Vec<str> = []
+        for piece in solstice.pieces(file, ["--json", "--limit", limit.clone()])? {
+            for line in solstice.block_lines(piece) {
+                if !(solstice.is_opener(line) && got.contains(line)) { got.push(line.clone()) }
+            }
+        }
+        std.r#test.assert_eq_str("--limit $limit", std.text.join(got, "\n"), std.text.join(whole, "\n"))
+    }
+}

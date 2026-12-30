@@ -109,6 +109,8 @@ test "JSON keeps control characters as exact text" {
 
 test "every other block has its type and fields" {
     check_body(.Note { mark: Mark { is_endnote: true, number: 2 }, on: on_p2(), paragraph: words("a") }, "{\"type\": \"endnote\", \"on\": \"p2\", \"mark\": \"e2\", \"text\": \"a\"}")?
+    check_body(.Note { mark: Mark { number: 1 }, paragraph: words("a"), remark: "nothing refers to it" }, "{\"type\": \"footnote\", \"mark\": \"1\", \"remark\": \"nothing refers to it\", \"text\": \"a\"}")?
+    check_body(.Comment { about: "tide", is_about_cut: true, text: "a" }, "{\"type\": \"comment\", \"about\": \"tide\", \"about_cut\": true, \"text\": \"a\", \"edit\": false}")?
     check_body(.Comment { text: "a", is_resolved: true, replies: [Reply { author: "Ben", text: "b" }] }, "{\"type\": \"comment\", \"text\": \"a\", \"replies\": [{\"author\": \"Ben\", \"text\": \"b\"}], \"resolved\": true, \"edit\": false}")?
     for (kind, name) in [(ChangeKind.Insertion, "insertion"), (.Deletion, "deletion"), (.Move, "move"), (.Formatting, "formatting")] { check_body(.Change { kind, text: "\n" }, "{\"type\": \"change\", \"kind\": \"$name\", \"text\": \"\\n\", \"edit\": false}")? }
     check_body(.Change { kind: .Deletion, is_paragraph_end: true }, "{\"type\": \"change\", \"kind\": \"deletion\", \"paragraph_end\": true, \"edit\": false}")?

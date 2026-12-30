@@ -1,25 +1,231 @@
 namespace solstice.word
 
-const NOTE_REASON: str = "Solstice does not read footnotes and endnotes in Word files yet."
-const COMMENT_REASON: str = "Solstice does not read comments in Word files yet."
+const MISSING_REASON: str = "The file does not have the note that this mark refers to."
+const SEPARATOR_REASON: str = "Solstice does not print the lines that Word puts between the text and its notes."
 
-struct Notes {}
+/// The part of the story among those that were scanned, and what it holds. `next` is its next note or comment in the index.
+@derive(Copy)
+struct Notes { part: u64, kind: Option<NoteKind>, next: u64, count: u64 = 0, replies: u64 = 0 }
 
-fn Notes.new(_: solstice.Opened, _: u64) -> Notes fails { solstice.Fault } { Notes {} }
+fn Notes.new(x: NoteIndex, part: u64) -> Notes {
+    let next = x.items.find_index({ i => i.part == part }) ?? x.items.len()
+    let count = [i.at for i in x.items if i.part == part && !i.is_separator && !i.is_reply].len()
+    let replies = [i.at for i in x.items if i.part == part && i.is_reply].len()
+    Notes { part, kind: x.parts[part].kind, next, count, replies }
+}
 
-fn Notes.held(_: Notes) -> Vec<solstice.Held> { [] }
+fn Notes.held(n: Notes) -> Vec<solstice.Held> {
+    let .Some(kind) = n.kind else { return [] }
+    let one = match kind {
+        .Footnote => "footnote",
+        .Endnote => "endnote",
+        .Comment => "comment",
+    }
+    [solstice.Held { one, many: "${one}s", count: n.count }, solstice.Held { one: "reply", many: "replies", count: n.replies }]
+}
+
+fn ReadStory.in_comment(s: ReadStory) -> bool { s.notes.kind is .Some(.Comment) }
 
 /// Reads the mark of a footnote, endnote or comment, or an end of the text that a comment is about.
 fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
-    let is_comment = meaning_of(s.reader.tag()) is .CommentMark || s.reader.tag().local == "annotationRef"
-    s.leave_out(if is_comment { COMMENT_REASON } else { NOTE_REASON })?
+    let tag = s.reader.tag()
+    let kind: Option<NoteKind> = match tag.local {
+        "footnoteReference" => .Some(.Footnote),
+        "endnoteReference" => .Some(.Endnote),
+        "commentReference" => .Some(.Comment),
+        _ => .None,
+    }
+    if kind is .Some(k) {
+        let .Some(item) = s.index.notes.found.get_cloned((k, tag.attr(.Word, "id").to_owned())) else { return s.leave_out(MISSING_REASON)? }
+        if !(k is .Comment) && !s.in_comment() {
+            let at = s.reader.span().start
+            let field = s.map.advance_to(at, s.scope)
+            s.draft.fragments.push(Fragment { wraps: s.wraps_at(at, field), inline: .NoteMark { mark: s.index.notes.items[item].mark(), at: s.index.first_place(item) } })
+        }
+    }
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
 }
 
-/// How the part with this root element is read, or None when it holds no notes or comments.
-fn note_part(root: str) -> Option<solstice.PartRole> {
-    match root {
-        "footnotes" | "endnotes" => .Some(.Named(NOTE_REASON)),
-        "comments" => .Some(.Named(COMMENT_REASON)),
-        _ => .None,
+/// Reads a whole footnote, endnote or comment into the index, which prints it later.
+fn ReadStory.read_item(mut s: ReadStory) fails { solstice.Fault } {
+    let at = s.reader.span().start
+    while s.notes.next < s.index.notes.items.len() && s.index.notes.items[s.notes.next].part == s.notes.part && s.index.notes.items[s.notes.next].at < at { s.notes.next += 1 }
+    let i = s.notes.next
+    if i == s.index.notes.items.len() || s.index.notes.items[i].part != s.notes.part || s.index.notes.items[i].at != at || s.draft.number > 0 { return s.leave_out(PLACE_REASON)? }
+    if s.index.notes.items[i].is_separator { return s.leave_separator()? }
+    s.count_bytes(256 + s.index.notes.items[i].author.len() + s.index.notes.items[i].date.len() + s.index.notes.items[i].about.len())?
+    s.scope = at
+    let depth = s.reader.depth()
+    while s.read_block(depth)? {}
+    s.scope = 0
+    let texts: Vec<str> = []
+    while s.queue.pop_front() is .Some(passage) {
+        if s.in_comment() { add_texts(passage.block, mut texts) } else { s.index.notes.items[i].blocks.push_back(passage.block) }
+        s.index.notes.items[i].after.append_move(passage.after)
+    }
+    s.index.notes.items[i].text = std.text.join(texts, "\n")
+}
+
+priv fn add_texts(b: solstice.Block, mut out: Vec<str>) {
+    if b.body is .Paragraph(p) { out.push(solstice.plain_text(p.content)) }
+    if b.body is .Row(cells) && cells is .Blocks(list) {
+        for cell in list {
+            for inner in cell.1 { add_texts(inner, mut out) }
+        }
+    }
+}
+
+/// Names a separator only when it holds more than its line.
+fn ReadStory.leave_separator(mut s: ReadStory) fails { solstice.Fault } {
+    let element = s.element()
+    let depth = s.reader.depth()
+    let count = solstice.TextCount.new(true)
+    let has_more = false
+    while true {
+        let event = s.next()?
+        count.add(event)
+        if event is .Close && s.reader.depth() == depth { break }
+        if event is .Open { has_more = has_more || meaning_of(s.reader.tag()) is .Drawn || meaning_of(s.reader.tag()) is .Character && !s.reader.inside(1, .Word, "tabs") }
+    }
+    if has_more || count.characters > 0 { s.survey.name(s.part, element, count.characters, SEPARATOR_REASON) }
+}
+
+fn NoteItem.mark(i: NoteItem) -> solstice.Mark { solstice.Mark { is_endnote: i.kind is .Endnote, number: i.number } }
+
+fn Index.place(x: Index, part: u64, number: u64) -> solstice.Place { solstice.Place { section: x.sections[part].clone(), spot: .Paragraph(number) } }
+
+fn Index.first_place(x: Index, item: u64) -> solstice.Place { x.place(x.notes.items[item].part, x.notes.items[item].first) }
+
+/// The homes at these paragraphs, as places in `homes`.
+priv fn homes_in(homes: Vec<Home>, first: u64, last: u64) -> (u64, u64) {
+    let from = homes.view_of().partition_point({ h => h.number < first })
+    let to = from
+    while to < homes.len() && homes[to].number <= last { to += 1 }
+    (from, to)
+}
+
+/// Says which cell holds these paragraphs of a part. The innermost cell comes first and stays.
+fn NoteIndex.set_cell(mut x: NoteIndex, part: u64, first: u64, last: u64, cell: solstice.Place) {
+    for is_comment in [false, true] {
+        let (from, to) = homes_in(if is_comment { x.parts[part].comments } else { x.parts[part].notes }, first, last)
+        for at in from..to {
+            let item = if is_comment { x.parts[part].comments[at].item } else { x.parts[part].notes[at].item }
+            if x.items[item].on is .None { x.items[item].on = .Some(cell.clone()) }
+        }
+    }
+}
+
+/// Takes the notes and then the comments that the part refers to up to the paragraph `number`, and that are not printed yet.
+fn Index.take(mut x: Index, part: u64, number: u64) -> Vec<solstice.Block> {
+    let found: Vec<u64> = []
+    let homes = std.mem.replace(mut x.notes.parts[part], NoteHomes {})
+    while homes.next_note < homes.notes.len() && homes.notes[homes.next_note].number <= number {
+        found.push(homes.notes[homes.next_note].item)
+        homes.next_note += 1
+    }
+    while homes.next_comment < homes.comments.len() && homes.comments[homes.next_comment].number <= number {
+        found.push(homes.comments[homes.next_comment].item)
+        homes.next_comment += 1
+    }
+    x.notes.parts[part] = homes
+    x.printed(found)
+}
+
+priv fn Index.referred_by(x: Index, item: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    x.add_homes(item, mut out)
+    for reply in x.notes.items[item].replies { x.add_homes(reply, mut out) }
+    out
+}
+
+priv fn Index.add_homes(x: Index, i: u64, mut out: Vec<u64>) {
+    let item: view NoteItem = x.notes.items[i]
+    let homes: view NoteHomes = x.notes.parts[item.part]
+    let (from, to) = homes_in(homes.notes, item.first, item.last)
+    for at in from..to { out.push(homes.notes[at].item) }
+    let (start, end) = homes_in(homes.comments, item.first, item.last)
+    for at in start..end { out.push(homes.comments[at].item) }
+}
+
+/// Each one is followed by those that its own text refers to. A file can chain thousands of them, so this does not recurse.
+priv fn Index.printed(mut x: Index, items: Vec<u64>) -> Vec<solstice.Block> {
+    let out: Vec<solstice.Block> = []
+    let left = items.clone()
+    left.reverse()
+    while (try left.pop()).ok() is .Some(i) {
+        if x.notes.items[i].is_printed { continue }
+        out.append_move(x.blocks_of(i))
+        let more = x.referred_by(i)
+        more.reverse()
+        left.append_move(more)
+    }
+    out
+}
+
+priv fn Index.blocks_of(mut x: Index, i: u64) -> Vec<solstice.Block> {
+    x.notes.items[i].is_printed = true
+    let on = x.notes.items[i].on.clone()
+    if on is .None && x.notes.items[i].home is .Some(home) { on = .Some(x.place(home.0, home.1)) }
+    let after = std.mem.take(mut x.notes.items[i].after)
+    let out: Vec<solstice.Block> = []
+    if x.notes.items[i].kind is .Comment {
+        let replies: Vec<solstice.Reply> = []
+        for reply in x.notes.items[i].replies.clone() {
+            replies.push(x.notes.items[reply].reply())
+            after.append_move(std.mem.take(mut x.notes.items[reply].after))
+        }
+        let solstice.Reply { author, date, text } = x.notes.items[i].reply()
+        out.push(solstice.Block { body: .Comment { on, author, date, about: x.notes.items[i].about.clone(), is_about_cut: x.notes.items[i].is_about_cut, text, replies, is_resolved: x.notes.items[i].is_resolved } })
+    } else {
+        out = x.notes.items[i].note_blocks(on)
+    }
+    out.append_move(after)
+    out
+}
+
+/// The comment itself as a reply. Its text is given only once.
+priv fn NoteItem.reply(mut i: NoteItem) -> solstice.Reply { solstice.Reply { author: i.author.clone(), date: i.date.clone(), text: std.mem.take(mut i.text) } }
+
+/// The mark is on every paragraph of the note, and its label and remark are on the first one. A note that holds only tables gets a block for its mark.
+priv fn NoteItem.note_blocks(mut i: NoteItem, on: Option<solstice.Place>) -> Vec<solstice.Block> {
+    let out: Vec<solstice.Block> = []
+    let mark = i.mark()
+    while i.blocks.pop_front() is .Some(block) {
+        let .Paragraph(p) = block.body else {
+            out.push(block)
+            continue
+        }
+        let label = std.mem.take(mut i.label)
+        let paragraph = solstice.Paragraph { label: if label == "" { p.label.clone() } else { label }, ..p.clone() }
+        out.push(solstice.Block { at: block.at.clone(), is_searched: block.is_searched, body: .Note { mark, on: on.clone(), paragraph, remark: std.mem.take(mut i.remark) } })
+    }
+    if out.is_empty() || out.any({ b => b.body is .Note { .. } }) { return out }
+    let all: Vec<solstice.Block> = [solstice.Block { body: .Note { mark, on: on.clone(), paragraph: solstice.Paragraph { label: std.mem.take(mut i.label) }, remark: std.mem.take(mut i.remark) } }]
+    all.append_move(out)
+    all
+}
+
+/// What no paragraph printed, in the order of the parts. A note is a passage for each of its blocks, so that a cut can fall between them.
+fn Index.rest(mut x: Index) -> std.VecDeque<solstice.Passage> {
+    let out: std.VecDeque<solstice.Passage> = std.VecDeque.new()
+    for i in 0..x.notes.items.len() {
+        if x.notes.items[i].is_printed || x.notes.items[i].is_separator || x.notes.items[i].is_reply { continue }
+        let blocks = x.blocks_of(i)
+        if blocks.is_empty() { continue }
+        if x.notes.items[i].kind is .Comment && x.notes.items[i].has_paragraphs() { blocks[0].at = .Some(x.first_place(i)) }
+        let after = x.printed(x.referred_by(i))
+        let last = blocks.len() - 1
+        for at in 0..last { out.push_back(solstice.Passage { block: std.mem.replace(mut blocks[at], solstice.Block { body: .Row(.Blocks([])) }) }) }
+        out.push_back(solstice.Passage { block: blocks[last].clone(), after })
+    }
+    out
+}
+
+/// How a part of Word 2013 or later that only goes with comments is read. Their authors and dates are in the comments themselves.
+fn is_comment_data(root: solstice.Root) -> bool {
+    match root.space {
+        .Word15 | .Other => root.local == "commentsEx" || root.local == "commentsIds" || root.local == "commentsExtensible" || root.local == "people",
+        _ => false,
     }
 }
