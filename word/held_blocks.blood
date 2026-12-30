@@ -159,13 +159,16 @@ priv fn refuse_blocks(mut d: solstice.Description, v: solstice.Value, rule: Text
     let .Some(first) = items.find_index({ item => held_block(d, item) is .Some(_) }) else { return false }
     let kind = held_block(d, items[first]) ?? ""
     let message = "A ${rule.noun} cannot hold ${if kind == "image" { "an" } else { "a" }} ${block_name(kind)}."
-    if rule.splits && split_items(d, v, rule) is .Some((json, more)) {
-        d.mistake(v, .BadValue, message, "$SPLIT_BLOCKS$json.$more")
+    if rule.splits && split_items(d, v, rule, false) is .Some((json, more)) {
+        let stars: Vec<str> = []
+        for item in items { if d.string(item) is .Some(text) && holds_image(text) { stars.append_move(unclear_stars(text)) } }
+        let (kept, rest) = split_items(d, v, rule, true) ?? (json.clone(), more.clone())
+        d.mistake(v, .BadValue, message, both_readings(stars, "$SPLIT_BLOCKS$json.$more", "$SPLIT_BLOCKS$kept.$rest"))
         return true
     }
     let lost: Vec<Lost> = []
     let is_short = is_short_text(d, items)
-    let pieces = copied_pieces(d, items, TextRule { splits: false, ..rule.clone() }, mut lost)
+    let pieces = copied_pieces(d, items, TextRule { splits: false, ..rule.clone() }, false, mut lost)
     let rest = if is_short { without_blocks(pieces, rule, NO_NEIGHBOURS, mut lost) } else { [p.clone() for p in pieces if p.block is .None] }
     let shown: Option<str> = if is_short { fitting(text_json(rest), MAX_FIXED) } else { .None }
     let kept = if rest.is_empty() { "$NOTHING_LEFT${rule.empty}" } else if shown is .Some(json) { "Write the rest of the text like this: $json." } else { "Keep the rest of the text here." }
@@ -184,7 +187,7 @@ priv fn is_short_text(d: solstice.Description, items: Vec<solstice.Value>) -> bo
 priv struct Written { before: str = "", after: str = "", is_sealed: bool = false }
 
 /// `items` as pieces that keep the JSON they are written in. Strings with Markdown images are corrected where the text can be split.
-priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule: TextRule, mut lost: Vec<Lost>) -> Vec<Chunk> {
+priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule: TextRule, keeps_stars: bool, mut lost: Vec<Lost>) -> Vec<Chunk> {
     let all: Vec<Chunk> = []
     let hints = SPAN_SHAPE.hints
     for item in items {
@@ -197,7 +200,7 @@ priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule:
         if string is .Some(written) {
             let text = written.replace("\r\n", "\n")
             let own = Chunk { span: Span { text: text.clone() }, plain: true, ..piece }
-            if rule.splits && holds_image(text) { all.append_move(corrected(own, text, rule, Line { start: false }, mut lost)) } else { all.push(Chunk { written: .Some(Written {}), ..own }) }
+            if rule.splits && holds_image(text) { all.append_move(corrected(Chunk { keeps_stars, ..own }, text, rule, Line { start: false }, mut lost)) } else { all.push(Chunk { written: .Some(Written {}), ..own }) }
             continue
         }
         let raw = d.raw(item)
@@ -215,11 +218,11 @@ priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule:
 }
 
 /// The blocks for a paragraph whose list `v` holds images or other blocks, and what else to do.
-priv fn split_items(d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<(str, str)> {
+priv fn split_items(d: solstice.Description, v: solstice.Value, rule: TextRule, keeps_stars: bool) -> Option<(str, str)> {
     let items = flat_items(d, v)
     if !is_short_text(d, items) { return .None }
     let lost: Vec<Lost> = []
-    let parts = split_pieces(copied_pieces(d, items, rule, mut lost), rule)
+    let parts = split_pieces(copied_pieces(d, items, rule, keeps_stars, mut lost), rule)
     for part in parts { if part is .Paragraph(pieces) && !passes([p.clone() for p in pieces if p.written is .None], rule, Line { start: false }, false) { return .None } }
     .Some((fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?, "${what_else(d, pieces_of(parts), lost, true)}${image_advice(parts)}"))
 }

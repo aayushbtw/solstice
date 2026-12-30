@@ -30,6 +30,8 @@ const RTL_SCRIPTS: str = " adlm arab aran armi avst chrs cprt elym gara hatr heb
 const RTL_LANGUAGES: str = " aao abh abv acm acq acw acx adf ae aeb aec aee aeq afb aib aii aij aiq ajp ajt aju amw apc apd ar ara arb arc arq ars ary arz ask atn auj auz avd ave avl ayh ayl ayn ayp azb bal bcc bdz bej bft bgn bgp bhe bhm bhn bjf bjm bqi brh brk bsh bsk chg cja ckb cld clh czk dcc def deh dgl div dmk dml dv ecy esh fa fas fay faz fia fub gbz ggg gha ghr gig gjk gju glh glk grr gwc gwf gwt gzi hac haz hbo he heb hkh hnd hno hoh hrt hrz hss huy isk itk iw jad jat jbe jbn jdg ji jnd jog jpa jpr jrb jye kas kbu kby kcy kfm khw klj kmz kqd ks ktl kvx kxp kzh lad lah lhs lki lrc lrk lrl lsa lsd lss luv luz mby mde mey mfa mfi mhj mid mki mnj mve mvy myz mzb mzn nli nlm nqo ntz nyq oar obm odk omy oru ota otk oui pal pbt pbu per pes pgd phl phn phr phv plk pmu pnb prc prd prs prx ps psh psi pst pus qxq rdb rhg rmt sam sbn scl sd sdb sdf sdg sdh sds sgl sgr sgy shd shm shu shv siy siz skr smp smy snd sog sqo sqt srh srz ssh sts swb syc syn syr tjo tks tmr tov tra trg trm trw ug uig ur urd ush uzs vaf vgr vmh wbk wne wni wsv xco xhe xka xkc xkj xkp xld xly xmn xmr xna xpr xsa xsd xvi ydd ydg yhd yi yid yih yud zba zdj zrp zum "
 const RTL_REGIONS: str = " az-iq az-ir ha-cm ha-sd kk-af kk-cn kk-ir kk-mn ku-iq ku-ir ku-lb ky-cn ms-cc pa-pk tg-pk uz-af "
 const LTR_REGIONS: str = " mey-sn sd-in ug-kz ug-mn "
+// Other codes that CLDR gives for the languages in the two lists above.
+const SAME_LANGUAGES: Vec<(str, str)> = [("aze", "az"), ("azj", "az"), ("hau", "ha"), ("kaz", "kk"), ("kir", "ky"), ("kmr", "ku"), ("kur", "ku"), ("may", "ms"), ("msa", "ms"), ("pan", "pa"), ("snd", "sd"), ("tgk", "tg"), ("uig", "ug"), ("uzb", "uz"), ("uzn", "uz"), ("zsm", "ms")]
 
 @derive(Copy, Eq)
 pub enum Theme { Clean, Classic }
@@ -438,7 +440,7 @@ priv fn read_language(mut d: solstice.Description, o: solstice.Object) -> Option
         d.mistake(v, .BadValue, "${d.subject(v)} must be a language tag, not $written.", such_as)
         return .None
     }
-    let place = " $language-$area "
+    let place = " ${[same.1.clone() for same in SAME_LANGUAGES if same.0 == language].get_cloned(0) ?? language.clone()}-$area "
     let runs_left = if script == "" { RTL_REGIONS.contains(place) || RTL_LANGUAGES.contains(" $language ") && !LTR_REGIONS.contains(place) } else { RTL_SCRIPTS.contains(" $script ") }
     if runs_left {
         let latin = if area == "" { "$language-Latn" } else { "$language-Latn-${area.upper()}" }

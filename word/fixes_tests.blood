@@ -82,6 +82,11 @@ const WRONG_TEXTS: Vec<str> = [
     r##"["north:", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "„wall“", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "gate"]"##,
     r##""\"north\"![gate](photos/gate.png)wall""##,
     r##"["north ![gate](photos/gate.png)", ".wall"]"##,
+    r#"[{"text": "north", "code": "wall"}]"#, r#"[{"bold": "north", "text": "wall"}]"#, r#"[{"bold": "north", "code": "wall"}]"#, r#"[{"text": "north", "bold": "wall", "italic": "gate"}]"#,
+    r#""north(**wall,**gate)""#, r#""north/**wall/** gate""#, r#""**/north**/""#, r#""**north/**wall""#, r#""**north:**wall **gate**""#, r#""**.north,**.wall""#,
+    r#"["north ", "(**wall,**gate)"]"#, r#"["north ", {"text": "wall", "bold": true}, " (**gate,**dry)"]"#, r##""# north\n- (**wall,**gate)\n- **dry**""##, r#""north\n\n(**wall,**gate)""#, r#""> north (**wall,**gate)""#,
+    r#""north (**wall,**gate)\n```\ndry\n```""#, r##"["north ", "(**wall,**gate) ![dry](photos/gate.png)"]"##, r##"["(**wall,**gate) ![dry](photos/gate.png)", {"type": "image", "path": "photos/wall.png", "alt": "north"}]"##,
+    r#""[north](https://example.com/one) (**wall,**gate)""#, r#""“**.north”, “**.wall”""#, r#"["Page ", "**1,**north"]"#, r#""1. (**north,**wall)""#,
 ]
 
 const LIST_PLACES: Vec<(str, str)> = [
@@ -93,14 +98,18 @@ const WRONG_ITEMS: Vec<str> = [
     r#"["3. north", "4. wall"]"#, r#"["1. north", "2. wall"]"#, r#"["1. north", "5. wall"]"#, r#"["1. north", "gate", "7. wall"]"#, r#"["- 3. **north**\n- 4. wall", "5. gate"]"#, r#"["**3.** north", "**4.** wall"]"#,
     r#"[["3. ", {"text": "north", "bold": true}], "4. wall"]"#, r#"[["7. north ", {"text": "wall", "bold": true}], "gate"]"#, r#"[{"text": "3. north", "items": ["5. wall", "6. gate"]}]"#, r#""3. north\n4. wall""#, r#""3. north\n7. wall""#,
     r#"["3. north", "2. wall", "1. gate"]"#, r#"["1. north", "2. wall", "4. gate"]"#, r#"["**3.** north", "**2.** wall", "**1.** gate"]"#, r#"["0. north", "1. wall"]"#, r#"[["  4. north ", {"text": "wall", "bold": true}], ["  5. gate"]]"#,
+    r#"["1. (**north,**wall)", "2. gate"]"#, r#"[["1. ", "(**north,**wall)"], "2. gate"]"#,
     r#"[["  4. north ", {"text": "wall", "bold": true}], "2. gate"]"#, r#"[{"text": "  7. north", "items": ["wall"]}]"#, r#"["1. north:\n```\n1. wall\n```", "2. gate"]"#,
 ]
 
 /// Fixes that show no JSON to copy, because only the author can write it. They name all that must stay.
-const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as ", "Download the image, and write the path of the file", "Describe what the image shows", "Write a heading block where each part of the document starts", "Keep one of the two, at the place where readers look for it."]
+const PROSE: Vec<str> = ["say it in other words, because a ", "Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as ", "Download the image, and write the path of the file", "Describe what the image shows", "Write a heading block where each part of the document starts", "Keep one of the two, at the place where readers look for it."]
 
 /// Fixes that write words a second time. A link or a note that leaves its text takes the words it stood on, and a heading gets the id of a link.
 const REPEATS: Vec<str> = [" in a paragraph block", "add \"id\": ", "\"id\": \"gate\""]
+
+/// Texts whose stars may be a part of them.
+const UNCLEAR: Vec<str> = ["(**wall,**gate)", "north/**wall/**", "**/north**/", "**north/**wall", "**north:**wall", "**.north,**.wall", "(**gate,**dry)", "**1,**north", "(**north,**wall)", "“**.north”, “**.wall”"]
 
 const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "https://example.com/three", "ftp://example.com/one", "ftp://example.com/two", "ftp://example.com/three", "exa..mple/one", "wall.html", "photos/wall.png", "photos/gate.png"]
 
@@ -162,7 +171,7 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
         edits.push(Edit { from: range_of(d, block).0, to: range_of(d, block).1, new: blocks })
         return edits
     }
-    if fix.contains("Write that part like this: ") { fix = "" }
+    if fix.contains("rite that part like this: ") { fix = "" }
     for lead in ["like this: ", "in its place: ", "around it: ", "as a block: ", "rest of the text: ", "one text in quotes: ", "without the marks: ", "without the empty line: ", "Write \"link\": "] {
         if shown_after(fix, lead) is .Some(json) {
             edits.push(Edit { from, to, new: json })
@@ -207,8 +216,18 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
 @derive(Copy, Eq)
 priv enum Pace { All, First, Last }
 
-priv fn at_pace(d: solstice.Description, source: str, pace: Pace) -> Vec<solstice.Mistake> {
-    let all = d.mistakes()
+/// The fixes of `all` as someone reads them who takes the stars for bold words, or for a part of the text.
+priv fn as_read(all: Vec<solstice.Mistake>, keeps_stars: bool) -> Vec<solstice.Mistake> {
+    let out = all.clone()
+    for m in mut out {
+        let readings = m.fix.split(PART_OF_TEXT)
+        if readings.len() > 1 { m.fix = if keeps_stars { readings[1].trim() } else { readings[0].split(" mark bold words, ")[1].clone() } }
+    }
+    out
+}
+
+priv fn at_pace(d: solstice.Description, source: str, pace: Pace, keeps_stars: bool) -> Vec<solstice.Mistake> {
+    let all = as_read(d.mistakes(), keeps_stars)
     if pace is .All { return all }
     let with_edits = [m.clone() for m in all if !edits_of(d, source, m).is_empty()]
     if with_edits.is_empty() { [] } else { [with_edits[if pace is .First { 0 } else { with_edits.len() - 1 }].clone()] }
@@ -344,7 +363,9 @@ test "someone who copies each fix loses no word, no address and no image" {
     for (places, texts) in [(TEXT_PLACES, WRONG_TEXTS), (LIST_PLACES, WRONG_ITEMS)] {
         for (name, place) in places {
             for text in texts {
-                for (pace, label) in [(Pace.All, "all"), (Pace.First, "first"), (Pace.Last, "last")] {
+                let paces: Vec<(Pace, bool, str)> = [(Pace.All, false, "all"), (Pace.First, false, "first"), (Pace.Last, false, "last")]
+                if text.contains("**") { paces.append_cloned([(Pace.All, true, "all, with stars"), (Pace.First, true, "first, with stars"), (Pace.Last, true, "last, with stars")]) }
+                for (pace, keeps_stars, label) in paces {
                     let before = place.replace("TEXT", text)
                     let source = before.clone()
                     let steps = source.clone()
@@ -357,14 +378,15 @@ test "someone who copies each fix loses no word, no address and no image" {
                         if d.count() == 0 { break }
                         repeats = repeats || d.mistakes().any({ m => REPEATS.any({ words => m.fix.contains(words) }) })
                         may_join = may_join || d.mistakes().any({ m => m.fix.contains(SPACED) })
-                        let (next, clash) = after_all(d, source, at_pace(d, source, pace))
+                        let (next, clash) = after_all(d, source, at_pace(d, source, pace, keeps_stars))
                         if clash != "" { faults.push("$name, $label, two fixes clash: $steps$clash") }
                         if next == source { break }
                         source = next
                         steps.push("\n  -> $source")
                     }
                     let left = problems(source)?
-                    if left != "" && !PROSE.any({ start => left.contains(" | $start") }) { faults.push("$name, $label: $steps\n  left: $left") }
+                    if left != "" && !PROSE.any({ start => left.contains(" | $start") || start.starts_with("say ") && left.contains(" $start") }) { faults.push("$name, $label: $steps\n  left: $left") }
+                    for part in UNCLEAR { if keeps_stars && text.contains(part) && !source.contains(part) { faults.push("$name, $label, lost the stars of $part: $steps") } }
                     let changed = changed_words(text, before, source, repeats)?
                     if changed != "" { faults.push("$name, $label, words changed:$changed: $steps") }
                     for address in ADDRESSES { if before.contains(address) && !source.contains(address) { faults.push("$name, $label, lost $address: $steps") } }
