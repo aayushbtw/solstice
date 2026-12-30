@@ -151,6 +151,10 @@ priv fn read_items(mut d: solstice.Description, v: solstice.Value, style: Option
             for i in 0..items.len() { if read_item(mut d, items[i], style, level, rules[i]) is .Some(it) { all.push(it) } }
             all
         },
+        .Object if held_block(d, v) is .Some(_) => {
+            refuse_blocks(mut d, v, TextRule { noun: "list of items", empty: such_as })
+            []
+        },
         .Object => {
             let shown = accepted(mut d, d.raw(v).to_owned(), style, level)
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: [$json]." } else { such_as })
@@ -199,6 +203,10 @@ priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<
             d.mistake(v, .WrongType, "An item cannot be a list block.", "An inner list belongs in \"items\" of the item above it, such as $INNER_LIST.")
             return .None
         }
+        if held_block(d, v) is .Some(_) {
+            refuse_blocks(mut d, v, rule)
+            return .None
+        }
         let shape = item_shape()
         if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level, rule) }
         let texts = [field for field in d.children(v) if known_name(d, field, shape.hints) == "text"]
@@ -212,6 +220,7 @@ priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<
 
 /// An item written as an object whose text is a list or a span, but without an inner list.
 priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text: solstice.Value, style: Option<ListStyle>, level: u64) {
+    if refuse_blocks(mut d, text, item_rule()) { return }
     let notes = [field for field in d.children(v) if means(known_name(d, field, []), NOTE_NAMES)]
     let raw: str = d.raw(text).to_owned()
     let parts: Vec<str> = [if d.kind(text) is .Array { raw[1..raw.len() - 1].clone() } else { raw }]

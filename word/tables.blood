@@ -163,6 +163,15 @@ priv fn row_of_fields(mut d: solstice.Description, v: solstice.Value, places: Ma
     if is_good_row(mut d, row) { .Some(row) } else { .None }
 }
 
+/// Whether a row is a block and not a row with a field for each column, which may be called "path" or "type" too.
+priv fn is_block_row(d: solstice.Description, v: solstice.Value, places: Map<str, u64>) -> bool {
+    let names = [written_name(d, field) for field in d.children(v)]
+    let has_column = names.any({ name => places.contains(name) })
+    let has_type = places.keys().any({ name => name.lower() == "type" })
+    let is_typed = d.children(v).any({ field => written_name(d, field) == "type" && ["image", "picture", "table", "list", "quote", "code", "contents"].any({ kind => kind == (d.string(field) ?? "").lower() }) })
+    is_typed && !has_type || names.contains("path") && names.contains("alt") && !has_column
+}
+
 priv fn cells(count: u64) -> str { solstice.counted(count, "cell", "cells") }
 
 priv fn read_row(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut tallies: Vec<Tally>) -> Vec<Vec<Inline>> {
@@ -204,7 +213,9 @@ priv fn read_rows(mut d: solstice.Description, o: solstice.Object, names: Vec<st
             rows.push(read_row(mut d, item, rule, mut tallies))
             continue
         }
-        let fix = if row_of_fields(mut d, item, places, names.len()) is .Some(row) { "Write it like this: $row." } else { "Write a list with one cell for each column, such as $example." }
+        let row = row_of_fields(mut d, item, places, names.len())
+        if row is .None && is_block_row(d, item, places) && refuse_blocks(mut d, item, TextRule { noun: "row", empty: "Write a list with one cell for each column in its place, such as $example." }) { continue }
+        let fix = if row is .Some(json) { "Write it like this: $json." } else { "Write a list with one cell for each column, such as $example." }
         d.wrong_type(item, "a list in [ ]", fix)
     }
     rows

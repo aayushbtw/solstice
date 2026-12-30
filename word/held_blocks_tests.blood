@@ -1,0 +1,232 @@
+namespace solstice.word
+
+const SAVE_PICTURE: str = "Images come from files on this computer, so save the picture from its web address, and write the path of that file as \"path\"."
+
+priv fn image_fix(text: str) -> str fails { solstice.Mistake } {
+    let found = problems("$BEFORE{\"type\": \"paragraph\", \"text\": ${std.json.encode(text)}}]}")?
+    let whole = found.split(" To print the marks as they are, ")
+    if found == "" { "" } else { (whole[0].split(" | "))[1].replace("Write a block for each part, in place of this one: ", "") }
+}
+
+test "a Markdown image in a paragraph becomes a block, and the text around it keeps its order" {
+    let image = "{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"Crack\"}"
+    for (text, want) in [
+        ("![Crack](a.png)", "$image."),
+        ("See ![Crack](a.png) in the wall", "{\"type\": \"paragraph\", \"text\": \"See\"}, $image, {\"type\": \"paragraph\", \"text\": \"in the wall\"}."),
+        ("![Crack](https://example.com/a.png)", "{\"type\": \"image\", \"path\": \"https://example.com/a.png\", \"alt\": \"Crack\"}. $SAVE_PICTURE"),
+        ("![](a.png)", "{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"\"}. Write what the image shows as \"alt\"."),
+        ("[![Crack](a.png)](https://example.com)", "$image, {\"type\": \"paragraph\", \"text\": [{\"text\": \"Crack\", \"link\": \"https://example.com\"}]}."),
+        ("[![](a.png)](https://example.com)", "{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"\"}, {\"type\": \"paragraph\", \"text\": [{\"text\": \"https://example.com\", \"link\": \"https://example.com\"}]}. Write what the image shows as \"alt\"."),
+        ("[![Crack](a.png)](big.png)", "$image, {\"type\": \"paragraph\", \"text\": \"Crack (big.png)\"}."),
+        ("![Crack](<my wall.png> \"In May\")", "{\"type\": \"image\", \"path\": \"my wall.png\", \"alt\": \"Crack\", \"caption\": \"In May\"}."),
+        ("![Crack](my wall (1).png)", "{\"type\": \"image\", \"path\": \"my wall (1).png\", \"alt\": \"Crack\"}."),
+        ("![a **wet** `x`](photos/wall)", "{\"type\": \"image\", \"path\": \"photos/wall\", \"alt\": \"a wet x\"}."),
+        ("**Old ![Crack](a.png) wall**", "{\"type\": \"paragraph\", \"text\": [{\"text\": \"Old\", \"bold\": true}]}, $image, {\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", \"bold\": true}]}."),
+        ("# ![Crack](a.png) Findings\n- Close ![Crack](a.png)\n- Drain", "{\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"}, $image, {\"type\": \"list\", \"style\": \"bullet\", \"items\": [\"Close\", \"Drain\"]}, $image."),
+    ] { std.r#test.assert_eq_str(text, image_fix(text)?, want) }
+    for text in ["![Crack]", "![Crack](a)", "vec![a](b/c)", "![Crack](see the b/c wall)", "Wet! [Crack] (a.png)", "![Crack][a.png]"] { std.r#test.assert_eq_str(text, image_fix(text)?, "") }
+}
+
+test "an image in a text that is no paragraph moves to a block, and the fix shows the text that is left" {
+    let moved = "An image is a block of its own in \"content\", so write this right after this table: {\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"Crack\"}."
+    let cell = "$BEFORE{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [[TEXT]]}]}"
+    for (text, want) in [
+        ("\"See ![Crack](a.png), and close\"", "Write it like this: \"See, and close\". $moved"),
+        ("\"![Crack](a.png)\"", "No text is left here. Write \"\" for an empty cell. $moved"),
+        ("[\"Wet\", \"![Crack](a.png)\"]", "Take this item out of the list around it, because no text is left in it. $moved"),
+        ("\"[![Crack](a.png)](https://example.com)\"", "Write it like this: [{\"text\": \"Crack\", \"link\": \"https://example.com\"}]. $moved"),
+    ] { std.r#test.assert_msg(problems(cell.replace("TEXT", text))?.contains(" | $want"), problems(cell.replace("TEXT", text))?) }
+    let heading = problems("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": \"[![Crack](a.png)](https://example.com)\"}]}")?
+    std.r#test.assert_msg(heading.contains(" | Write it like this: \"Crack (https://example.com)\". ${moved.replace("table", "heading")}"), heading)
+}
+
+test "a block among text gives one mistake that shows it as written" {
+    let image = "{\"type\": \"image\", \"path\": \"a.png\",\n \"alt\": \"Crack\", \"caption\": [\"In \", {\"text\": \"May\", \"bold\": true}], \"width_percent\": 40}"
+    let shown = image.replace("\n ", " ")
+    let moved = "An image is a block of its own in \"content\", so write this right after this table: $shown."
+    let from_list = moved.replace("table", "list")
+    for (place, want) in [
+        ("$BEFORE{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [[$image]]}]}", "bad_value content[0].rows[0][0] A cell cannot hold an image. | $moved No text is left here. Write \"\" for an empty cell."),
+        ("$BEFORE{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [$image]}]}", "bad_value content[0].rows[0] A row cannot hold an image. | $moved No text is left here. Write a list with one cell for each column in its place, such as [\"North\"]."),
+        ("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [[\"Close\", $image, {\"text\": \"it\", \"bold\": true}]]}]}", "bad_value content[0].items[0] A list item cannot hold an image. | $from_list Write the rest of the text like this: [\"Close \", {\"text\": \"it\", \"bold\": true}]."),
+        ("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [{\"text\": [\"Close\", $image]}]}]}", "bad_value content[0].items[0].text A list item cannot hold an image. | $from_list Write the rest of the text like this: \"Close\"."),
+        ("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": $image}]}", "bad_value content[0].items A list of items cannot hold an image. | $from_list No text is left here. Write a list of items, such as $LIST_ITEMS."),
+        ("$BEFORE{\"type\": \"paragraph\", \"text\": [\"See \", $image, \" now\"]}]}", "bad_value content[0].text A paragraph cannot hold an image. | Write a block for each part, in place of this one: {\"type\": \"paragraph\", \"text\": \"See\"}, $shown, {\"type\": \"paragraph\", \"text\": \"now\"}."),
+        ("$BEFORE{\"type\": \"paragraph\", \"text\": [\"Wet\", $image, {\"footnote\": \"In May\"}, \" now\"]}]}", "bad_value content[0].text A paragraph cannot hold an image. | Write a block for each part, in place of this one: {\"type\": \"paragraph\", \"text\": [\"Wet\", {\"footnote\": \"In May\"}]}, $shown, {\"type\": \"paragraph\", \"text\": \"now\"}."),
+        ("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": [\"Wet\", {\"src\": \"a.png\"}]}]}", "bad_value content[0].text A heading cannot hold an image. | An image is a block of its own in \"content\", so write this right after this heading: {\"type\": \"image\", \"src\": \"a.png\"}. Write the rest of the text like this: \"Wet\"."),
+        ("{\"header\": $image, ${BEFORE[1..]}$PARAGRAPH]}", "bad_value header A header cannot hold an image. | ${moved.replace("right after this table", "there")} No text is left here. Leave out \"header\", or write text in \"left\", \"center\" or \"right\", such as $HEADER."),
+        ("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [[\"Run\", {\"type\": \"code\", \"text\": \"a\\nb\"}]]}]}", "bad_value content[0].items[0] A list item cannot hold a code block. | A code block is a block of its own in \"content\", so write this right after this list: {\"type\": \"code\", \"text\": \"a\\nb\"}. Write the rest of the text like this: \"Run\"."),
+    ] { std.r#test.assert_eq_str(place, problems(place)?, want) }
+    let named = "$BEFORE{\"type\": \"table\", \"header\": [\"path\", \"alt\"], \"rows\": [{\"path\": \"a.png\", \"alt\": \"Crack\"}]}]}"
+    assert problems(named)?.ends_with(" | Write it like this: [\"a.png\", \"Crack\"].")
+}
+
+/// The fix for `text` in a place that is no paragraph, up to the blocks that it moves.
+priv fn kept_text(place: str, text: str) -> str fails { solstice.Mistake } {
+    let fix = problems(place.replace("TEXT", text))?.split(" | ")[1].clone()
+    for lead in ["Write the rest of the text like this: ", "Write it like this: ", "Write this in its place: "] { if shown_after(fix, lead) is .Some(json) { return json } }
+    fix
+}
+
+test "the words around an image stay apart, and nothing that stood only around the image is left" {
+    let image = "{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"Valve\"}"
+    let cell = "$BEFORE{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [[TEXT]]}]}"
+    let quote = "$BEFORE{\"type\": \"quote\", \"text\": TEXT}]}"
+    let note = "$BEFORE{\"type\": \"paragraph\", \"text\": [\"Wet\", {\"footnote\": TEXT}]}]}"
+    for (written, want) in [
+        (r#"["Check the valve:", IMAGE, "Then close it."]"#, r#""Check the valve: Then close it.""#),
+        (r#"["see", " ", IMAGE, " ", {"text": "now", "bold": true}]"#, r#"["see ", {"text": "now", "bold": true}]"#),
+        (r#"[{"text": "see ", "bold": true}, IMAGE, {"text": " now", "bold": true}]"#, r#"[{"text": "see", "bold": true}, " ", {"text": "now", "bold": true}]"#),
+        (r#"["north", {"break": true}, IMAGE, "wall"]"#, r#""north\nwall""#),
+        (r#"["north", IMAGE, "\n", "wall"]"#, r#""north\nwall""#),
+        (r#"["north", IMAGE, ", ", IMAGE, " wall"]"#, r#""north, wall""#),
+        (r#"["north (", IMAGE, ", ", IMAGE, ") wall ", 7]"#, r#"["north wall ", 7]"#),
+        (r#"["Parts:\n- pipe\n- ", IMAGE, "\n- pump"]"#, r#""Parts:\n- pipe\n- pump""#),
+        (r#""Parts:\n- pipe\n- ![valve](v.png)\n- pump""#, r#""Parts:\n- pipe\n- pump""#),
+        (r#""Parts:\n- pipe\n1. ![valve](v.png)""#, r#""Parts:\n- pipe\n1.""#),
+        (r#"["Answer:\n42.", IMAGE]"#, r#""Answer:\n42.""#),
+        (r#"["Answer:\n5)", IMAGE]"#, r#""Answer:\n5)""#),
+        (r#""7. ![valve](v.png)""#, r#""7.""#),
+        (r#"["He shouted \"stop.\"", IMAGE, "Then he left."]"#, r#""He shouted \"stop.\" Then he left.""#),
+        (r#""\"stop.\"![valve](v.png)Then""#, r#""\"stop.\" Then""#),
+        (r#"["Read the sign:", IMAGE, "\"Keep out\""]"#, r#""Read the sign: \"Keep out\"""#),
+        (r#"["„Halt“", IMAGE, "Dann"]"#, r#""„Halt“ Dann""#),
+        (r#"["Das Schild:", IMAGE, "»Halt«"]"#, r#""Das Schild: »Halt«""#),
+        (r#"["5\"", IMAGE, "Then"]"#, r#""5\" Then""#),
+        (r#"["Rate", IMAGE, ".5 bar"]"#, r#""Rate .5 bar""#),
+        (r#"["see (old", IMAGE, "), and ", IMAGE, "."]"#, r#""see (old), and.""#),
+        (r#"["see", IMAGE, ".", {"text": "Then", "bold": true}]"#, r#"["see .", {"text": "Then", "bold": true}]"#),
+        (r#""Open\n![valve](v.png)\nThen close""#, r#""Open\nThen close""#),
+        (r#""The valve (![valve](v.png)) is shut""#, r#""The valve is shut""#),
+        (r#""The valve (![valve](v.png), old) is [![shut](s.png)] shut""#, r#""The valve (old) is shut""#),
+        (r#"["The valve ![valve](v.png) ", {"text": "must be closed", "bold": true}, "."]"#, r#""The valve ""#),
+        (r#"[{"text": "closed", "bold": true}, " ![valve](v.png)", {"text": "at night", "italic": true}]"#, r#"" ""#),
+        (r#"["Close", "![valve](v.png) it"]"#, r#"" it""#),
+    ] {
+        let text = written.replace("IMAGE", image)
+        std.r#test.assert_eq_str("cell $text", kept_text(cell, text)?, want)
+        std.r#test.assert_eq_str("quote $text", kept_text(quote, text)?, want)
+        std.r#test.assert_eq_str("note $text", kept_text(note, text)?, want)
+    }
+    let heading = "$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": TEXT}]}"
+    std.r#test.assert_eq_str("heading", kept_text(heading, "[\"north\", \"\\n\", $image, \"wall\"]")?, "\"north wall\"")
+}
+
+test "a list item with only a number and an image keeps the number" {
+    let found = problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [\"Dry\", \"7. ![valve](v.png)\"]}]}")?
+    std.r#test.assert_msg(found.contains(" | Write it like this: [{\"text\": \"7.\"}]. ") && !found.contains("No text is left"), found)
+    for (text, want) in [("7.![valve](v.png)bar", r#"[{"text": "7."}, " bar"]"#), ("- 7.![valve](v.png)bar", r#"[{"text": "7."}, " bar"]"#), ("-![valve](v.png)bar", r#"[{"text": "-"}, " bar"]"#)] {
+        let glued = problems("$BEFORE{\"type\": \"list\", \"style\": \"number\", \"items\": [${std.json.encode(text)}]}]}")?
+        std.r#test.assert_msg(glued.contains(" | Write it like this: $want. "), glued)
+    }
+    let alone = problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [\"Wet ![valve](v.png)\\n- 7. \"]}]}")?
+    std.r#test.assert_msg(alone.contains(" | Write these items in its place: \"Wet\", \"7.\". "), alone)
+    std.r#test.assert_eq_str("bullet", image_fix("Wet\n- 7. ![valve](v.png)")?, "{\"type\": \"paragraph\", \"text\": \"Wet\"}, {\"type\": \"list\", \"style\": \"bullet\", \"items\": [[{\"text\": \"7.\"}]]}, {\"type\": \"image\", \"path\": \"v.png\", \"alt\": \"valve\"}.")
+}
+
+test "blocks that are too long to show are counted, and those that fit are shown" {
+    let image = "{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"Crack\"}"
+    let table = "{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [${std.text.join(Vec.filled(200, "[\"north\"]"), ", ")}]}"
+    let each = "of its own in \"content\", so write"
+    let place = "right after this list"
+    for (blocks, want) in [
+        ("$image, $table", "The text holds 1 image and 1 table. Each is a block $each all of them $place, in the same order and with all that they hold. Here is 1 of them: $image. Write the rest of the text like this: \"See now\"."),
+        ("$table, $image, {\"type\": \"contents\"}, $table", "The text holds 2 tables, 1 image and 1 table of contents. Each is a block $each all of them $place, in the same order and with all that they hold. Here are 2 of them: $image, {\"type\": \"contents\"}. "),
+        ("$table, $table", "The text holds 2 tables. Each is a block $each all of them $place, in the same order and with all that they hold, such as {\"type\": \"table\", ...}. "),
+        (table, "A table is a block $each it $place with all that it holds, such as {\"type\": \"table\", ...}. "),
+    ] {
+        let found = problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [[\"See \", $blocks, \"now\"]]}]}")?
+        std.r#test.assert_msg(found.contains(" | $want"), found)
+    }
+    let long = std.text.join(Vec.filled(60, "![Crack across the north wall](a.png)"), " ")
+    let found = problems("$BEFORE{\"type\": \"quote\", \"text\": \"See $long now\"}]}")?
+    std.r#test.assert_msg(found.contains("The text holds 60 images. ") && found.contains(" of them: {\"type\": \"image\", "), found)
+}
+
+test "a text with a zero character and an image is read" {
+    for text in [r#""x\u0000y ![a](a.png)""#, r#"["x\u0000y ![a](a.png)"]"#] {
+        let found = problems("$BEFORE{\"type\": \"paragraph\", \"text\": $text}]}")?
+        std.r#test.assert_msg(found.contains("holds the control character U+0000.") && found.contains("{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"a\"}"), found)
+    }
+}
+
+test "a row is an image only when it says so" {
+    let fields = "{\"path\": \"/usr\", \"note\": \"x\"}"
+    let table = "$BEFORE{\"type\": \"table\", \"header\": HEADER, \"rows\": [ROW]}]}"
+    for (header, row, is_image) in [
+        ("[\"File\", \"Note\"]", fields, false),
+        ("[\"File\", \"alt\"]", "{\"path\": \"a.png\", \"alt\": \"Crack\"}", false),
+        ("[\"File\", \"type\"]", "{\"path\": \"a.png\", \"type\": \"image\"}", false),
+        ("[\"File\", \"Note\"]", "{\"path\": \"/usr\", \"type\": \"folder\"}", false),
+        ("[\"File\", \"Note\"]", "{\"path\": \"a.png\", \"alt\": \"Crack\"}", true),
+        ("[\"File\", \"Note\"]", "{\"path\": \"a.png\", \"type\": \"image\"}", true),
+    ] {
+        let found = problems(table.replace("HEADER", header).replace("ROW", row))?
+        std.r#test.assert_msg(found.contains("A row cannot hold an image.") == is_image, found)
+    }
+}
+
+test "an image under another name is shown with its right type" {
+    for (written, shown) in [
+        (r#"{"image": "a.png"}"#, r#"{"type": "image", "image": "a.png"}"#),
+        (r#"{"type": "picture", "file": "a.png"}"#, r#"{"type": "image", "file": "a.png"}"#),
+        (r#"{"url": "a.png", "alt": "x"}"#, r#"{"type": "image", "url": "a.png", "alt": "x"}"#),
+    ] {
+        let found = problems("$BEFORE{\"type\": \"quote\", \"text\": [\"Wet\", $written]}]}")?
+        std.r#test.assert_msg(found.contains("so write this right after this quote: $shown. Write the rest of the text like this: \"Wet\"."), found)
+    }
+}
+
+test "a long list with an image is read in one pass" {
+    let items = Vec.filled(100_000, "\"a \"")
+    let found = problems("$BEFORE{\"type\": \"paragraph\", \"text\": [{\"type\": \"image\", \"path\": \"a.png\", \"alt\": \"a\"}, ${std.text.join(items, ", ")}]}]}")?
+    std.r#test.assert_msg(found.ends_with(" Keep the rest of the text here."), found)
+}
+
+test "a table of contents among text is shown as a block" {
+    let block = r#"{"type": "contents", "title": "Contents", "levels": 2}"#
+    let shown = "A table of contents is a block of its own in \"content\", so write this right after this"
+    for (place, want) in [
+        ("{\"type\": \"list\", \"style\": \"bullet\", \"items\": [\"Wet\", $block]}", "A list item cannot hold a table of contents. | $shown list: $block. No text is left here."),
+        ("{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [[[\"Wet\", $block]]]}", "A cell cannot hold a table of contents. | $shown table: $block. Write the rest of the text like this: \"Wet\"."),
+        ("{\"type\": \"table\", \"header\": [\"A\"], \"rows\": [$block]}", "A row cannot hold a table of contents. | $shown table: $block."),
+        ("{\"type\": \"paragraph\", \"text\": [\"Wet\", $block]}", "Write a block for each part, in place of this one: {\"type\": \"paragraph\", \"text\": \"Wet\"}, $block."),
+    ] { std.r#test.assert_msg(problems("$BEFORE$place]}")?.contains(want), problems("$BEFORE$place]}")?) }
+}
+
+test "the fix for a footnote with several links names every address" {
+    let fix = r#"{"footnote": [{"text": "a", "link": "https://example.com/1"}, " (https://example.com/2)"]}"#
+    let places: Vec<(str, u64)> = [("\"paragraph\"", 2), ("\"heading\", \"level\": 1", 3)]
+    for (kind, count) in places {
+        let found = problems("$BEFORE{\"type\": $kind, \"text\": [\"Wet\", {\"footnote\": \"a\", \"link\": \"https://example.com/1\", \"link\": \"https://example.com/2\"}]}]}")?
+        std.r#test.assert_msg(found.split("\n").len() == count && found.split("\n").all({ line => line.contains(fix) }), found)
+    }
+}
+
+test "data with a path is not an image" {
+    for block in [
+        r#"{"type": "list", "style": "bullet", "items": [{"path": "src/main.py", "note": "entry point"}]}"#, r#"{"type": "list", "style": "bullet", "items": [{"name": "web", "image": "nginx:1.25"}]}"#,
+        r#"{"type": "code", "text": {"path": "src/main.py", "mode": "0755"}}"#, r#"{"type": "code", "text": {"type": "image", "path": "wall.png"}}"#,
+        r#"{"type": "table", "header": ["Type", "Path"], "rows": [{"type": "image", "path": "wall.png"}]}"#,
+    ] {
+        let d = solstice.Description.parse("$BEFORE$block]}")?
+        read_without_images(mut d)
+        std.r#test.assert_eq(block, d.mistakes().any({ m => m.message.contains("cannot hold an image") }), false)
+    }
+}
+
+test "a header with a logo beside its text keeps its text" {
+    let to_content = "Put the image in \"content\""
+    let to_a_field = "Move what it holds to a field that fits."
+    for (field, want) in [
+        (r#""image": "logo.png""#, to_content.clone()), (r#""logo": "logo.svg""#, to_content.clone()), (r#""type": "image", "path": "logo.png""#, to_a_field.clone()),
+        (r#""url": "https://example.com""#, to_a_field.clone()), (r#""file": "report.docx""#, to_a_field.clone()),
+    ] {
+        for name in ["header", "footer"] {
+            let d = solstice.Description.parse("{\"$name\": {\"left\": \"Harbour survey\", \"right\": [\"Page \", {\"field\": \"page_number\"}], $field}, \"content\": [{\"type\": \"paragraph\", \"text\": \"Dry\"}]}")?
+            read_without_images(mut d)
+            let found = std.text.join(["${m.message} ${m.fix}" for m in d.mistakes()], " | ")
+            std.r#test.assert_msg(found.contains(want) && !found.contains("No text is left"), found)
+        }
+    }
+}

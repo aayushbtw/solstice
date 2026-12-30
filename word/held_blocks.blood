@@ -1,0 +1,444 @@
+namespace solstice.word
+
+const IMAGE_ENDINGS: Vec<str> = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".ico"]
+const IMAGE_TYPES: Vec<str> = ["image", "picture", "img", "photo", "figure"]
+/// Stands for the character beside the first or the last word of a text.
+const NO_NEIGHBOUR: std.text.Char = '\n'
+const NO_NEIGHBOURS: (std.text.Char, std.text.Char) = (NO_NEIGHBOUR, NO_NEIGHBOUR)
+
+/// Where the round bracket closes after the path or web address of a Markdown image, or `.None` when it holds neither.
+/// `is_strict` asks for the ending of an image file.
+priv fn image_end(text: str, from: u64, is_strict: bool) -> Option<u64> {
+    let depth: u64 = 0
+    // The scan ends where another address starts, so that a long text is read only once.
+    for at in from..text.len() {
+        match text.byte(at) {
+            '(' => depth += 1,
+            ')' if depth == 0 => return if is_image_path(path_and_title(text[from..at]).0, is_strict) { .Some(at) } else { .None },
+            ')' => depth -= 1,
+            '\n' => return .None,
+            ']' if text[at + 1..].starts_with("(") => return .None,
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn is_image_path(path: str, is_strict: bool) -> bool {
+    let small = path.lower()
+    let file = (small.split("?"))[0]
+    if IMAGE_ENDINGS.any({ end => file.ends_with(end) && file.len() > end.len() }) { return true }
+    !is_strict && !path.contains(" ") && !path.starts_with("#") && !small.starts_with("mailto:") && (path.contains("/") || path.contains("\\"))
+}
+
+/// The path and the title of a Markdown image, from what stands in its round brackets.
+priv fn path_and_title(written: str) -> (str, str) {
+    let text = written.trim()
+    let (path, title) = (text.clone(), "")
+    if text.starts_with("<") && std.bytes.find_byte_opt(text, '>') is .Some(end) {
+        path = text[1..end].clone()
+        title = text[end + 1..].trim()
+    } else {
+        for quote in ["\"", "'"] {
+            let at = std.text.find(text, " $quote") ?? text.len()
+            if title == "" && text.ends_with(quote) && at + 2 < text.len() {
+                path = text[..at].trim()
+                title = text[at + 1..].clone()
+            }
+        }
+    }
+    (path, if title.len() > 1 { title[1..title.len() - 1].trim() } else { "" })
+}
+
+priv fn holds_image(text: str) -> bool { text.contains("![") && find_links(text).any({ m => m.kind is .Image }) }
+
+/// A block among text, as JSON text. `path` and `alt` are those of a Markdown image, for the advice on them.
+priv struct HeldBlock { kind: str = "image", json: str, path: str = "", alt: str = "-" }
+
+priv fn markdown_image(path: str, alt: str, title: str) -> HeldBlock {
+    let caption = if title == "" { "" } else { ", \"caption\": ${std.json.encode(title)}" }
+    HeldBlock { json: "{\"type\": \"image\", \"path\": ${std.json.encode(path)}, \"alt\": ${std.json.encode(alt)}$caption}", path: path.clone(), alt: alt.clone() }
+}
+
+/// The kind of block that an object among text is, or `.None` for a span. Code on one line is more likely a style.
+priv fn held_block(d: solstice.Description, v: solstice.Value) -> Option<str> {
+    if !(d.kind(v) is .Object) { return .None }
+    let names: Vec<str> = []
+    let word = ""
+    let has_lines = false
+    for field in d.children(v) {
+        let name = name_of(d, field).lower()
+        if name == "type" { word = (d.string(field) ?? "").lower() }
+        has_lines = has_lines || (d.string(field) ?? "").contains("\n")
+        names.push(name)
+    }
+    if IMAGE_TYPES.contains(word) { return .Some("image") }
+    if ["table", "list", "quote", "contents"].any({ kind => kind == word }) || word == "code" && has_lines { return .Some(word) }
+    // Other data can have a "path" too, such as a list of files, so without a type only the path of an image counts.
+    let has_image = d.children(v).any({ field => ["path", "src", "image", "url", "file"].any({ name => name == name_of(d, field).lower() }) && is_image_path(d.string(field) ?? "", true) })
+    if !names.contains("text") && word == "" && has_image { .Some("image") } else { .None }
+}
+
+/// The items of `v`, with those of the lists in it. A single value is its own item.
+priv fn flat_items(d: solstice.Description, v: solstice.Value) -> Vec<solstice.Value> {
+    if !(d.kind(v) is .Array) { return [v] }
+    let all: Vec<solstice.Value> = []
+    for child in d.children(v) { all.append_move(flat_items(d, child)) }
+    all
+}
+
+/// Where the JSON of `inner` starts in that of `outer`.
+priv fn offset_in(d: solstice.Description, outer: solstice.Value, inner: solstice.Value) -> u64 { (d.nodes[inner.index.to_u64()].at - d.nodes[outer.index.to_u64()].at).to_u64() }
+
+/// The `kind` block at `v` as JSON text, as written but with its right type.
+priv fn block_json(d: solstice.Description, v: solstice.Value, kind: str) -> str {
+    let raw = d.raw(v)
+    for field in d.children(v) {
+        if name_of(d, field).lower() != "type" { continue }
+        let at = offset_in(d, v, field)
+        return "${raw[..at]}\"$kind\"${raw[at + d.raw(field).len()..]}"
+    }
+    "{\"type\": \"$kind\", ${raw[1..].trim_start()}"
+}
+
+priv fn block_name(kind: str) -> str { if kind == "code" { "code block" } else if kind == "contents" { "table of contents" } else { kind.clone() } }
+
+/// How many blocks of each kind there are, such as `2 images and 1 table`.
+priv fn counted(blocks: Vec<HeldBlock>) -> str {
+    let kinds: Vec<str> = []
+    for b in blocks { if !kinds.contains(b.kind) { kinds.push(b.kind.clone()) } }
+    let all: Vec<str> = []
+    for kind in kinds {
+        let count = blocks.filter({ b => b.kind == kind }).len()
+        all.push("$count ${if count == 1 { block_name(kind) } else if kind == "contents" { "tables of contents" } else { "${block_name(kind)}s" }}")
+    }
+    let last = all.len() - 1
+    if last == 0 { all[0].clone() } else { "${std.text.join(all[..last].to_vec(), ", ")} and ${all[last]}" }
+}
+
+/// Where a block goes that stood in the text at `v`. A paragraph is split around it, so there the other advice says where.
+priv fn place_beside(d: solstice.Description, v: solstice.Value) -> str {
+    let step = v
+    let is_in_note = false
+    while step.index > 0 {
+        let above = solstice.Value { index: d.nodes[step.index.to_u64()].parent }
+        if d.is_item(step) && above.index > 0 && d.nodes[above.index.to_u64()].parent == 0 && name_of(d, above) == "content" {
+            let kind = std.text.join([d.string(field) ?? "" for field in d.children(step) if name_of(d, field) == "type"], "")
+            if !(d.kind(step) is .Object) || kind == "paragraph" && !is_in_note { return "there" }
+            return "right after this ${if ["heading", "paragraph", "quote", "code", "list", "table", "image", "contents"].any({ name => name == kind }) { block_name(kind) } else { "block" }}"
+        }
+        is_in_note = is_in_note || !d.is_item(step) && means(name_of(d, step), NOTE_NAMES)
+        step = above
+    }
+    "there"
+}
+
+/// Says that `blocks`, which stood in the text at `v`, belong in "content", and shows those that are not too long. Without any, they are images.
+priv fn own_block(d: solstice.Description, v: solstice.Value, blocks: Vec<HeldBlock>, limit: u64) -> str {
+    let shown: Vec<str> = []
+    let left = limit
+    for b in blocks {
+        if left > 0 && fitting(b.json, left) is .Some(json) {
+            left -= std.num.min(left, json.len() + 2)
+            shown.push(json)
+        }
+    }
+    let kind = if blocks.is_empty() { "image" } else { blocks[0].kind.clone() }
+    let start = "${if kind == "image" { "An" } else { "A" }} ${block_name(kind)} is a block of its own in \"content\""
+    let place = place_beside(d, v)
+    let json = std.text.join(shown, ", ")
+    if json != "" && shown.len() == blocks.len() { return "$start, so write this $place: $json." }
+    let such_as = "such as ${if kind == "image" { IMAGE_BLOCK } else { "{\"type\": \"$kind\", ...}" }}."
+    if blocks.len() < 2 { return "$start, so write it $place with all that it holds, $such_as" }
+    "The text holds ${counted(blocks)}. Each is a block of its own in \"content\", so write all of them $place, in the same order and with all that they hold${if json == "" { ", $such_as" } else { ". Here ${if shown.len() == 1 { "is" } else { "are" }} ${shown.len()} of them: $json." }}"
+}
+
+/// Refuses the blocks that stand in the text `v`, with one mistake for all of them, and says whether there are any.
+priv fn refuse_blocks(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> bool {
+    if !(d.kind(v) is .Array | .Object) { return false }
+    let items = flat_items(d, v)
+    let .Some(first) = items.find_index({ item => held_block(d, item) is .Some(_) }) else { return false }
+    let kind = held_block(d, items[first]) ?? ""
+    let message = "A ${rule.noun} cannot hold ${if kind == "image" { "an" } else { "a" }} ${block_name(kind)}."
+    if rule.splits && split_items(d, v, rule) is .Some((json, more)) {
+        d.mistake(v, .BadValue, message, "$SPLIT_BLOCKS$json.$more")
+        return true
+    }
+    let lost: Vec<Lost> = []
+    let is_short = is_short_text(d, items)
+    let pieces = copied_pieces(d, items, TextRule { splits: false, ..rule.clone() }, mut lost)
+    let rest = if is_short { without_blocks(pieces, rule, NO_NEIGHBOURS, mut lost) } else { [p.clone() for p in pieces if p.block is .None] }
+    let shown: Option<str> = if is_short { fitting(text_json(rest), MAX_FIXED) } else { .None }
+    let kept = if rest.is_empty() { "$NOTHING_LEFT${rule.empty}" } else if shown is .Some(json) { "Write the rest of the text like this: $json." } else { "Keep the rest of the text here." }
+    d.mistake(v, .BadValue, message, "${own_block(d, v, [block.clone() for p in pieces if p.block is .Some(block)], MAX_FIXED)} $kept")
+    true
+}
+
+/// Whether the text among `items` is short enough to read it for a fix.
+priv fn is_short_text(d: solstice.Description, items: Vec<solstice.Value>) -> bool {
+    let len: u64 = 0
+    for item in items { if held_block(d, item) is .None { len += d.raw(item).len() } }
+    len <= 4 * MAX_FIXED
+}
+
+/// How an item stands in the description around its text. The text of a sealed one stays as it is.
+priv struct Written { before: str = "", after: str = "", is_sealed: bool = false }
+
+/// `items` as pieces that keep the JSON they are written in. Strings with Markdown images are corrected where the text can be split.
+priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule: TextRule, mut lost: Vec<Lost>) -> Vec<Chunk> {
+    let all: Vec<Chunk> = []
+    let hints = span_shape().hints
+    for item in items {
+        let piece = Chunk { at: item, span: Span { text: "" }, plain: false }
+        if held_block(d, item) is .Some(kind) {
+            all.push(Chunk { block: .Some(HeldBlock { json: block_json(d, item, kind), kind }), ..piece })
+            continue
+        }
+        let string: Option<str> = if is_break(d, item) { .Some(if rule.line_breaks { "\n" } else { " " }) } else { d.string(item) }
+        if string is .Some(written) {
+            let text = written.replace("\r\n", "\n")
+            let own = Chunk { span: Span { text: text.clone() }, plain: true, ..piece }
+            if rule.splits && holds_image(text) { all.append_move(corrected(own, text, rule, Line { start: false }, mut lost)) } else { all.push(Chunk { written: .Some(Written {}), ..own }) }
+            continue
+        }
+        let raw = d.raw(item)
+        let words = if d.kind(item) is .Object { raw_words(d, item) } else if d.kind(item) is .Null { "" } else { raw.to_owned() }
+        let texts = [field for field in d.children(item) if name_of(d, field) == "text"]
+        if texts.len() == 1 && d.string(texts[0]) is .Some(text) && (has_words(text) || !has_words(words)) {
+            let at = offset_in(d, item, texts[0])
+            all.push(Chunk { span: Span { text }, written: .Some(Written { before: raw[..at].clone(), after: raw[at + d.raw(texts[0]).len()..].clone() }), ..piece })
+        } else if has_words(words) {
+            let special: Option<Inline> = if note_field(d, item, hints) is .Some(_) { .Some(.Footnote([])) } else { .None }
+            all.push(Chunk { span: Span { text: words }, special, written: .Some(Written { before: raw.to_owned(), is_sealed: true }), ..piece })
+        }
+    }
+    all
+}
+
+/// The blocks for a paragraph whose list `v` holds images or other blocks, and what else to do.
+priv fn split_items(d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<(str, str)> {
+    let items = flat_items(d, v)
+    if !is_short_text(d, items) { return .None }
+    let lost: Vec<Lost> = []
+    let parts = split_pieces(copied_pieces(d, items, rule, mut lost), rule)
+    for part in parts { if part is .Paragraph(pieces) && !passes([p.clone() for p in pieces if p.written is .None], rule, Line { start: false }, false) { return .None } }
+    .Some((fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?, "${what_else(d, pieces_of(parts), lost, true)}${image_advice(parts)}"))
+}
+
+/// The text between two blocks. `before` and `after` are the spaces taken off its ends, where a block stood.
+priv struct Around { pieces: Vec<Chunk> = [], before: str = "", after: str = "" }
+
+/// Takes the spaces off one end of `pieces`, and returns them.
+priv fn cut_spaces(mut pieces: Vec<Chunk>, is_end: bool) -> str {
+    let spaces = ""
+    let count: u64 = 0
+    while count < pieces.len() {
+        let at = if is_end { pieces.len() - 1 - count } else { count }
+        if pieces[at].written is .Some(it) && it.is_sealed { break }
+        let text = pieces[at].span.text.clone()
+        let left: str = if is_end { text.trim_end() } else { text.trim_start() }
+        spaces.push(if is_end { text[left.len()..] } else { text[..text.len() - left.len()] })
+        pieces[at].span.text = left.clone()
+        if left != "" { break }
+        count += 1
+    }
+    if count > 0 { pieces = if is_end { pieces[..pieces.len() - count].to_vec() } else { pieces[count..].to_vec() } }
+    spaces
+}
+
+/// Takes one character and the spaces beside it off one end of `pieces`, and returns the spaces.
+priv fn cut_char(mut pieces: Vec<Chunk>, is_end: bool) -> str {
+    let at = if is_end { pieces.len() - 1 } else { 0 }
+    let text = pieces[at].span.text.clone()
+    pieces[at].span.text = if is_end { text[..text.len() - 1].clone() } else { text[1..].clone() }
+    cut_spaces(mut pieces, is_end)
+}
+
+/// The first or last character of `pieces` that is not in a footnote, or `other` when there is none.
+priv fn end_char(pieces: Vec<Chunk>, is_end: bool, other: std.text.Char) -> std.text.Char {
+    for n in 0..pieces.len() {
+        let p: view Chunk = pieces[if is_end { pieces.len() - 1 - n } else { n }]
+        if !p.is_note() && p.span.text != "" { return if is_end { char_before(p.span.text, p.span.text.len()) } else { char_at(p.span.text, 0) } }
+    }
+    other
+}
+
+/// The text around each block in `pieces`, without the brackets and the commas that stood only around blocks.
+priv fn texts_around(pieces: Vec<Chunk>) -> Vec<Around> {
+    let all: Vec<Around> = [Around {}]
+    let worded: Option<u64> = .None
+    for p in pieces {
+        let last = all.len() - 1
+        if p.block is .Some(_) {
+            all[last].after = cut_spaces(mut all[last].pieces, true)
+            all.push(Around {})
+            continue
+        }
+        // A footnote right after a block stays with the words before the block.
+        all[if p.is_note() { worded ?? last } else { last }].pieces.push(p.clone())
+        if p.has_words() { worded = .Some(last) }
+    }
+    let left: u64 = 0
+    for i in 1..all.len() {
+        all[i].before = cut_spaces(mut all[i].pieces, false)
+        while !all[left].pieces.is_empty() && !all[i].pieces.is_empty() {
+            let (a, b) = (end_char(all[left].pieces, true, NO_NEIGHBOUR), end_char(all[i].pieces, false, NO_NEIGHBOUR))
+            let is_pair = a == '(' && b == ')' || a == '[' && b == ']'
+            let is_open = !(all[left].pieces[all[left].pieces.len() - 1].is_sealed() || all[i].pieces[0].is_sealed())
+            if !is_open || !is_pair && !(is_one_of(a, "([,;") && is_one_of(b, ",;")) { break }
+            if is_pair { all[left].after.push(cut_char(mut all[left].pieces, true)) }
+            all[i].before.push(cut_char(mut all[i].pieces, false))
+        }
+        if !all[i].pieces.is_empty() { left = i }
+    }
+    all
+}
+
+/// Takes the last line of `pieces` away when it holds only a mark such as `- `. A typed number stays, because it can be content. `is_start` is true when they start a line.
+priv fn cut_mark(mut pieces: Vec<Chunk>, is_start: bool) -> bool {
+    if pieces.is_empty() || pieces[pieces.len() - 1].is_sealed() { return false }
+    let last = pieces.len() - 1
+    let text = pieces[last].span.text.clone()
+    let line = std.bytes.rfind_byte(text, '\n')
+    if line is .None && !(is_start && last == 0) { return false }
+    let from = line.map({ move at => at + 1 }) ?? 0
+    let words = "${text[from..].trim_start()} "
+    if mark_length(words, false) == 0 || has_words(unmarked(words, false)) { return false }
+    pieces[last].span.text = text[..from].clone()
+    cut_spaces(mut pieces, true)
+    true
+}
+
+/// The character that decides whether `text` needs a gap before it, past closing marks such as those of `), and`.
+priv fn start_char(text: str) -> std.text.Char {
+    let at: u64 = 0
+    while at < text.len() && is_one_of(char_at(text, at), ",.;:!?)]}") { at += 1 }
+    char_at(text, at)
+}
+
+/// What to write between `before` and `after`, which had a block and the spaces `left` and `right` between them.
+priv fn gap_between(before: std.text.Char, after: std.text.Char, left: str, right: str) -> str {
+    if before == NO_NEIGHBOUR || after == NO_NEIGHBOUR { return "" }
+    if left.contains("\n") || right.contains("\n") { return "\n" }
+    if std.text.is_whitespace(before) || std.text.is_whitespace(after) || is_one_of(before, "([{") { "" } else { " " }
+}
+
+priv fn add_joined(mut out: Vec<Chunk>, p: Chunk) {
+    if p.span.text == "" { return }
+    if !out.is_empty() && out[out.len() - 1].plain && p.plain { out[out.len() - 1].span.text.push(p.span.text) } else { out.push(p.clone()) }
+}
+
+/// `pieces` without the blocks in them, which go to `lost`. The words on both sides of a block stay apart.
+/// `around` holds the characters before and after `pieces`.
+priv fn without_blocks(pieces: Vec<Chunk>, rule: TextRule, around: (std.text.Char, std.text.Char), mut lost: Vec<Lost>) -> Vec<Chunk> {
+    if !pieces.any({ p => p.block is .Some(_) }) { return pieces.clone() }
+    for p in pieces { if p.block is .Some(_) { lost.push(Lost { noun: "", piece: p.clone() }) } }
+    let all = texts_around(pieces)
+    let out = all[0].pieces.clone()
+    let left = all[0].after.clone()
+    let right = ""
+    for i in 1..all.len() {
+        right.push(all[i].before)
+        let is_empty = all[i].pieces.is_empty()
+        if is_empty && i + 1 < all.len() {
+            right.push(all[i].after)
+            continue
+        }
+        let words = std.text.join([p.span.text.clone() for p in all[i].pieces if !p.is_note()], "")
+        words.push_char(around.1)
+        let next = start_char(words)
+        if (right.contains("\n") || is_empty && next == NO_NEIGHBOUR) && cut_mark(mut out, around.0 == NO_NEIGHBOUR) { left.push("\n") }
+        let gap = gap_between(end_char(out, true, around.0), next, left, right)
+        // In an item, the gap after `7.` or `-` would make it a mark.
+        if rule.item && gap == " " && left == "" && !out.is_empty() && out[out.len() - 1].written is .None {
+            let lines = out[out.len() - 1].span.text.split("\n")
+            if mark_length("${lines[lines.len() - 1]} ", true) > 0 { out[out.len() - 1].plain = false }
+        }
+        add_joined(mut out, Chunk { at: pieces[0].at, span: Span { text: if gap == "\n" && !rule.line_breaks { " " } else { gap } }, plain: true })
+        for n in 0..all[i].pieces.len() { if n == 0 { add_joined(mut out, all[i].pieces[n]) } else { out.push(all[i].pieces[n].clone()) } }
+        left = all[i].after.clone()
+        right = ""
+    }
+    if !rule.line_breaks { for p in mut out { if p.written is .None { p.span.text = p.span.text.replace("\n", " ") } } }
+    out
+}
+
+/// `pieces` as paragraphs, with the blocks among them in between.
+priv fn split_pieces(pieces: Vec<Chunk>, rule: TextRule) -> Vec<Part> {
+    let blocks = [block.clone() for p in pieces if p.block is .Some(block)]
+    let all = texts_around(pieces)
+    let out: Vec<Part> = []
+    for i in 0..all.len() {
+        if i > 0 { out.push(.Held(blocks[i - 1].clone())) }
+        let own = all[i].pieces.clone()
+        cut_spaces(mut own, false)
+        cut_spaces(mut own, true)
+        if !own.any({ p => p.has_words() || p.is_sealed() }) { continue }
+        if own[0].written is .None { own[0] = as_item(own[0], rule) }
+        out.push(.Paragraph(own))
+    }
+    out
+}
+
+/// `parts` with each image as a block of its own, where the text can be split.
+priv fn with_image_blocks(parts: Vec<Part>, rule: TextRule) -> Vec<Part> {
+    if !pieces_of(parts).any({ p => p.block is .Some(_) }) { return parts.clone() }
+    let out: Vec<Part> = []
+    for part in parts {
+        let held: Vec<Lost> = []
+        match part {
+            .Paragraph(pieces) => out.append_move(split_pieces(pieces, rule)),
+            .Heading(level, pieces) => {
+                let kept = without_blocks(pieces, heading_rule(), NO_NEIGHBOURS, mut held)
+                if kept.any({ p => p.has_words() }) { out.push(.Heading(level, kept)) }
+            },
+            .Quote(pieces) => {
+                let kept = without_blocks(pieces, quote_rule(), NO_NEIGHBOURS, mut held)
+                if kept.any({ p => p.has_words() }) { out.push(.Quote(kept)) }
+            },
+            .List(start, items) => {
+                let kept: Vec<Vec<Chunk>> = []
+                for item in items { kept.push(without_blocks(item, item_rule(), NO_NEIGHBOURS, mut held)) }
+                kept = [item.clone() for item in kept if item.any({ p => p.has_words() })]
+                if !kept.is_empty() { out.push(.List(start, kept)) }
+            },
+            .Code(_, _) | .Held(_) => out.push(part.clone()),
+        }
+        for l in held { if l.piece.block is .Some(block) { out.push(.Held(block.clone())) } }
+    }
+    out
+}
+
+/// The characters before and after each piece, past the footnotes beside it. Of images next to each other, only the last sees the words before them, so that one space is left.
+priv fn neighbours(pieces: Vec<Chunk>) -> Vec<(std.text.Char, std.text.Char)> {
+    let all = Vec.filled(pieces.len(), NO_NEIGHBOURS)
+    if !pieces.any({ p => p.plain && holds_image(p.span.text) }) { return all }
+    let edge = NO_NEIGHBOUR
+    for i in 0..pieces.len() {
+        all[i].0 = edge
+        let text = if pieces[i].is_note() { "" } else if pieces[i].plain { before_images(pieces[i].span.text) } else { pieces[i].span.text.clone() }
+        if text != "" { edge = char_before(text, text.len()) }
+    }
+    edge = NO_NEIGHBOUR
+    for n in 0..pieces.len() {
+        let p: view Chunk = pieces[pieces.len() - 1 - n]
+        all[pieces.len() - 1 - n].1 = edge
+        if p.is_note() || p.span.text == "" { continue }
+        let text = p.span.text.clone()
+        text.push_char(edge)
+        edge = if p.plain && text.starts_with("![") && holds_image(text) { NO_NEIGHBOUR } else { start_char(text) }
+    }
+    all
+}
+
+/// `text` without the Markdown images at its end.
+priv fn before_images(text: str) -> str {
+    if !text.contains("![") { return text.clone() }
+    let links = find_links(text)
+    let end = text.len()
+    for n in 0..links.len() {
+        let m = links[links.len() - 1 - n]
+        if m.kind is .Image && m.to == std.text.trim_end_view(text[..end]).len() { end = std.text.trim_end_view(text[..m.from]).len() }
+    }
+    text[..end].clone()
+}

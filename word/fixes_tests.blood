@@ -45,6 +45,43 @@ const WRONG_TEXTS: Vec<str> = [
     r#""> ```\n> north\n>\n> ```sh gate\n> dry\n> ```""#, r#""> ````md\n> north\n>\n> ```python\n> dry\n> ```\n> ````\n> wall""#, r#""> ```\n> north\n```\nwall\n```\n> ```sh gate\n> dry\n> ```""#,
     r#"["> ```\n> north \\\n", "> > wall\n> ```"]"#, r#"["```sh\n", "- north\n", "> wall\n", "```\n", "gate"]"#,
     r#"["```\nnorth\n```", "wall"]"#, r#"["```sh", "north -l", "  - wall", "```", "gate"]"#,
+    r##""See ![north](photos/gate.png) wall""##,
+    r##""![north wall](https://example.com/one.png \"gate\")""##,
+    r##""![](photos/gate.png)""##,
+    r##""[![north](photos/gate.png)](https://example.com/one)""##,
+    r##""[![north](photos/gate.png)](photos/wall.png)""##,
+    r##"["north ", "![wall](photos/gate.png) gate"]"##,
+    r##""- north ![wall](photos/gate.png)\n- ![gate](photos/gate.png)""##,
+    r##""# ![north](photos/gate.png) wall""##,
+    r##""**north ![wall](photos/gate.png) gate**""##,
+    r##""![north ![wall](photos/gate.png)](https://example.com/one)""##,
+    r##"["north", "![wall](photos/gate.png)", {"footnote": "gate"}]"##,
+    r##"{"type": "image", "path": "photos/gate.png", "alt": "north", "caption": ["wall ", {"text": "gate", "bold": true}], "width_percent": 40}"##,
+    r##"["north ", {"type": "image", "path": "photos/gate.png", "alt": "north", "caption": ["wall ", {"text": "gate", "bold": true}], "width_percent": 40}, " wall"]"##,
+    r##"[["north ", {"type": "image", "path": "photos/gate.png", "alt": "north", "caption": ["wall ", {"text": "gate", "bold": true}], "width_percent": 40}], " wall"]"##,
+    r##"{"src": "photos/gate.png", "alt": "north"}"##,
+    r##"["north", {"type": "image", "path": "photos/gate.png", "alt": "north", "caption": ["wall ", {"text": "gate", "bold": true}], "width_percent": 40}, "![wall](photos/gate.png)"]"##,
+    r##"{"type": "table", "header": ["north"], "rows": [["wall"]]}"##,
+    r##"["north", {"type": "list", "style": "bullet", "items": ["wall"]}]"##,
+    r##"{"type": "quote", "text": "north"}"##,
+    r##"["north", {"type": "contents", "title": "wall", "levels": 2}]"##,
+    r##"["north", {"footnote": "gate", "link": "https://example.com/one", "link": "https://example.com/two"}]"##,
+    r##"["north", {"footnote": "gate", "link": "ftp://example.com/one", "href": "https://example.com/two", "link": "https://example.com/three"}]"##,
+    r##"["north", {"footnote": [{"text": "gate", "link": "https://example.com/one"}], "link": "https://example.com/two"}]"##,
+    r##"["north", {"type": "code", "text": "wall\n  gate"}]"##,
+    r##"["north", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "wall"]"##,
+    r##"["north", " ", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, " ", {"text": "wall", "bold": true}]"##,
+    r##"["north", {"break": true}, {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "wall"]"##,
+    r##"["north ![gate](photos/gate.png) ", {"text": "wall", "bold": true}, "."]"##,
+    r##"[{"text": "north", "bold": true}, " ![gate](photos/gate.png)", {"text": "wall", "italic": true}]"##,
+    r##"["north ![gate](photos/gate.png)", "![gate](photos/wall.png)", {"text": "wall", "italic": true}]"##,
+    r##""north\n- wall\n- ![gate](photos/gate.png)\n- gate""##,
+    r##""north\n![gate](photos/gate.png)\nwall""##,
+    r##""north (![gate](photos/gate.png)) wall""##,
+    r##"["north \"wall\"", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "gate"]"##,
+    r##"["north:", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "„wall“", {"type": "image", "path": "photos/gate.png", "alt": "gate"}, "gate"]"##,
+    r##""\"north\"![gate](photos/gate.png)wall""##,
+    r##"["north ![gate](photos/gate.png)", ".wall"]"##,
 ]
 
 const LIST_PLACES: Vec<(str, str)> = [
@@ -60,12 +97,12 @@ const WRONG_ITEMS: Vec<str> = [
 ]
 
 /// Fixes that show no JSON to copy, because only the author can write it. They name all that must stay.
-const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as "]
+const PROSE: Vec<str> = ["Write the code as one text in quotes, such as ", "Write the text without the empty line.", "Write a span for each part of the text", "Write it once. If you need what each of them holds, put it together", "Write the indented lines as an inner list, such as ", "Download the image, and write the path of the file", "Describe what the image shows", "Write a heading block where each part of the document starts", "Keep one of the two, at the place where readers look for it."]
 
 /// Fixes that write words a second time. A link or a note that leaves its text takes the words it stood on, and a heading gets the id of a link.
 const REPEATS: Vec<str> = [" in a paragraph block", "add \"id\": ", "\"id\": \"gate\""]
 
-const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "https://example.com/three", "ftp://example.com/one", "ftp://example.com/two", "ftp://example.com/three", "exa..mple/one", "wall.html", "photos/wall.png"]
+const ADDRESSES: Vec<str> = ["https://example.com/one", "https://example.com/two", "https://example.com/three", "ftp://example.com/one", "ftp://example.com/two", "ftp://example.com/three", "exa..mple/one", "wall.html", "photos/wall.png", "photos/gate.png"]
 
 priv fn range_of(d: solstice.Description, v: solstice.Value) -> (u64, u64) { (d.nodes[v.index.to_u64()].at.to_u64(), d.nodes[v.index.to_u64()].at.to_u64() + d.raw(v).len()) }
 
@@ -116,8 +153,10 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
     for lead in ["paragraph block: ", "to the heading that you mean, such as ", "right after the words it belongs to, such as "] {
         if shown_after(fix, lead) is .Some(block) && block.starts_with("{\"type\"") { edits.push(at_end(source, block)) }
     }
-    if shown_after(fix, "so write this there: ") is .Some(blocks) { edits.push(at_end(source, blocks)) }
-    if fix.contains("No text is left here. ") { edits.push(Edit { from, to, new: "\"Dry\"" }) }
+    let moved = fix.split("so write this ")
+    if moved.len() > 1 && shown_after(moved[1], ": ") is .Some(blocks) { edits.push(at_end(source, blocks)) }
+    if fix.contains("Take this item out of the list around it") { edits.push(taken_out(d, source, v)) }
+    if fix.contains("No text is left here. ") { edits.push(Edit { from, to, new: if fix.contains("Write \"\" for an empty cell.") { "\"\"" } else { "\"Dry\"" } }) }
     if shown_after(fix, "add \"id\": ") is .Some(id) { edits.push(at_end(source, "{\"type\": \"heading\", \"level\": 1, \"text\": \"Quay\", \"id\": $id}")) }
     if shown_after(fix, "in place of this one: ") is .Some(blocks) && value_at(d, d.root(), "content[0]") is .Some(block) {
         edits.push(Edit { from: range_of(d, block).0, to: range_of(d, block).1, new: blocks })
@@ -142,6 +181,10 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
         for child in d.children(span) { if fix.contains(", and take ${std.json.encode(name_of(d, child))} out") { edits.push(taken_out(d, source, child)) } }
         return edits
     }
+    if shown_after(fix, "Put it on the words of the note, such as ") is .Some(note) {
+        if d.mistakes().any({ other => other.at == d.place(span) && other.message.ends_with(" cannot hold a footnote.") }) { return [] }
+        return [Edit { from: range_of(d, span).0, to: range_of(d, span).1, new: note }]
+    }
     if shown_after(fix, "on words of its own, such as ") is .Some(beside) && m.message.starts_with("This span has ") { return [Edit { from: range_of(d, span).1, to: range_of(d, span).1, new: ", $beside" }, taken_out(d, source, v)] }
     if fix.starts_with("Rename it to ") && shown_after(fix, "Rename it to ") is .Some(name) { return [Edit { from: d.nodes[v.index.to_u64()].name.to_u64(), to: from, new: "$name: " }] }
     if shown_after(fix, "write \"text\": ") is .Some(text) {
@@ -152,7 +195,7 @@ priv fn edits_of(d: solstice.Description, source: str, m: solstice.Mistake) -> V
     }
     if fix.starts_with("Keep the words here without ") || fix.starts_with("Put it in a paragraph block") {
         let gone = v
-        if d.kind(v) is .Object && d.children(v).len() > 1 { for child in d.children(v) { if NOTE_NAMES.contains(name_of(d, child)) { gone = child } } }
+        if d.kind(v) is .Object && d.children(v).any({ child => name_of(d, child) == "text" }) { for child in d.children(v) { if NOTE_NAMES.contains(name_of(d, child)) { gone = child } } }
         edits.push(taken_out(d, source, gone))
         return edits
     }
@@ -232,6 +275,8 @@ priv fn changed_words(text: str, before: str, after: str, repeats: bool) -> str 
     let words = own.trim().split(" ")
     for i in 0..words.len() {
         let word = words[i]
+        // A Markdown image becomes a block with this type.
+        if word == "image" && count_of(now, word) > count_of(was, word) { continue }
         if !std.text.is_ascii_digit(word.byte(0)) {
             if count_of(now, word) < count_of(was, word) || !repeats && count_of(now, word) > count_of(was, word) { out.push(" $word ${count_of(was, word)} -> ${count_of(now, word)}") }
             continue
@@ -244,6 +289,56 @@ priv fn changed_words(text: str, before: str, after: str, repeats: bool) -> str 
     out
 }
 
+/// The texts of `doc` as they print, with each footnote as a text of its own.
+priv fn printed_texts(doc: Document) -> Vec<str> {
+    let places: Vec<Vec<Inline>> = [doc.subtitle.clone()]
+    for page in [doc.header.clone(), doc.footer.clone()] { if page is .Some(it) { places.append_cloned([it.left.clone(), it.center.clone(), it.right.clone()]) } }
+    for block in doc.content {
+        match block.body {
+            .Heading(h) => places.push(h.text.clone()),
+            .Paragraph(p) => places.push(p.text.clone()),
+            .List(list) => add_items(mut places, list),
+            .Table(t) => {
+                places.push(t.caption.clone())
+                places.append_cloned(t.header)
+                for row in t.rows { places.append_cloned(row) }
+            },
+            .Quote(q) => places.push(q.text.clone()),
+            .Image(i) => places.push(i.caption.clone()),
+            .Code(_) | .Contents(_) => {},
+        }
+    }
+    let all = [plain_text(text) for text in places]
+    for text in places { for item in text { if item is .Footnote(note) { all.push(std.text.join([s.text.clone() for s in note], "")) } } }
+    all
+}
+
+priv fn add_items(mut places: Vec<Vec<Inline>>, list: ListBlock) {
+    for item in list.items {
+        places.push(item.text.clone())
+        if item.inner is .Some(inner) { add_items(mut places, inner) }
+    }
+}
+
+/// `text` without its quote marks and full stops.
+priv fn without_quote_marks(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if !is_one_of(c, "\"'“”„‘’«».") { out.push_char(c) } }
+    out
+}
+
+/// What a text prints that `original` does not hold: two words as one, empty brackets, or a line with only a mark.
+priv fn print_fault(text: str, original: str, may_join: bool) -> Option<str> {
+    let words = ["north", "wall", "gate"]
+    let (shown, written) = (without_quote_marks(text), without_quote_marks(original))
+    if !may_join { for a in words { for b in words { if text.contains("$a$b") || shown.contains("$a$b") && !written.contains("$a$b") { return .Some("joined $a and $b") } } } }
+    if text.contains("()") && !original.contains("()") { return .Some("empty brackets") }
+    if has_bare_mark(text) && !has_bare_mark(original) { return .Some("a mark without words") }
+    .None
+}
+
+priv fn has_bare_mark(text: str) -> bool { text.split("\n").any({ line => mark_length("$line ", false) > 0 && !has_words(unmarked("$line ", false)) }) }
+
 test "someone who copies each fix loses no word, no address and no image" {
     let faults: Vec<str> = []
     for (places, texts) in [(TEXT_PLACES, WRONG_TEXTS), (LIST_PLACES, WRONG_ITEMS)] {
@@ -253,12 +348,15 @@ test "someone who copies each fix loses no word, no address and no image" {
                     let before = place.replace("TEXT", text)
                     let source = before.clone()
                     let steps = source.clone()
-                    let repeats = false
+                    // The words of a link around an image are its description too.
+                    let repeats = text.contains("[![")
+                    let may_join = false
                     for _ in 0..8 {
                         let d = solstice.Description.parse(source)?
                         read_without_images(mut d)
                         if d.count() == 0 { break }
                         repeats = repeats || d.mistakes().any({ m => REPEATS.any({ words => m.fix.contains(words) }) })
+                        may_join = may_join || d.mistakes().any({ m => m.fix.contains(SPACED) })
                         let (next, clash) = after_all(d, source, at_pace(d, source, pace))
                         if clash != "" { faults.push("$name, $label, two fixes clash: $steps$clash") }
                         if next == source { break }
@@ -270,6 +368,10 @@ test "someone who copies each fix loses no word, no address and no image" {
                     let changed = changed_words(text, before, source, repeats)?
                     if changed != "" { faults.push("$name, $label, words changed:$changed: $steps") }
                     for address in ADDRESSES { if before.contains(address) && !source.contains(address) { faults.push("$name, $label, lost $address: $steps") } }
+                    let written = solstice.Description.parse(text)?
+                    let original = raw_words(written, written.root())
+                    let d = solstice.Description.parse(source)?
+                    if read_without_images(mut d) is .Some(doc) { for line in printed_texts(doc) { if print_fault(line, original, may_join) is .Some(fault) { faults.push("$name, $label, $fault: $steps") } } }
                 }
             }
         }

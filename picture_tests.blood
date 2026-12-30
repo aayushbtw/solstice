@@ -246,6 +246,68 @@ test "a JPEG that relies on a rotation tag is refused in both byte orders" {
     }
 }
 
+priv fn xmp(written: str) -> Vec<u8> { std.bytes.of_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:Description xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" $written</rdf:Description></x:xmpmeta>") }
+
+test "a rotation in XMP is refused, unless EXIF says that the image is upright" {
+    let start = bytes(b"http://ns.adobe.com/xap/1.0/\x00")
+    provide { std.sys.MemFs } {
+        for (written, is_turned) in [
+            ("tiff:Orientation=\"6\">", true), ("tiff:Orientation = '8'>", true), ("><tiff:Orientation>3</tiff:Orientation>", true), ("><tiff:Orientation>\n 6 </tiff:Orientation>", true),
+            ("tiff:Orientation=\"1\">", false), ("tiff:Orientation=\"1\"><tiff:Make>Set tiff:Orientation 6, or tiff:Orientation=\"6\"</tiff:Make>", false), ("tiff:Make=\"tiff:Orientation='6'\" tiff:Orientation=\"1\">", false), ("><!-- <tiff:Orientation>6</tiff:Orientation> -->", false), ("tiff:Make=\"tiff:Orientation 1\" tiff:Orientation=\"6\">", true),
+            ("tiff:Orientation=\"0\">", false), ("tiff:Orientation=\"9\">", false), ("tiff:Orientation=\"\" tiff:Make=\"6\">", false), ("tiff:Make=\"6\">", false), ("tiff:Orientation", false),
+        ] {
+            let segment = jpeg_segment(0xE1, all_bytes([start.clone(), xmp(written)]))
+            std.r#test.assert_eq(written, answer(with_segments(small_jpeg(), segment), ROOM)?.starts_with("bad_image: The JPEG is stored turned"), is_turned)
+            assert answer(with_segments(small_jpeg(), all_bytes([segment.clone(), jpeg_segment(0xE1, exif(true, 3, 1, 1))])), ROOM)? == "Jpeg 9x4"
+            assert answer(with_segments(small_jpeg(), all_bytes([segment, jpeg_segment(0xE1, exif(true, 3, 1, 6))])), ROOM)?.starts_with("bad_image: The JPEG is stored turned")
+            let png = with_chunk(small_png(), png_chunk(b"iTXt", all_bytes([bytes(b"XML:com.adobe.xmp\x00\x00\x00\x00\x00"), xmp(written)])))
+            std.r#test.assert_eq(written, answer(png, ROOM)?.starts_with("bad_image: The PNG is stored turned"), is_turned)
+        }
+    }
+}
+
+/// `png` with `chunk` before its last one.
+priv fn with_chunk(png: Vec<u8>, chunk: Vec<u8>) -> Vec<u8> { all_bytes([bytes(png[..png.len() - 12]), chunk.clone(), bytes(png[png.len() - 12..])]) }
+
+test "a PNG that relies on a rotation tag is refused" {
+    provide { std.sys.MemFs } {
+        for is_little in [true, false] {
+            for value in 0u16..12u16 {
+                let got = answer(with_chunk(small_png(), png_chunk(b"eXIf", exif(is_little, 3, 1, value)[6..])), ROOM)?
+                std.r#test.assert_eq_str("little $is_little, value $value", got, if value >= 2 && value <= 8 { "bad_image: The PNG is stored turned or mirrored, and relies on a rotation tag that not every program follows. Save it upright: open it in an image editor, rotate or flip it until it looks right, and export it without the tag." } else { "Png 5x3" })
+            }
+        }
+        assert answer(with_chunk(small_png(), png_chunk(b"eXIf", b"MM")), ROOM)? == "Png 5x3"
+    }
+}
+
+/// A grey JPEG of one block with a first scan and `more` others.
+priv fn scans(more: u64) -> Vec<u8> {
+    let table = Vec.filled<u8>(65, 1)
+    table[0] = 0
+    let codes = [jpeg_segment(0xC4, all_bytes([[class, 1], Vec.filled<u8>(16, 0)])) for class in [0x00u8, 0x10u8]]
+    let parts: Vec<Vec<u8>> = [bytes(b"\xFF\xD8"), jpeg_segment(0xDB, table), jpeg_segment(0xC2, b"\x08\x00\x08\x00\x08\x01\x01\x11\x00"), codes[0].clone(), codes[1].clone()]
+    for i in 0..more + 1 {
+        let band: u8 = if i == 0 { 0 } else { 1 }
+        parts.push(jpeg_segment(0xDA, [1, 1, 0, band, band, 0]))
+        parts.push([0x7F])
+    }
+    parts.push(bytes(b"\xFF\xD9"))
+    all_bytes(parts)
+}
+
+test "a JPEG with more parts than are read is called uncommon, not damaged" {
+    let want = "bad_image: The JPEG has more than 64 scans or 4,096 segments, an uncommon form that Solstice cannot check. Open it in an image editor, and save it again as a baseline JPEG or as a PNG."
+    let comments: Vec<Vec<u8>> = Vec.filled(4_100, jpeg_segment(0xFE, b"a"))
+    provide { std.sys.MemFs } {
+        assert answer(scans(63), ROOM)? == "Jpeg 8x8"
+        std.r#test.assert_eq_str("scans", answer(scans(64), ROOM)?, want)
+        std.r#test.assert_eq_str("segments", answer(with_segments(small_jpeg(), all_bytes(comments)), ROOM)?, want)
+        let cut = scans(63)
+        assert answer(bytes(cut[..cut.len() - 2]), ROOM)?.starts_with("bad_image: The image is damaged or cut short.")
+    }
+}
+
 test "broken EXIF is no rotation tag and no damage" {
     let whole = exif(true, 3, 1, 6)
     let far = whole.clone()

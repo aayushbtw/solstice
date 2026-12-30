@@ -2,6 +2,8 @@ namespace solstice
 
 const START_OF_SCAN: u8 = 0xDA
 const END_OF_IMAGE: u8 = 0xD9
+/// The most scans that the decoder reads in a JPEG. A file with more counts as damaged there.
+const MAX_SCANS: u64 = 64
 
 @derive(Copy, Eq)
 priv enum PictureKind { Png, Jpeg }
@@ -106,21 +108,96 @@ priv fn exif_orientation(exif: [u8]) -> Option<u16> {
     .None
 }
 
-priv fn jpeg_orientation(data: [u8]) -> Option<u16> {
+/// The orientation in XMP data, written as an attribute or as an element with the usual prefix. Broken XML has none after its fault.
+priv fn xmp_orientation(xmp: [u8]) -> Option<u16> {
+    let start = std.bytes.find_byte_opt(xmp, '<')?
+    let r = (try Reader.new("XMP", xmp[start..].to_vec())).ok()?
+    while true {
+        match (try r.next()).ok()? {
+            .Open => for a in r.tag().attributes { if a.prefix == "tiff" && a.local == "Orientation" { return orientation_from(a.value) } },
+            .Text { text } => if r.depth() > 0 && r.tag().prefix == "tiff" && r.tag().local == "Orientation" { return orientation_from(text) },
+            .Close => {},
+            .End => return .None,
+        }
+    }
+    .None
+}
+
+priv fn orientation_from(text: str) -> Option<u16> { if (try std.num.parse_u64(text.trim())).ok() is .Some(n) && n <= 8 { .Some(n.to_u16()) } else { .None } }
+
+/// What the rotation tags of an image say. The one in EXIF counts before the one in XMP.
+@derive(Copy)
+priv struct Turn { exif: Option<u16> = .None, xmp: Option<u16> = .None }
+
+priv fn Turn.add(mut t: Turn, exif: Option<u16>, xmp: Option<u16>) {
+    if t.exif is .None && exif is .Some(value) && value >= 1 && value <= 8 { t.exif = exif }
+    if t.xmp is .None && xmp is .Some(value) && value >= 1 && value <= 8 { t.xmp = xmp }
+}
+
+priv fn Turn.is_upright(t: Turn) -> bool { (t.exif ?? t.xmp ?? 1) == 1 }
+
+priv fn add_png_turn(data: [u8], mut turn: Turn) -> Option<()> {
+    let r = std.bytes.Reader.new(data)
+    r.skip(8)?
+    while true {
+        let length = r.u32_be()?
+        let name = r.take(4)?
+        let content = r.take(length.to_u64())?
+        r.skip(4)?
+        if name.starts_with(b"eXIf") { turn.add(exif_orientation(content), .None) }
+        if name.starts_with(b"iTXt") && content.starts_with(b"XML:com.adobe.xmp\x00") { turn.add(.None, xmp_orientation(content)) }
+    }
+    .None
+}
+
+priv fn add_jpeg_turn(data: [u8], mut turn: Turn) -> Option<()> {
     let r = std.bytes.Reader.new(data)
     r.skip(2)?
     while true {
-        if r.u8()? != 0xFF { return .None }
-        let marker = r.u8()?
-        while marker == 0xFF { marker = r.u8()? }
+        let (marker, segment) = next_segment(mut r)?
         if marker == START_OF_SCAN || marker == END_OF_IMAGE { return .None }
-        if marker == 0x01 || marker >= 0xD0 && marker <= 0xD7 { continue }
-        let length = r.u16_be()?.to_u64()
-        if length < 2 { return .None }
-        let segment = r.take(length - 2)?
-        if marker == 0xE1 && segment.starts_with(b"Exif\x00\x00") && exif_orientation(segment[6..]) is .Some(value) && value >= 1 && value <= 8 { return .Some(value) }
+        if marker != 0xE1 { continue }
+        if segment.view_of().starts_with(b"Exif\x00\x00") { turn.add(exif_orientation(segment[6..]), .None) }
+        if segment.view_of().starts_with(b"http://ns.adobe.com/xap/1.0/\x00") { turn.add(.None, xmp_orientation(segment)) }
     }
     .None
+}
+
+/// The marker of the next segment of a JPEG, and what the segment holds.
+priv fn next_segment(mut r: std.bytes.Reader) -> Option<(u8, Vec<u8>)> {
+    if r.u8()? != 0xFF { return .None }
+    let marker = r.u8()?
+    while marker == 0xFF { marker = r.u8()? }
+    if marker == END_OF_IMAGE || marker == 0x01 || marker >= 0xD0 && marker <= 0xD7 { return .Some((marker, [])) }
+    let length = r.u16_be()?.to_u64()
+    if length < 2 { return .None }
+    .Some((marker, r.take(length - 2)?.to_vec()))
+}
+
+/// Whether a JPEG has more scans or segments than the decoder reads.
+priv fn has_many_parts(data: [u8]) -> bool {
+    let r = std.bytes.Reader.new(data)
+    r.skip(2) ?? return false
+    let scans: u64 = 0
+    for _ in 0..image.DEFAULT_MAX_CHUNKS + 1 {
+        let marker = (next_segment(mut r) ?? return false).0
+        if marker == END_OF_IMAGE { return false }
+        if marker != START_OF_SCAN { continue }
+        scans += 1
+        if scans > MAX_SCANS { return true }
+        let at = r.pos()
+        while at + 1 < data.len() && (data[at] != 0xFF || data[at + 1] == 0 || data[at + 1] == 0xFF || data[at + 1] >= 0xD0 && data[at + 1] <= 0xD7) { at += 1 }
+        r.seek(at) ?? return false
+    }
+    true
+}
+
+priv fn refuse_turned(kind: str, turn: Turn) fails { BadPicture } {
+    if turn.is_upright() { return }
+    fail bad_picture(
+        "The $kind is stored turned or mirrored, and relies on a rotation tag that not every program follows.",
+        "Save it upright: open it in an image editor, rotate or flip it until it looks right, and export it without the tag.",
+    )
 }
 
 priv fn undecodable(error: image.Error) -> BadPicture {
@@ -163,17 +240,21 @@ priv fn checked_picture(move data: std.bytes.Bytes) -> Picture fails { BadPictur
         // A PNG has more bytes than chunks. The default limit refuses large files that are cut into small chunks.
         let end = png_end(data) ?? data.len()
         let (width, height) = decoded_size(data.view_of()[..end], data.len())?
+        let turn = Turn {}
+        add_png_turn(data.view_of()[..end], mut turn)
+        refuse_turned("PNG", turn)?
         return Picture { kind: .Png, width, height, data }
     }
     if data.view_of().starts_with(b"\xFF\xD8") {
-        let (width, height) = decoded_size(data, image.DEFAULT_MAX_CHUNKS)?
-        let turn = jpeg_orientation(data) ?? 1
-        if turn != 1 {
-            fail bad_picture(
-                "The JPEG is stored turned or mirrored, and relies on a rotation tag that not every program follows.",
-                "Save it upright: open it in an image editor, rotate or flip it until it looks right, and export it without the tag.",
-            )
+        let (width, height) = decoded_size(data, image.DEFAULT_MAX_CHUNKS) catch {
+            bad => {
+                if !has_many_parts(data) { fail bad }
+                fail bad_picture("The JPEG has more than $MAX_SCANS scans or 4,096 segments, an uncommon form that Solstice cannot check.", "Open it in an image editor, and save it again as a baseline JPEG or as a PNG.")
+            },
         }
+        let turn = Turn {}
+        add_jpeg_turn(data, mut turn)
+        refuse_turned("JPEG", turn)?
         return Picture { kind: .Jpeg, width, height, data }
     }
     if other_kind(data) is .Some(name) {

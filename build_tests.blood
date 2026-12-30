@@ -167,6 +167,15 @@ test "mistakes over the first 1,000 are counted" {
     }
 }
 
+test "a missing image is listed before 1,000 later mistakes" {
+    provide { std.sys.MemFs } {
+        let image = "{\"type\": \"image\", \"path\": \"none.png\", \"alt\": \"A kite\"}"
+        std.sys.Fs.write("in.json", std.bytes.of_str(describe("", "$image,${std.text.join(["{\"type\": \"paragraph\"}" for _ in 0..1_000], ",")},$image")))?
+        let report = build_file(build_job("in.json", "out.docx"), 0)
+        assert report.problems[0].kind == "bad_image" && report.problems[0].at == "content[0].path" && report.problems[999].at == "content[999]" && report.more_problems == .Some(2)
+    }
+}
+
 test "input that cannot be read, input that is not JSON and an OUT that cannot be written exit 2" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("good.json", std.bytes.of_str(GOOD_JSON))?
