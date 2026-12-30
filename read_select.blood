@@ -111,7 +111,7 @@ fn own_place(b: Block) -> Option<Place> {
         .SlideNotes(on) => .Some(Place { section: if on.section is .Slide(number) { .Notes(number) } else { on.section.clone() }, spot: .Whole }),
         .ColumnsLeftOut { on, .. } => .Some(on.clone()),
         .List { on, .. } | .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
-        .Paragraph(_) | .Table { .. } | .Sheet { .. } | .Row(_) | .Header { .. } | .Footer { .. } => .None,
+        .Paragraph(_) | .Table { .. } | .Sheet { .. } | .Row(_) | .Header { .. } | .Footer { .. } | .Entry(_) => .None,
     }
 }
 

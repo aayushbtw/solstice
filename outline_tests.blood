@@ -1,0 +1,240 @@
+namespace solstice
+
+priv fn heading_at(name: str, level: u64, label: str, text: str) -> Passage { alone(block_at(name, .Paragraph(Paragraph { kind: .Heading(level), label: label.clone(), ..words(text) }))) }
+
+priv fn text_at(name: str, text: str) -> Passage { alone(paragraph_at(name, text)) }
+
+priv fn a_word_file(last: u64, move passages: Vec<Passage>) -> Invented { invented(.Word, "p1 to p$last", ["p1:p$last"], move passages) }
+
+priv fn long_survey() -> Invented {
+    let survey: Vec<Passage> = [
+        text_at("p1", " "), text_at("p2", "Prepared for the board"),
+        heading_at("p3", 1, "", "Harbour survey"), text_at("p4", "The north wall is unsafe."),
+        heading_at("p5", 2, "2.1", "Repairs"),
+        with_after(text_at("p6", "Close the gate."), [block_at("footnotes.p2", .Note { mark: Mark { number: 1 }, on: place_of("p6"), paragraph: words("At low tide.") })]),
+        alone(block_at("t1", .Table { rows: 4, columns: 2 })), alone(word_row("t1!1", [(1, "p7", "Wall"), (2, "p8", "Length")])), alone(word_row("t1!2", [])), alone(word_row("t1!3", [(1, "p11", "North")])), alone(word_row("t1!4", [])),
+        text_at("p15", "Run the drain."), heading_at("p16", 1, "", " "),
+        alone(block_at("t2", .Table { rows: 1, columns: 1 })), alone(word_row("t2!1", [(1, "p17", "Ferry")])),
+        heading_at("p18", 3, "", "Costs"), heading_at("p19", 2, "", "Dates"), heading_at("p20", 1, "", "End"),
+        alone(Block { body: .Header { pages: "all pages" } }), alone(block_at("header1.t1", .Table { rows: 1, columns: 1 })), alone(word_row("header1.t1!1", [(1, "header1.p1", "Pier")])), text_at("header1.p2", "Harbour"),
+        alone(Block { body: .Footer { pages: "all pages" } }), text_at("footer1.p1", "Page 1"),
+        alone(block_at("footnotes.p5", .Note { mark: Mark { number: 2 }, paragraph: words("Not used.") })),
+    ]
+    a_word_file(20, move survey)
+}
+
+priv fn outline_of(file: Invented) -> str fails { BadArguments, Fault } { text_with(file, ["--outline", "--limit", "0"])? }
+
+priv fn outline_lines(file: Invented) -> str fails { BadArguments, Fault } { below(outline_of(file)?) }
+
+priv fn below(text: str) -> str { text[(std.text.find_byte_from(text, 0, { b => b == '\n' }) ?? 0) + 1..].clone() }
+
+priv fn assert_sizes(file: Invented) -> u64 needs { std.test.Asserts } fails { BadArguments, Fault, std.json.Bad, std.NotFound } {
+    let blocks = std.json.Value.parse(text_with(file, ["--outline", "--json", "--limit", "0"])?)?.get("blocks")?
+    for i in 0..blocks.len() {
+        let at = blocks.at(i)?.get("at")?.as_str() ?? ""
+        std.r#test.assert_eq(at, blocks.at(i)?.get("characters")?.as_u64() ?? 0, std.text.char_count(below(text_with(file, ["--only", at.clone(), "--limit", "0"])?)))
+    }
+    blocks.len()
+}
+
+test "headings, tables, headers and notes give one line each, and their ranges nest" {
+    std.r#test.assert_eq_str("Markdown", outline_of(long_survey())?, """
+        <!-- solstice read in: Word document, outline of all of p1 to p20 -->
+        <!-- p1:p2, 49 characters, starts with "Prepared for the board" -->
+        # Harbour survey <!-- p3:p19, 447 characters -->
+        ## Repairs <!-- p5:p18, 358 characters, label "2.1" -->
+        <!-- table t1, 4 rows, 2 columns, 86 characters -->
+        <!-- table t2, 1 row, 1 column, 47 characters -->
+        ### Costs <!-- p18, 23 characters -->
+        ## Dates <!-- p19, 22 characters -->
+        # End <!-- p20, 19 characters -->
+        <!-- table header1.t1, 1 row, 1 column, 86 characters -->
+        <!-- header1.p2, 28 characters, starts with "Harbour" -->
+        <!-- footer1.p1, 59 characters, starts with "Page 1" -->
+        <!-- footnotes.p5, 38 characters, starts with "Not used." -->
+
+        """)
+    std.r#test.assert_eq("entries", assert_sizes(long_survey())?, 12)
+    assert assert_sizes(a_document())? == 4
+}
+
+test "the outline shows the same places as the whole text" {
+    for file in [long_survey(), two_sheets(), two_slides()] {
+        let start: fn(str) -> str = { json => json[..std.text.find(json, "\"blocks\"") ?? 0].clone() }
+        std.r#test.assert_eq_str("top", start(text_with(file, ["--outline", "--json", "--limit", "0"])?), start(text_with(file, ["--json", "--limit", "0"])?))
+    }
+}
+
+test "the outline prints as JSON" {
+    let json = text_with(long_survey(), ["--outline", "--json", "--limit", "0"])?
+    let _ = std.json.Value.parse(json)?
+    std.r#test.assert_eq_str("JSON", std.text.join(block_lines(json), "\n"), """
+        {"at": "p1:p2", "type": "text", "starts_with": "Prepared for the board", "characters": 49}
+        {"at": "p3:p19", "type": "heading", "level": 1, "text": "Harbour survey", "characters": 447}
+        {"at": "p5:p18", "type": "heading", "level": 2, "label": "2.1", "text": "Repairs", "characters": 358}
+        {"at": "t1", "type": "table", "rows": 4, "columns": 2, "characters": 86}
+        {"at": "t2", "type": "table", "rows": 1, "columns": 1, "characters": 47}
+        {"at": "p18", "type": "heading", "level": 3, "text": "Costs", "characters": 23}
+        {"at": "p19", "type": "heading", "level": 2, "text": "Dates", "characters": 22}
+        {"at": "p20", "type": "heading", "level": 1, "text": "End", "characters": 19}
+        {"at": "header1.t1", "type": "table", "rows": 1, "columns": 1, "characters": 86}
+        {"at": "header1.p2", "type": "text", "starts_with": "Harbour", "characters": 28}
+        {"at": "footer1.p1", "type": "text", "starts_with": "Page 1", "characters": 59}
+        {"at": "footnotes.p5", "type": "text", "starts_with": "Not used.", "characters": 38}
+        """.trim())
+}
+
+test "text without headings gets a new entry after 4,000 characters, but never in a table" {
+    let long = std.text.repeat("sea ", 500)
+    let survey: Vec<Passage> = [text_at("p1", "North $long"), text_at("p2", "South $long"), text_at("p3", "East"), alone(block_at("t1", .Table { rows: 3, columns: 1 }))]
+    for n in 1u64..=3 { survey.push(alone(word_row("t1!$n", [(1, "p${n + 3}", "Row $long")]))) }
+    survey.append_move([text_at("p7", "West"), heading_at("p8", 1, "", "Wind"), text_at("p9", "Kite $long$long"), text_at("p10", "Rope")])
+    let file = a_word_file(10, move survey)
+    std.r#test.assert_eq_str("Markdown", outline_lines(file)?, """
+        <!-- p1:p2, 4038 characters, starts with "North sea sea sea sea sea sea sea sea sea sea sea sea sea sea sea sea sea sea" -->
+        <!-- p3:p6, 6082 characters, starts with "East" -->
+        <!-- table t1, 3 rows, 1 column, 6065 characters -->
+        <!-- p7, 17 characters, starts with "West" -->
+        # Wind <!-- p8:p10, 4055 characters -->
+        <!-- p10, 18 characters, starts with "Rope" -->
+
+        """)
+    assert assert_sizes(file)? == 6
+}
+
+test "a document that is only a table shows all of its paragraphs" {
+    let file = a_word_file(4, [alone(block_at("t1", .Table { rows: 2, columns: 2 })), alone(word_row("t1!1", [(1, "p1", "Wall"), (2, "p2", "Length")])), alone(word_row("t1!2", [(1, "p3", "North"), (2, "p4", "120")]))])
+    std.r#test.assert_eq_str("Markdown", outline_of(file)?, """
+        <!-- solstice read in: Word document, outline of all of p1 to p4 -->
+        <!-- table t1, 2 rows, 2 columns, 78 characters -->
+
+        """)
+    assert text_with(file, ["--outline", "--json"])?.contains("\"shown\": [\"p1:p4\"]") && assert_sizes(file)? == 1
+}
+
+test "a long heading gives its first words, and no text can end a comment" {
+    let long = "Wall --> <!-- \"x\" ${std.text.repeat("é", 70)} ${std.text.repeat("tide ", 40)}"
+    let file = a_word_file(5, [text_at("p1", "\n --> a \"b\" <!-- c"), heading_at("p2", 7, "1.", long), heading_at("p3", 1, "", "a --> b *c* <!-- d"), heading_at("p4", 1, "", std.text.repeat("é", 200)), heading_at("p5", 1, "", std.text.repeat("é", 201))])
+    std.r#test.assert_eq_str("Markdown", outline_lines(file)?, """
+        <!-- p1, 35 characters, starts with "--\\> a \\"b\\" \\<!-- c" -->
+        <!-- p2, 331 characters, heading 7, label "1.", starts with "Wall --\\> \\<!-- \\"x\\"" -->
+        # a --> b *c* \\<!-- d <!-- p3, 34 characters -->
+        # LONG <!-- p4, 215 characters -->
+        <!-- p5, 216 characters, heading 1, starts with "SHORT" -->
+
+        """.replace("LONG", std.text.repeat("é", 200)).replace("SHORT", std.text.repeat("é", 80)))
+    assert assert_sizes(file)? == 5
+}
+
+test "a sheet has its size, whether it is hidden, and each table once" {
+    let tables = list_of(.Tables, [ListItem { name: "Kites", range: "A1:B2" }])
+    let old = sheet_at("Old prices", "A1:B9", [1, 2])
+    old.body = .Sheet { name: "Old prices", range: .Some(an_area("A1:B9")), is_hidden: true, columns: [1, 2] }
+    let old_tables = Block { body: .List { kind: .Tables, on: .Some(Place { section: .Named("Old prices"), spot: .Whole }), items: [ListItem { name: "a; --> b", range: "A1:B9" }] } }
+    let file = invented(.Excel, "3 sheets", ["Costs", "'Old prices'", "Blank"], [
+        alone(sheet_at("Costs", "A1:B3", [1, 2])), with_after(sheet_row("Costs", 1, [(1, "Kite"), (2, "Weight")]), [tables.clone()]), with_after(sheet_row("Costs", 2, [(1, "Delta")]), [tables, list_of(.Tables, [ListItem { name: "Late", range: "A2:A3" }])]), sheet_row("Costs", 3, [(1, "end")]),
+        with_after(alone(old), [old_tables]), alone(Block { at: .Some(Place { section: .Named("Blank"), spot: .Whole }), body: .Sheet { name: "Blank" } }),
+        alone(Block { body: .List { kind: .Names, items: [ListItem { range: "", name: "Rate", value: "=0.2" }] } }),
+    ])
+    std.r#test.assert_eq_str("Markdown", outline_of(file)?, """
+        <!-- solstice read in: Excel workbook, outline of all of 3 sheets -->
+        <!-- sheet Costs, A1:B3, 153 characters, tables: Kites Costs!A1:B2; Late Costs!A2:A3 -->
+        <!-- sheet 'Old prices', A1:B9, hidden, 78 characters, tables: "a; --\\> b" 'Old prices'!A1:B9 -->
+        <!-- sheet Blank, empty, 28 characters -->
+
+        """)
+    std.r#test.assert_eq_str("JSON", std.text.join(block_lines(text_with(file, ["--outline", "--json"])?), "\n"), """
+        {"at": "Costs", "type": "sheet", "name": "Costs", "range": "A1:B3", "tables": [{"name": "Kites", "range": "Costs!A1:B2"}, {"name": "Late", "range": "Costs!A2:A3"}], "characters": 153}
+        {"at": "'Old prices'", "type": "sheet", "name": "Old prices", "range": "A1:B9", "hidden": true, "tables": [{"name": "a; --> b", "range": "'Old prices'!A1:B9"}], "characters": 78}
+        {"at": "Blank", "type": "sheet", "name": "Blank", "characters": 28}
+        """.trim())
+    assert assert_sizes(file)? == 3 && assert_sizes(two_sheets())? == 3
+}
+
+test "a slide has its title or its first words, and its notes count" {
+    let title: fn(str, str) -> Passage = { name, text => heading_at(name, 1, "", text) }
+    let file = invented(.PowerPoint, "5 slides", ["slide1:slide5"], [
+        alone(block_at("slide1", .Slide { number: 1, section: "Low, \"tide\"" })), title("slide1.p1", "Harbour"), title("slide1.p2", ""), title("slide1.p3", "plan"), text_at("slide1.p4", "Close the gate"),
+        alone(Block { body: .SlideNotes(sure_place("slide1")) }), title("slide1.notes.p1", "Say this slowly."),
+        alone(block_at("slide2", .Slide { number: 2, is_hidden: true })), alone(block_at("slide2.t1", .Table { rows: 2, columns: 1 })), alone(word_row("slide2.t1!1", [])), alone(word_row("slide2.t1!2", [(1, "slide2.p2", "Day shift")])),
+        alone(block_at("slide3", .Slide { number: 3 })), alone(block_at("slide5", .Slide { number: 5, is_hidden: true })), title("slide5.p1", "Night shift"),
+    ])
+    std.r#test.assert_eq_str("Markdown", outline_of(file)?, """
+        <!-- solstice read in: PowerPoint presentation, outline of slide1 to slide3, slide5 of 5 slides -->
+        # Harbour plan <!-- slide1, section "Low, \\"tide\\"", 220 characters -->
+        <!-- slide2, hidden, 87 characters, starts with "Day shift" -->
+        <!-- slide3, 16 characters -->
+        # Night shift <!-- slide5, hidden, 57 characters -->
+
+        """)
+    std.r#test.assert_eq_str("JSON", std.text.join(block_lines(text_with(file, ["--outline", "--json"])?), "\n"), """
+        {"at": "slide1", "type": "slide", "number": 1, "section": "Low, \\"tide\\"", "title": "Harbour plan", "characters": 220}
+        {"at": "slide2", "type": "slide", "number": 2, "hidden": true, "starts_with": "Day shift", "characters": 87}
+        {"at": "slide3", "type": "slide", "number": 3, "characters": 16}
+        {"at": "slide5", "type": "slide", "number": 5, "hidden": true, "title": "Night shift", "characters": 57}
+        """.trim())
+    assert assert_sizes(file)? == 4
+}
+
+test "a cut goes on at the next line, and all runs together give the same lines" {
+    for file in [long_survey(), two_sheets()] {
+        for style in ["--outline", "--json"] {
+            let whole = if style == "--json" { block_lines(text_with(file, ["--outline", "--json", "--limit", "0"])?) } else { outline_lines(file)?.trim().lines() }
+            let got: Vec<str> = []
+            let from: Vec<str> = []
+            let runs: u64 = 0
+            while runs == 0 || !from.is_empty() {
+                let args = ["--limit", "120"].to_vec()
+                args.append_cloned(from)
+                if style == "--json" { args.push("--json") }
+                args.push("--outline")
+                let (out, _) = read_invented(file, args)?
+                let lines = if style == "--json" { block_lines(out.text) } else { [l.clone() for l in out.text.trim().lines() if !l.starts_with("<!-- solstice") && !l.starts_with("<!-- cut")] }
+                got.append_move(lines)
+                from = []
+                if out.note.contains("--from ") {
+                    let rest = out.note.split("--from ")[1].clone()
+                    std.r#test.assert_msg(rest.ends_with(" and the same --outline"), out.note)
+                    from = ["--from", unquoted_word(rest.replace(" and the same --outline", ""))]
+                }
+                runs += 1
+            }
+            std.r#test.assert_eq_str(style, std.text.join(got, "\n"), std.text.join(whole, "\n"))
+            assert runs > 1
+        }
+    }
+    let (out, _) = read_invented(long_survey(), ["--outline", "--limit", "200"])?
+    std.r#test.assert_eq_str("note", out.note, "cut: the outline of p1 to p17 of p20 is shown. Continue with --from t1 and the same --outline")
+    std.r#test.assert_msg(out.text.starts_with("<!-- solstice read in: Word document, ${out.note} -->\n") && out.text.ends_with("<!-- ${out.note} -->\n"), out.text)
+}
+
+test "an entry that is too large to measure says so" {
+    let outline = Outline.new(300)
+    for p in long_survey().passages { outline.add(p) }
+    let lines = [block_line(p.block) for p in outline.finish()]
+    std.r#test.assert_eq_str("lines", std.text.join(lines.slice(1, 4), "\n"), "# Harbour survey <!-- p3:p19, over 399 characters -->\n## Repairs <!-- p5:p18, over 310 characters, label \"2.1\" -->\n<!-- table t1, 4 rows, 2 columns, 86 characters -->")
+    let small = Outline.new(20)
+    small.add(text_at("p1", std.text.repeat("sea ", 9)))
+    std.r#test.assert_eq_str("JSON", small.finish()[0].json(), "{\"at\": \"p1\", \"type\": \"text\", \"starts_with\": \"sea sea sea sea sea sea sea sea sea\", \"characters\": 49, \"characters_over\": true}")
+}
+
+test "an outline refuses places to read, and names a place that is not there" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("in.docx", zipped(small_word())?)?
+        std.sys.Fs.write("in.xlsx", zipped(small_excel())?)?
+        for option in [["--only", "p1"], ["--slide", "1"]] {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(["read", "in.docx", "--outline", option[0].clone(), option[1].clone()]) == 2
+            std.r#test.assert_eq_str("stderr", std.sys.Stdio.Capture.stderr_text()?, "--outline shows the whole file. Leave out --only and --slide, or leave out --outline to read a place.\n$READ_USAGE\n")
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        for (place, exit) in [("p9", 1u8), ("header1.p1", 0), ("header1.p2", 1), ("t1!1", 0), ("t1!7", 1), ("t9", 1)] { std.r#test.assert_eq(place, run(["read", "in.docx", "--outline", "--from", place.clone()]), exit) }
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["read", "in.docx", "--outline", "--from", "t9"]) == 1
+        std.r#test.assert_msg(std.sys.Stdio.Capture.stdout_text()?.contains("The file has no place t9 that Solstice can read. Fix: Use one of its places: p1 to p5, t1, header1.p1, header1.t1."), std.sys.Stdio.Capture.stdout_text()?)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["read", "in.xlsx", "--outline"]) == 0
+        std.r#test.assert_msg(std.sys.Stdio.Capture.stdout_text()?.ends_with("<!-- sheet Costs, A1, 60 characters -->\n<!-- sheet Again, A1, 60 characters -->\n"), std.sys.Stdio.Capture.stdout_text()?)
+    }
+}

@@ -149,7 +149,7 @@ priv fn paragraphs_of(p: Passage, section: Section) -> Option<Places> {
     .Some(Places { first: Place { section: section.clone(), spot: .Paragraph(first) }, last: Place { section: section.clone(), spot: .Paragraph(last) } })
 }
 
-priv fn OutputPiece.size(s: OutputPiece) -> u64 {
+fn OutputPiece.size(s: OutputPiece) -> u64 {
     let lists = s.lists.size().characters
     if s.is_json { return s.characters + lists }
     let end = s.lines.len()
@@ -273,7 +273,9 @@ pub fn OutputPiece.add(mut s: OutputPiece, move p: Passage, move pick: Pick) fai
     s.put_held()
     s.held.clear()
     s.put(p)
-    if own is .Some(place) {
+    if p.block.body is .Entry(entry) {
+        if entry.own is .Some(places) { s.shown.add(places) }
+    } else if own is .Some(place) {
         if p.block.body is .Slide { .. } { s.shown.start(place) }
         if paragraphs_of(p, place.section) is .Some(run) { s.shown.add(run) }
     }

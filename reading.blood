@@ -280,6 +280,29 @@ pub enum Body {
     List { kind: ListKind, on: Option<Place> = .None, items: Vec<ListItem> }
     /// Cells of the row `on` that did not fit. `only` is the place that shows them.
     ColumnsLeftOut { on: Place, only: Place }
+    /// A line of `read --outline`, never a block of the file.
+    Entry { entry: Entry }
+}
+
+/// `label` is that of the heading paragraph. The ranges of `tables` name the sheet too.
+pub enum EntryKind {
+    Heading { level: u64, label: str }
+    Text
+    Table { rows: u64, columns: u64 }
+    Sheet { name: str, range: Option<solstice.excel.Area>, is_hidden: bool, tables: Vec<ListItem> }
+    Slide { number: u64, is_hidden: bool, section: str }
+}
+
+/// `places` is what `--only` needs to print all of it, and `own` the part that no later entry has.
+/// `characters` is how much `--only` prints. With `is_over` it is more than that. With `is_start`, `text` is only the first words.
+pub struct Entry {
+    pub kind: EntryKind
+    pub places: Places
+    pub own: Option<Places> = .None
+    pub characters: u64 = 0
+    pub is_over: bool = false
+    pub text: str = ""
+    pub is_start: bool = false
 }
 
 /// Each cell has the number of its column, from 1. The columns ascend, and blank cells are left out.

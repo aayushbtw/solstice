@@ -199,6 +199,13 @@ priv fn type_name(b: Body) -> str {
         .Equation { .. } => "equation",
         .List { kind, .. } => list_name(kind).replace(" ", "_"),
         .ColumnsLeftOut { .. } => "columns_left_out",
+        .Entry(entry) => match entry.kind {
+            .Heading { .. } => "heading",
+            .Text => "text",
+            .Table { .. } => "table",
+            .Sheet { .. } => "sheet",
+            .Slide { .. } => "slide",
+        },
     }
 }
 
@@ -298,12 +305,42 @@ priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
             f.text("on", on.name())
             f.text("only", only.name())
         },
+        .Entry(entry) => f.entry(entry),
     }
+}
+
+priv fn JsonFields.entry(mut f: JsonFields, e: Entry) {
+    let words = if e.is_start { "starts_with" } else if e.kind is .Slide { .. } { "title" } else { "text" }
+    match e.kind {
+        .Heading { level, label } => {
+            f.number("level", level)
+            f.text("label", label)
+        },
+        .Text => {},
+        .Table { rows, columns } => {
+            f.number("rows", rows)
+            f.number("columns", columns)
+        },
+        .Sheet { name, range, is_hidden, tables } => {
+            f.text("name", name)
+            if range is .Some(a) { f.text("range", a.name()) }
+            f.flag("hidden", is_hidden, false)
+            f.list("tables", [item_json(t) for t in tables])
+        },
+        .Slide { number, is_hidden, section } => {
+            f.number("number", number)
+            f.flag("hidden", is_hidden, false)
+            f.text("section", section)
+        },
+    }
+    f.text(words, e.text)
+    f.number("characters", e.characters)
+    f.flag("characters_over", e.is_over, false)
 }
 
 priv fn block_json(b: Block, in_cell: bool) -> str {
     let f = JsonFields {}
-    if b.at is .Some(p) { f.text("at", p.name()) }
+    if b.body is .Entry(entry) { f.text("at", entry.places.name()) } else if b.at is .Some(p) { f.text("at", p.name()) }
     let kind = type_name(b.body)
     if !(in_cell && kind == "paragraph") { f.text("type", kind) }
     f.body(b.at, b.body)

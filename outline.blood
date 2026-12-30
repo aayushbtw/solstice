@@ -1,0 +1,251 @@
+namespace solstice
+
+/// Text without headings gets a new entry after this many characters.
+const TEXT_STEP: u64 = 4_000
+
+/// In characters. A longer heading or title gives only its first words.
+const MAX_TITLE: u64 = 200
+const MAX_START: u64 = 80
+
+priv struct Measure { piece: OutputPiece, is_over: bool = false }
+
+@derive(Copy)
+priv struct Measured { characters: u64, is_over: bool, starts_with_text: bool, ends_with_row: bool }
+
+priv fn Measure.new(max_bytes: u64) -> Measure { Measure { piece: OutputPiece.new(false, 0, max_bytes) } }
+
+priv fn Measure.add(mut m: Measure, p: Passage, is_printed: bool) {
+    if m.is_over { return }
+    try { m.piece.add(p.clone(), Pick { is_printed, cut: own_place(p.block) })? } catch { Fault { .. } => m.is_over = true }
+    if m.piece.is_full() { m.is_over = true }
+}
+
+priv fn Measure.size(m: Measure) -> u64 { m.piece.size() }
+
+priv fn Measure.finish(move m: Measure) -> Measured {
+    let size = m.size()
+    let texts: Vec<str> = []
+    try { texts = m.piece.finish(false)? } catch { Fault { .. } => return Measured { characters: size, is_over: true, starts_with_text: false, ends_with_row: false } }
+    let text = std.text.join(texts, "")
+    Measured { characters: std.text.char_count(text), is_over: m.is_over || m.piece.is_full(), starts_with_text: could_be_row(text), ends_with_row: ends_with_row(text) }
+}
+
+struct Outline {
+    priv max_bytes: u64
+    priv entries: Vec<Entry> = []
+    /// The entries that the next passage belongs to: a sheet, a slide, or headings from the outside in and then a text.
+    priv open: Vec<u64> = []
+    priv section: Option<Section> = .None
+    /// What was printed since the last entry opened or closed.
+    priv measure: Measure
+    /// The characters since the innermost entry opened, without those in `measure`.
+    priv since: u64 = 0
+    priv is_after_row: bool = false
+    /// The table that the reader is in. It is measured apart, because `--only t3` also prints rows without text.
+    priv table: Option<u64> = .None
+    priv table_measure: Measure
+    /// Lines without a place, such as that of a header. They print with the next passage that has one.
+    priv waiting: Vec<Passage> = []
+    /// The tables of the sheet, and those that were there already, because every row that a table covers names it again.
+    priv tables: Vec<ListItem> = []
+    priv known: std.BTreeSet<ListItem> = std.BTreeSet.new()
+}
+
+fn Outline.new(max_bytes: u64) -> Outline { Outline { max_bytes, measure: Measure.new(max_bytes), table_measure: Measure.new(max_bytes) } }
+
+priv fn Outline.end_table(mut o: Outline) {
+    let .Some(i) = std.mem.replace(mut o.table, .None) else { return }
+    let done = std.mem.replace(mut o.table_measure, Measure.new(o.max_bytes)).finish()
+    o.entries[i].characters = done.characters
+    o.entries[i].is_over = done.is_over
+}
+
+priv fn Outline.end_stretch(mut o: Outline) {
+    let done = std.mem.replace(mut o.measure, Measure.new(o.max_bytes)).finish()
+    // Markdown puts an empty line between a table and text.
+    let gap: u64 = if o.is_after_row && done.starts_with_text { 1 } else { 0 }
+    for i in o.open {
+        if o.entries[i].characters > 0 { o.entries[i].characters += gap }
+        o.entries[i].characters += done.characters
+        o.entries[i].is_over = o.entries[i].is_over || done.is_over
+    }
+    o.since += done.characters
+    o.is_after_row = done.ends_with_row
+}
+
+priv fn Outline.close_all(mut o: Outline) {
+    o.end_table()
+    o.end_stretch()
+    let tables = std.mem.take(mut o.tables)
+    if !tables.is_empty() && o.entries[o.open[0]].kind is .Sheet { name, range, is_hidden, .. } { o.entries[o.open[0]].kind = .Sheet { name: name.clone(), range, is_hidden, tables } }
+    o.known.clear()
+    o.open.clear()
+}
+
+priv fn Outline.start(mut o: Outline, kind: EntryKind, at: Place, text: str) {
+    let places = Places { first: at.clone(), last: at.clone() }
+    o.open.push(o.entries.len())
+    o.entries.push(Entry { kind: kind.clone(), places: places.clone(), own: .Some(places), text: text.clone() })
+    o.since = 0
+}
+
+priv fn Outline.close_text(mut o: Outline) {
+    if !o.open.is_empty() && o.entries[o.open[o.open.len() - 1]].kind is .Text { o.open.truncate(o.open.len() - 1) }
+}
+
+priv fn Outline.close_headings(mut o: Outline, level: u64) {
+    o.close_text()
+    while !o.open.is_empty() && o.entries[o.open[o.open.len() - 1]].kind is .Heading { level: own, .. } && own >= level { o.open.truncate(o.open.len() - 1) }
+}
+
+priv fn heading_of(b: Block) -> Option<(u64, Paragraph)> {
+    if b.body is .Paragraph(p) && p.kind is .Heading(level) && plain_text(p.content).trim() != "" { .Some((level, p.clone())) } else { .None }
+}
+
+priv fn first_text(b: Block) -> str {
+    let blocks: Vec<Block> = []
+    add_blocks(b, mut blocks)
+    for inner in blocks {
+        let text = match inner.body {
+            .Paragraph(p) => plain_text(p.content),
+            .Note { paragraph, .. } => plain_text(paragraph.content),
+            .Comment { text, .. } => text.clone(),
+            _ => "",
+        }
+        if text.trim() != "" { return first_words(text) }
+    }
+    ""
+}
+
+/// Where the text ends after `count` characters, or None when it is not longer.
+priv fn end_after(text: str, count: u64) -> Option<u64> {
+    let at: u64 = 0
+    for _ in 0..count {
+        if at == text.len() { return .None }
+        at += std.text.decode_char(text, at).len
+    }
+    if at == text.len() { .None } else { .Some(at) }
+}
+
+priv fn first_words(text: str) -> str {
+    let all = text.trim().clone()
+    let .Some(end) = end_after(all, MAX_START) else { return all }
+    let blank: Option<u64> = .None
+    let at: u64 = 0
+    while at <= end {
+        let next = std.text.decode_char(all, at)
+        if std.text.is_whitespace(next.c) { blank = .Some(at) }
+        at += next.len
+    }
+    all[..blank ?? end].trim().clone()
+}
+
+priv fn Entry.start_with(mut e: Entry, b: Block) {
+    if e.text != "" { return }
+    e.text = first_text(b)
+    e.is_start = e.text != ""
+}
+
+priv fn extend(mut places: Places, run: Places) {
+    if joined_runs(places, run) is .Some(all) { places = all }
+}
+
+priv fn Outline.add_to_unit(mut o: Outline, p: Passage) {
+    o.measure.add(p, true)
+    let i = o.open[0]
+    let section = o.entries[i].places.first.section.clone()
+    if section is .Slide(_) {
+        if p.block.at is .Some(at) && at.section == section && heading_of(p.block) is .Some((_, paragraph)) {
+            let title = plain_text(paragraph.content)
+            o.entries[i].text = if o.entries[i].text == "" || o.entries[i].is_start { title } else { "${o.entries[i].text} $title" }
+            o.entries[i].is_start = false
+        } else { o.entries[i].start_with(p.block) }
+        return
+    }
+    for b in p.after {
+        let .List { kind: .Tables, items, .. } = b.body else { continue }
+        for item in items {
+            if !o.known.insert(item.clone()) { continue }
+            let range = if parse_cells(item.range) is .Some(cells) { Place { section: section.clone(), spot: .Grid(cells) }.name() } else { item.range.clone() }
+            o.tables.push(ListItem { range, ..item.clone() })
+        }
+    }
+}
+
+priv fn has_paragraph_in(p: Passage, section: Section) -> bool { blocks_in(p).any({ b => own_place(b) is .Some(at) && at.section == section && at.spot is .Paragraph(_) }) }
+
+fn Outline.add(mut o: Outline, p: Passage) {
+    let unit: Option<EntryKind> = match p.block.body {
+        .Sheet { name, range, is_hidden, .. } => .Some(.Sheet { name: name.clone(), range, is_hidden, tables: [] }),
+        .Slide { number, is_hidden, section } => .Some(.Slide { number, is_hidden, section: section.clone() }),
+        _ => .None,
+    }
+    if unit is .Some(kind) && own_place(p.block) is .Some(at) {
+        o.close_all()
+        o.section = .Some(at.section.clone())
+        o.start(kind, at, "")
+    }
+    if p.block.body is .List { on: .None, .. } { return }
+    if !o.open.is_empty() && o.entries[o.open[0]].kind is .Sheet { .. } | .Slide { .. } { return o.add_to_unit(p) }
+    let .Some(at) = p.block.at else {
+        if p.block.body is .Header { .. } | .Footer { .. } | .TextBox(_) | .Note { .. } { o.waiting.push(p.clone()) } else if !o.open.is_empty() { o.measure.add(p, true) }
+        return
+    }
+    o.add_text(p, at)
+}
+
+priv fn Outline.add_text(mut o: Outline, p: Passage, at: Place) {
+    if o.section != .Some(at.section.clone()) {
+        o.close_all()
+        o.section = .Some(at.section.clone())
+    }
+    let is_row = p.block.body is .Row(_)
+    let is_table = p.block.body is .Table { .. }
+    if !is_row { o.end_table() }
+    if p.block.body is .Table { rows, columns, .. } {
+        o.table = .Some(o.entries.len())
+        o.entries.push(Entry { kind: .Table { rows, columns }, places: Places { first: at.clone(), last: at.clone() } })
+    } else if heading_of(p.block) is .Some((level, paragraph)) {
+        o.end_stretch()
+        o.close_headings(level)
+        o.start(.Heading { level, label: paragraph.label.clone() }, at, plain_text(paragraph.content))
+    } else if !is_row && (o.open.is_empty() || o.since + o.measure.size() >= TEXT_STEP) {
+        o.end_stretch()
+        o.close_text()
+        o.start(.Text, at, "")
+    }
+    if paragraphs_of(p, at.section) is .Some(run) {
+        for i in o.open { extend(mut o.entries[i].places, run) }
+        let latest: Option<u64> = if o.open.is_empty() { o.table } else { .Some(o.open[o.open.len() - 1]) }
+        if latest is .Some(i) {
+            let own = o.entries[i].own.clone() ?? run.clone()
+            extend(mut own, run)
+            o.entries[i].own = .Some(own)
+        }
+    }
+    let waiting = std.mem.take(mut o.waiting)
+    waiting.push(p.clone())
+    let is_covered = !is_table && (!is_row || has_paragraph_in(p, at.section))
+    for i in 0..waiting.len() {
+        if o.table is .Some(_) { o.table_measure.add(waiting[i], true) }
+        if !o.open.is_empty() { o.measure.add(waiting[i], i + 1 < waiting.len() || is_covered) }
+    }
+    if o.open.is_empty() { return }
+    let last = o.open[o.open.len() - 1]
+    if o.entries[last].kind is .Text { o.entries[last].start_with(p.block) }
+}
+
+/// The entries in the order of the file. `at` is where `--from` goes on.
+fn Outline.finish(mut o: Outline) -> Vec<Passage> {
+    o.close_all()
+    let out: Vec<Passage> = []
+    for entry in std.mem.take(mut o.entries) {
+        let e = entry.clone()
+        if !e.is_start && end_after(e.text, MAX_TITLE) is .Some(_) {
+            e.text = first_words(e.text)
+            e.is_start = true
+        }
+        out.push(Passage { block: Block { at: .Some(e.places.first.clone()), body: .Entry(e) } })
+    }
+    out
+}

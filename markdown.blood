@@ -777,7 +777,34 @@ priv fn block_line(b: Block) -> str {
             let (are, them) = if area.left == area.right { ("is", "it") } else { ("are", "them") }
             comment_line("row ${row_number(.Some(on.clone()))}: ${columns_named(area.left, area.right)} $are not shown. Show $them with --only ${shell_text(only, true)}")
         },
+        .Entry(entry) => entry.line(),
     }
+}
+
+priv fn Entry.line(e: Entry) -> str {
+    let at = e.places.name()
+    let size = "${if e.is_over { "over " } else { "" }}${counted(e.characters, "character", "characters")}"
+    let start = if e.is_start { "starts with ${in_quotes(e.text)}" } else { "" }
+    match e.kind {
+        .Heading { level, label } => {
+            if !e.is_start { return title_line(e.text, level, label, commas([at, size])) }
+            comment_line(commas([at, size, "heading $level", if label == "" { "" } else { "label ${in_quotes(label)}" }, start]))
+        },
+        .Text => comment_line(commas([at, size, start])),
+        .Table { rows, columns } => comment_line(commas(["table $at", counted(rows, "row", "rows"), counted(columns, "column", "columns"), size])),
+        .Sheet { range, is_hidden, tables, .. } => {
+            let sheet = comment_text(commas(["sheet $at", if range is .Some(a) { a.name() } else { "empty" }, if is_hidden { "hidden" } else { "" }, size]))
+            "<!-- $sheet${if tables.is_empty() { "" } else { ", tables: ${std.text.join([t.print() for t in tables], "; ")}" }} -->"
+        },
+        .Slide { is_hidden, section, .. } => {
+            let slide = commas([at, if is_hidden { "hidden" } else { "" }, if section == "" { "" } else { "section ${in_quotes(section)}" }, size])
+            if e.is_start || e.text == "" { comment_line(commas([slide, start])) } else { title_line(e.text, 1, "", slide) }
+        },
+    }
+}
+
+priv fn title_line(text: str, level: u64, label: str, remark: str) -> str {
+    paragraph_line(.None, Paragraph { kind: .Heading(level), label: label.clone(), content: [.Text(text.clone())] }, "", remark)
 }
 
 priv fn on_thing(what: str, on: Option<Place>) -> str { if on is .Some(_) { on_place("$what on", on) } else { what.clone() } }

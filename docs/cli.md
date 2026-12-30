@@ -32,7 +32,7 @@ JSON fields:
 ## `read`
 
 ```sh
-./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
+./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--outline] [--limit N] [--json]
 ```
 
 `read` prints the text, tables, headers, footers, notes, comments, and tracked changes of Word files, the cells, formulas, comments, pictures, text boxes, and lists of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
@@ -135,6 +135,7 @@ Options:
 - `--only PLACE` prints only this place. Give it several times to print several places. They print in the order of the file, each block once.
 - `--slide N` is the same as `--only slideN`.
 - `--from PLACE` starts at this place. With `--only`, it says where to start in what `--only` chooses.
+- `--outline` prints one line for each heading, stretch of text, table, sheet, or slide, with its place and character count. Using it with `--only` or `--slide` exits `2`.
 - `--limit N` stops after `N` characters. The default is 20,000, and `0` means no limit.
 
 Exit codes:
@@ -161,6 +162,7 @@ JSON fields:
   - A `comment` has `on`, `author`, `date`, `text`, `replies` (`author`, `date`, `text`), and `resolved` when it is done. In a Word file, `about` has the words that it is about, and `"about_cut": true` means that `about` is only the start of the words. A comment in a Word file has `at` when nothing refers to it.
   - A `change` has `on`, `kind` (`insertion`, `deletion`, or `move`), and optional `author`, `date`, `text`, `before`, `paragraph_end`, `joined_with`, `to`, and `from`.
   - A list of a sheet has `on` with the sheet and `items`. Its `type` is `number_formats`, `merged`, `hidden`, `names`, `tables`, or `links`. An item has `range`, such as `B2:B9`, `5:9`, or `C:D`, and optional `name` and `value`. `value` is a number format or the address of a link. A `names` block without `on` belongs to the workbook. Its items have `name` and `value`, and no `range`.
+  - With `--outline`, each block is an outline entry with `type` `heading`, `text`, `table`, `sheet`, or `slide`, and `characters`, plus `"characters_over": true` when measuring stopped. `at` can be a range, such as `p3:p19`. Entries can also have `starts_with`, `title` on a slide, or `tables` on a sheet. Table and sheet rows do not follow.
 - `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `tracked_changes`, `formatting_changes`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_texts`, `hidden_sheets`, `hidden_rows`, `hidden_columns`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
@@ -189,6 +191,29 @@ A row whose shared texts and formulas take more than 64 MiB exits `2` with the k
 - A range can end after the last place of the file. Only its start must exist.
 
 When a table or sheet starts at a later row, its comment and column letters print again. A table in a Word or PowerPoint file also has its first row again as the header. The comment says which rows follow, such as `rows 5 to 20 of 300`.
+
+### The outline
+
+`--outline` lists the parts of a file with their places and sizes:
+
+```markdown
+<!-- solstice read survey.docx: Word document, outline of all of p1 to p20 -->
+<!-- p1:p2, 49 characters, starts with "Prepared for the board" -->
+# Harbour survey <!-- p3:p19, 447 characters -->
+## Repairs <!-- p5:p18, 358 characters, label "2.1" -->
+<!-- table t1, 4 rows, 2 columns, 86 characters -->
+<!-- footer1.p1, 59 characters, starts with "Page 1" -->
+```
+
+Each line gives a place for `--only` and the number of characters that `--only PLACE --limit 0` prints in Markdown, without the lines before the blocks. JSON reports the same number. Output with `--json` is larger than that count.
+
+- In Word files, a heading covers its whole section, including lower headings, up to the next heading of the same or a higher level. Sizes of nested lines do not add up. A document title with the Title style counts as level 1, so its range ends at the next level 1 heading.
+- In Word files, tables get their own line with row and column counts. Text before the first heading and text after 4,000 characters without a heading each get a line with their first words, at most 80 characters. Headers, footers, and notes that nothing refers to get lines too.
+- A Word heading without text counts as ordinary text. Headings in table cells and tables inside tables have no line. A heading over 200 characters prints its first words in the comment instead of as a Markdown heading.
+- In Excel files, each sheet line shows its used range, whether it is hidden, and its tables as places. Chart sheets have no line and appear under `not_checked`.
+- In PowerPoint files, each slide line shows the title, or the first words when there is no title, and whether the slide is hidden. The character count includes notes and comments. Tables on slides have no line.
+- Measuring stops at 64 MiB for one line. That line says `over` before the count.
+- `--limit` cuts the outline between lines. Continue with `--from` and `--outline`. Passing `--from` with a place inside a line starts at the next line.
 
 ### The limit
 

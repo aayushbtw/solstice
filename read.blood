@@ -1,6 +1,6 @@
 namespace solstice
 
-const READ_USAGE: str = "usage: solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]"
+const READ_USAGE: str = "usage: solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--outline] [--limit N] [--json]"
 
 /// In characters, about 5,000 tokens.
 const DEFAULT_LIMIT: u64 = 20_000
@@ -118,6 +118,7 @@ struct Printed { shown: Vec<Places> = [], next: Option<Place> = .None, blocks: V
 
 fn Survey.report(move s: Survey, file: str, format: Format, printed: Printed, asked: Asked) -> ReadReport {
     let names = [p.words() for p in printed.shown]
+    let outline = if asked.is_outline { "the outline of " } else { "" }
     let what = if names.is_empty() { "none" } else { first_names(names, 5) }
     let is_all = printed.next is .None && !asked.has_choice() && !names.is_empty() && (format is .Word || printed.shown == s.places)
     let shown = printed.shown.clone()
@@ -130,8 +131,9 @@ fn Survey.report(move s: Survey, file: str, format: Format, printed: Printed, as
     }
     let extent = if printed.next is .Some(next) {
         let of = if s.places.is_empty() { "" } else if s.places.len() == 1 && s.places[0].first.section is .Main { " of ${s.places[0].last.name()}" } else { " of ${s.extent}" }
-        "cut: $what$of are shown. Continue with --from ${shell_text(next, format is .Excel)}${if asked.only.is_empty() && asked.slide is .None { "" } else { " and the same --only" }}"
+        "cut: $outline$what$of ${if asked.is_outline { "is" } else { "are" }} shown. Continue with --from ${shell_text(next, format is .Excel)}${if asked.only.is_empty() && asked.slide is .None { "" } else { " and the same --only" }}${if asked.is_outline { " and the same --outline" } else { "" }}"
     } else if s.places.is_empty() { s.extent.clone() } else { "${if is_all { "all" } else { what }} of ${s.extent}" }
+    if asked.is_outline && printed.next is .None { extent = "outline of $extent" }
     ReadReport { file: file.clone(), format: .Some(format), extent, places: s.places.clone(), shown, next: printed.next.clone(), holds: s.holds.clone(), not_checked: s.not_checked.clone() }
 }
 
@@ -172,7 +174,7 @@ priv fn ReadReport.refuse(mut r: ReadReport, move problem: Problem) {
 }
 
 /// The arguments. Places are texts until the format of the file is known.
-struct Asked { file: str = "", only: Vec<str> = [], slide: Option<u64> = .None, from: Option<str> = .None, limit: u64 = DEFAULT_LIMIT, is_json: bool = false }
+struct Asked { file: str = "", only: Vec<str> = [], slide: Option<u64> = .None, from: Option<str> = .None, limit: u64 = DEFAULT_LIMIT, is_json: bool = false, is_outline: bool = false }
 
 priv fn Asked.has_choice(a: Asked) -> bool { !a.only.is_empty() || a.slide is .Some(_) || a.from is .Some(_) }
 
@@ -208,8 +210,26 @@ priv fn read_passages(asked: Asked, format: Format, move survey: Survey, next: (
         let around = survey.clone().report(asked.file, format, Printed { shown: survey.places.clone() }, asked)
         let taken = 2 * (if asked.is_json { around.json([]) } else { around.markdown() }).len() + 4096
         let piece = OutputPiece.new(asked.is_json, asked.limit, MAX_OUTPUT_BYTES - std.num.min(taken, MAX_OUTPUT_BYTES))
-        printed = print_blocks(mut choice, mut piece, next)?
-        if printed.next is .None { missing = choice.missing() }
+        if asked.is_outline {
+            // The outline has no cells or notes, so only the whole file can tell whether it has the place of `--from`.
+            let whole = choice.clone()
+            let outline = Outline.new(MAX_OUTPUT_BYTES)
+            while next()? is .Some(p) {
+                if asked.from is .Some(_) { let _ = whole.look(p) }
+                outline.add(p)
+            }
+            let lines = outline.finish()
+            let count: u64 = 0
+            printed = print_blocks(mut choice, mut piece) { =>
+                count += 1
+                lines.get_cloned(count - 1)
+            }?
+            missing = whole.missing()
+            choice = whole
+        } else {
+            printed = print_blocks(mut choice, mut piece, next)?
+            if printed.next is .None { missing = choice.missing() }
+        }
     }
     if !missing.is_empty() { printed = Printed {} }
     let report = survey.report(asked.file, format, printed, asked)
@@ -231,7 +251,9 @@ priv fn read_office(asked: Asked) -> (ReadReport, Vec<str>) needs { std.sys.Fs }
                     return read_passages(asked, format, survey) { => blocks.next(opened)? }?
                 },
                 .Excel => {
-                    let blocks = solstice.excel.Blocks.new(opened, choice_of(asked, format, survey.places)?.rows_asked())?
+                    let choice = choice_of(asked, format, survey.places)?
+                    // An outline measures whole sheets.
+                    let blocks = solstice.excel.Blocks.new(opened, if asked.is_outline { std.BTreeMap.new() } else { choice.rows_asked() })?
                     return read_passages(asked, format, survey) { => blocks.next(opened)? }?
                 },
                 .PowerPoint => {
@@ -265,6 +287,7 @@ fn parse_read(args: Vec<str>) -> Asked fails { BadArguments } {
             "--from" => asked.from = .Some(args[i + 1].clone()),
             "--limit" => limit = .Some(if args[i + 1] == "0" { 0 } else { whole_number(args[i + 1]) ?? fail bad_read("--limit needs a whole number of 0 or more, not \"${args[i + 1]}\".") }),
             "--json" => asked.is_json = true,
+            "--outline" => asked.is_outline = true,
             _ => {
                 if word.starts_with("-") { fail bad_read("There is no option $word.") }
                 if file.is_some() { fail bad_read("read needs one file, not two.") }
@@ -274,6 +297,7 @@ fn parse_read(args: Vec<str>) -> Asked fails { BadArguments } {
         i += if takes_value { 2 } else { 1 }
     }
     asked.file = file ?? fail bad_read("read needs a file.")
+    if asked.is_outline && (!asked.only.is_empty() || asked.slide is .Some(_)) { fail bad_read("--outline shows the whole file. Leave out --only and --slide, or leave out --outline to read a place.") }
     asked.limit = limit ?? DEFAULT_LIMIT
     asked
 }
