@@ -15,7 +15,11 @@ jobs:
           version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" | sh -s -- --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test the script that proves `read`
+        run: python3 -m unittest discover -s proof -p 'test_*.py'
       - run: blood check
       - run: blood lint
       - run: blood test
       - run: blood build solstice.main -o ./solstice
+      - name: Prove that `read` loses nothing from the Word files
+        run: python3 proof/prove.py testdata
