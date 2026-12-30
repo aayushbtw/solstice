@@ -148,7 +148,12 @@ fn Styles.numbering(s: Styles, id: str) -> StyleNumbering {
     let .Some(at) = s.used(id, true) else { return StyleNumbering {} }
     let out = StyleNumbering { level: s.styles[at].num_level }
     if s.styles[at].num is .Some(given) { out.num = given.num }
-    while out.chain.len() < MAX_CHAIN {
+    while true {
+        if out.chain.len() == MAX_CHAIN {
+            // A style further up can still name a level, so none is certain.
+            out.level = .Some(std.u64.MAX)
+            break
+        }
         out.chain.push(at)
         if s.styles[at].num is .Some(given) && given.from == at { break }
         let .Some(up) = s.find(s.styles[at].based_on, true) else { break }

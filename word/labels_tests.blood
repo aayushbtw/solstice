@@ -183,6 +183,12 @@ test "a LISTNUM field makes every number of the document uncertain" {
     }
 }
 
+test "a very long chain of styles gives no level" {
+    let styles = numbered_style("S0", "", "numId=1")
+    for i in 1..33 { styles.push(numbered_style("S$i", "S${i - 1}", "")) }
+    assert_labels("${definition(0, levels("decimal:%1 decimal:%1.%2:pStyle=S0"))}${num(1, 0, "")}", styles, [("-=S31", "1.1"), ("-=S32", "* undefined:1")])?
+}
+
 test "a level that a list changes also belongs to its style" {
     let style = "<w:style w:type=\"paragraph\" w:styleId=\"Pier\"><w:pPr><w:numPr>${values("numId=1")}</w:numPr></w:pPr></w:style>"
     for (list, want) in [("decimal:%1 decimal:%2", "1 (1)"), ("decimal:%1:pStyle=Pier decimal:%2", "1 * number:1")] {
