@@ -42,6 +42,7 @@ const WRONG_TEXTS: Vec<str> = [
     r#""north:\n```yaml\n- wall: gate\n```""#, r##""north:\n```\n# wall\n\n> gate\n```\n7 dry""##, r#""```\n- north\n```\n- wall""#, r#"[{"text": "/* north"}, {"text": " * wall"}, {"text": " */"}, {"text": "gate()"}]"#,
     r#""* * * * * north""#, r#"["north", "wall\tgate"]"#, r#"["north", "gate **shut**", "wall"]"#,
     r#""```\nnorth\n```\nwall\n> ```\n> gate\n> ```""#, r#""> ```\n> gate\n> ```\nwall\n```\nnorth\n```""#, r#""> ``` open the north\n> wall\n> ```""#,
+    r#""> ```\n> north\n>\n> ```sh gate\n> dry\n> ```""#, r#""> ````md\n> north\n>\n> ```python\n> dry\n> ```\n> ````\n> wall""#, r#""> ```\n> north\n```\nwall\n```\n> ```sh gate\n> dry\n> ```""#,
 ]
 
 const LIST_PLACES: Vec<(str, str)> = [

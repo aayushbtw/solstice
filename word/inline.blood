@@ -387,15 +387,13 @@ priv fn beside_code(text: str) -> str {
     std.text.join([line.clone() for line in out.split("\n") if has_words(line)], "\n")
 }
 
+priv fn code_part(text: str, m: Mark) -> Part { .Code(text[m.from..line_end(text, m.from)].trim().trim_matches("`").trim(), text[m.inner..m.end].clone()) }
+
 /// How to keep the names of languages, which stand after the marks of code blocks and do not print.
-priv fn code_names(text: str) -> str {
+priv fn code_names(all: Vec<str>) -> str {
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
     let names: Vec<str> = []
-    for part in [text.clone(), unquoted_lines(beside_code(text), true, false)] {
-        for m in fences(part) {
-            let name = part[m.from..line_end(part, m.from)].trim().trim_matches("`").trim()
-            if has_words(name) && !names.contains(name) { names.push(name) }
-        }
-    }
+    for name in all { if has_words(name) && seen.insert(name.clone()) { names.push(name.clone()) } }
     let shown = fitting(std.text.join(["{\"type\": \"paragraph\", \"text\": ${std.json.encode(name)}}" for name in names], ", "), MAX_FIXED_PART)
     if names.is_empty() { "" } else { " To show the name of the language, put it in a paragraph block${if shown is .Some(json) { ": $json" } else { " before the code" }}." }
 }
@@ -879,8 +877,8 @@ priv fn fitting(json: str, limit: u64) -> Option<str> {
     if is_cut { .None } else { .Some(text) }
 }
 
-/// A list counts from its number, or has bullets without one.
-priv enum Part { Paragraph(Vec<Chunk>), Heading(u64, Vec<Chunk>), List(Option<u64>, Vec<Vec<Chunk>>), Quote(Vec<Chunk>), Code(str) }
+/// A list counts from its number, or has bullets without one. Code has the name of its language and its text.
+priv enum Part { Paragraph(Vec<Chunk>), Heading(u64, Vec<Chunk>), List(Option<u64>, Vec<Vec<Chunk>>), Quote(Vec<Chunk>), Code(str, str) }
 
 priv fn Part.json(b: Part) -> str {
     match b {
@@ -891,7 +889,7 @@ priv fn Part.json(b: Part) -> str {
             "{\"type\": \"list\", \"style\": $style, \"items\": [${std.text.join([text_json(item) for item in items], ", ")}]}"
         },
         .Quote(pieces) => "{\"type\": \"quote\", \"text\": ${text_json(pieces)}}",
-        .Code(text) => "{\"type\": \"code\", \"text\": ${std.json.encode(text)}}",
+        .Code(_, text) => "{\"type\": \"code\", \"text\": ${std.json.encode(text)}}",
     }
 }
 
@@ -901,7 +899,7 @@ priv fn Part.passes(b: Part, rule: TextRule) -> bool {
         .Heading(_, pieces) => passes(pieces, heading_rule(), Line {}, true),
         .List(_, items) => items.all({ item => passes(item, item_rule(), Line { first: true }, true) }),
         .Quote(pieces) => passes(pieces, quote_rule(), Line {}, true),
-        .Code(text) => is_code(text),
+        .Code(_, text) => is_code(text),
     }
 }
 
@@ -934,14 +932,25 @@ priv fn add_list(mut parts: Vec<Part>, p: Chunk, start: Option<u64>, mut items: 
     items.clear()
 }
 
-priv fn add_quoted(mut parts: Vec<Part>, p: Chunk, text: str, mut lost: Vec<Lost>) { if has_words(text) { parts.push(.Quote(corrected(p, beside_code(text), quote_rule(), Line {}, mut lost))) } }
+/// Adds a quote for each part of `text` between empty lines.
+priv fn add_quoted(mut parts: Vec<Part>, p: Chunk, text: str, mut lost: Vec<Lost>) {
+    let words: Vec<str> = []
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if has_words(lines[i]) { words.push(lines[i].clone()) }
+        if !words.is_empty() && (!has_words(lines[i]) || i + 1 == lines.len()) {
+            parts.push(.Quote(corrected(p, std.text.join(words, "\n"), quote_rule(), Line {}, mut lost)))
+            words.clear()
+        }
+    }
+}
 
 priv fn add_quote(mut parts: Vec<Part>, p: Chunk, mut words: Vec<str>, mut lost: Vec<Lost>) {
     let text = std.text.join(words, "\n")
     let from: u64 = 0
     for m in fences(text) {
         add_quoted(mut parts, p, text[from..m.from], mut lost)
-        parts.push(.Code(text[m.inner..m.end].clone()))
+        parts.push(code_part(text, m))
         from = m.to
     }
     add_quoted(mut parts, p, text[from..], mut lost)
@@ -955,7 +964,7 @@ priv fn split(p: Chunk, text: str, rule: TextRule, mut lost: Vec<Lost>) -> Optio
     let from: u64 = 0
     for m in fences(text) {
         split_lines(mut parts, p, text[from..m.from].clone(), rule, mut ranks, mut lost)
-        parts.push(.Code(text[m.inner..m.end].clone()))
+        parts.push(code_part(text, m))
         from = m.to
     }
     split_lines(mut parts, p, text[from..].clone(), rule, mut ranks, mut lost)
@@ -981,8 +990,7 @@ priv fn split_lines(mut parts: Vec<Part>, p: Chunk, text: str, rule: TextRule, m
         if in_quote {
             add_lines(mut parts, p, mut lines, rule, mut lost)
             add_list(mut parts, p, start, mut items, mut lost)
-            let words = quoted_words(line)
-            if has_words(words) { quoted.push(words) } else { add_quote(mut parts, p, mut quoted, mut lost) }
+            quoted.push(quoted_words(line))
             continue
         }
         add_quote(mut parts, p, mut quoted, mut lost)
@@ -1027,11 +1035,13 @@ priv fn pieces_of(parts: Vec<Part>) -> Vec<Chunk> {
             .Heading(_, pieces) => all.append_cloned(pieces),
             .List(_, items) => for item in items { all.append_cloned(item) },
             .Quote(pieces) => all.append_cloned(pieces),
-            .Code(_) => {},
+            .Code(_, _) => {},
         }
     }
     all
 }
+
+priv fn names_of(parts: Vec<Part>) -> Vec<str> { [name.clone() for part in parts if part is .Code(name, _)] }
 
 /// The blocks for `text` as JSON text, and what else to do.
 priv fn blocks_for(d: solstice.Description, at: solstice.Value, text: str, after: Vec<Rank>) -> Option<(str, str)> {
@@ -1039,7 +1049,7 @@ priv fn blocks_for(d: solstice.Description, at: solstice.Value, text: str, after
     let lost: Vec<Lost> = []
     let parts = split(Chunk { at, span: Span { text: lines.clone() }, plain: true }, lines, paragraph_rule(after), mut lost)?
     if parts.is_empty() { return .None }
-    .Some((fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?, "${what_else(d, pieces_of(parts), lost, true)}${code_names(lines)}"))
+    .Some((fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?, "${what_else(d, pieces_of(parts), lost, true)}${code_names(names_of(parts))}"))
 }
 
 priv fn rewritten(d: solstice.Description, p: Chunk, rule: TextRule) -> Option<str> {
@@ -1047,7 +1057,7 @@ priv fn rewritten(d: solstice.Description, p: Chunk, rule: TextRule) -> Option<s
     let lost: Vec<Lost> = []
     let parts = split(p, p.span.text, rule, mut lost)?
     if parts.is_empty() { return .None }
-    let more = "${what_else(d, pieces_of(parts), lost, true)}${code_names(p.span.text)}"
+    let more = "${what_else(d, pieces_of(parts), lost, true)}${code_names(names_of(parts))}"
     if parts.len() == 1 && parts[0] is .Paragraph(pieces) { return .Some("Write it like this: ${fitting(text_json(pieces), MAX_FIXED)?}.$more") }
     .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.$more")
 }
@@ -1111,11 +1121,11 @@ priv fn Spot.fix_item(s: Spot, d: solstice.Description, rule: TextRule) -> Optio
 /// The fix for an item with code, which holds no blocks.
 priv fn Spot.fix_code(s: Spot, code: Vec<Mark>, rule: TextRule) -> str {
     let text = s.piece.span.text.clone()
-    let blocks = [Part.Code(text[m.inner..m.end].clone()) for m in code]
+    let blocks = [code_part(text, m) for m in code]
     let shown: Option<str> = if blocks.all({ b => b.passes(rule) }) { fitting(std.text.join([b.json() for b in blocks], ", "), MAX_FIXED) } else { .None }
     let rest = beside_code(text)
     let kept = if !s.alone { "Keep the rest of the text here." } else if !has_words(rest) { "No text is left here. ${rule.empty}" } else if fitting(text_json(s.with_text(rest)), MAX_FIXED) is .Some(json) { "Write the rest of the text like this: $json." } else { "Keep the rest of the text here." }
-    "Code is a block of its own in \"content\", so write ${if shown is .Some(json) { "this there: $json" } else { "it there, such as {\"type\": \"code\", \"text\": $CODE_TEXT}" }}. $kept${code_names(text)}"
+    "Code is a block of its own in \"content\", so write ${if shown is .Some(json) { "this there: $json" } else { "it there, such as {\"type\": \"code\", \"text\": $CODE_TEXT}" }}. $kept${code_names(names_of(blocks))}"
 }
 
 priv fn Spot.fix_part(s: Spot, d: solstice.Description, m: Mark, rule: TextRule, is_full: bool) -> str {
@@ -1131,9 +1141,9 @@ priv fn Spot.fix_part(s: Spot, d: solstice.Description, m: Mark, rule: TextRule,
         return "Write this line as an item of a list block${if shown is .Some(json) { ": $json" } else { ", such as $LIST_BLOCK" }}. $around${what_else(d, pieces_of([part]), lost, is_full)}"
     }
     if m.kind is .Fence {
-        let part = Part.Code(text[m.inner..m.end].clone())
+        let part = code_part(text, m)
         let shown: Option<str> = if is_whole_line && part.passes(rule) { fitting(part.json(), MAX_FIXED) } else { .None }
-        return "Write the lines between the marks as a code block${if shown is .Some(json) { ": $json" } else { ", such as {\"type\": \"code\", \"text\": $CODE_TEXT}" }}. Put the text before and after it in blocks of their own.${code_names(text[m.from..m.to])}"
+        return "Write the lines between the marks as a code block${if shown is .Some(json) { ": $json" } else { ", such as {\"type\": \"code\", \"text\": $CODE_TEXT}" }}. Put the text before and after it in blocks of their own.${code_names(names_of([code_part(text, m)]))}"
     }
     if m.kind is .Quote && rule.quote { return "Write each line without this mark, because the block is a quote already." }
     if m.kind is .Quote { return "Write this line as a quote block without the mark, such as $QUOTE, together with the lines next to it that have the same mark. Put the other lines in paragraph blocks." }
