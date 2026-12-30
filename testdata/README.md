@@ -81,6 +81,15 @@ The cases are a table in [`generate.blood`](generate.blood). Do not edit the fil
 
 3. Run `blood test`. It fails if a file in `word` is missing, changed, or not in the table.
 
+## Prove `read` on a folder of files
+
+[`proof/`](../proof/README.md) compares the JSON of `solstice read` with the XML of each Word file. Run it from the root of the repository, on these files or on any folder:
+
+```sh
+blood build solstice.main -o ./solstice
+python3 proof/prove.py testdata/word
+```
+
 ## Built files
 
 `build` holds one description per file, `<name>.json`, and the `<name>.docx` that `solstice build` makes from it. Both must have the same name. To add or change one, edit the `.json` file and run the command above. `blood test` fails if a `.docx` is missing or differs from what `build` makes, or if it does not pass every file check.
