@@ -238,6 +238,9 @@ pub struct Reply { pub author: str = "", pub date: str = "", pub text: str }
 @derive(Copy, Eq)
 pub enum ChangeKind { Insertion, Deletion, Move, Formatting }
 
+/// The other paragraph of a change: the one that Word joins to a paragraph whose end is deleted, or where moved text went or came from.
+pub enum ChangeLink { None, JoinedWith { at: Place }, MovedTo { at: Place }, MovedFrom { at: Place } }
+
 @derive(Copy, Eq)
 pub enum ListKind { NumberFormats, Merged, Hidden, Names, Tables, Links }
 
@@ -254,8 +257,8 @@ pub enum Body {
     Note { mark: Mark, on: Option<Place> = .None, paragraph: Paragraph, remark: str = "" }
     /// `is_about_cut` is whether `about` has only the first of the words.
     Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", is_about_cut: bool = false, text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
-    /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds.
-    Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false }
+    /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds. A change without both on a row or a cell is one of all of it. `cell` is the innermost table cell that holds the paragraph.
+    Change { on: Option<Place> = .None, cell: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false, link: ChangeLink = .None }
     /// Its rows follow as blocks. `shown` is the first and the last row that follow when some are left out, and `shown_columns` the same for columns.
     Table { rows: u64, columns: u64, merged: Vec<solstice.excel.Area> = [], shown: Option<(u64, u64)> = .None, shown_columns: Option<(u64, u64)> = .None }
     /// Its rows follow as blocks. `columns` are the numbers of the columns that hold something.

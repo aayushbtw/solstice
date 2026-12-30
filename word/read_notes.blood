@@ -37,6 +37,7 @@ fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
         _ => .None,
     }
     if kind is .Some(k) {
+        if !(k is .Comment) { s.add_to_changes("") }
         let .Some(item) = s.index.notes.found.get_cloned((k, tag.attr(.Word, "id").to_owned())) else { return s.leave_out(if k is .Comment { MISSING_COMMENT_REASON } else { MISSING_REASON })? }
         if !(k is .Comment) && !s.in_comment() {
             let at = s.reader.span().start

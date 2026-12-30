@@ -2,7 +2,7 @@
 
 These are small, made-up Word files with known right answers. Use them to test a Solstice check or to compare other tools. All text, names, and fonts in them are invented.
 
-Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expected.json` beside it. Some files are traps: they look wrong but have no problems. The files in `word/read` are for `read` and have no problems either.
+Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expected.json` beside it. Some files are traps: they look wrong but have no problems. The files in `word/read` are for `read`.
 
 ## Expected answers
 

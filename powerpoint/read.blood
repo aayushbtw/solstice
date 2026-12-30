@@ -9,9 +9,6 @@ const REPEAT_REASON: str = "The presentation lists this slide more than once. So
 const LIST_REASON: str = "Solstice does not read slides that the presentation does not list."
 const EMPTY_SECTION_REASON: str = "Solstice prints no slide of this section, so its name is missing."
 
-/// The most bytes of the word before a raised or lowered text.
-const MAX_BESIDE: u64 = 60
-
 /// What `mc:AlternateContent` holds so far, as the texts of its paragraphs. `has_picture` is whether a picture in it was printed.
 /// `skipped` are the relationships of the pictures in its later copies, with "" for alt text.
 struct Copies { line: str = "", lines: std.BTreeSet<str>, has_picture: bool = false, skipped: Vec<str> = [] }
@@ -201,74 +198,23 @@ fn Draft.content(d: Draft) -> Vec<solstice.Inline> {
     out
 }
 
-/// The looks of the text from one offset to the next.
-struct Mark { from: u64, to: u64, is_struck: bool, shift: Shift, font: Option<str> }
-
-fn is_symbol_code(c: u32) -> bool { c >= 0xF000 && c <= 0xF0FF }
-
-/// Splits a text where a character that only a symbol font has meets another one.
-priv fn add_marks(s: Styled, below: TextStyle, from: u64, mut marks: Vec<Mark>) {
+priv fn add_marks(s: Styled, below: TextStyle, from: u64, mut marks: Vec<solstice.LookMark>) {
     let style = s.style.or(below)
     let code_font = if style.symbol is .Some(f) { f.name.clone() } else if style.latin is .Some(f) { f.name.clone() } else { "unknown" }
     let font: Option<str> = if style.latin is .Some(f) && f.is_symbol { .Some(f.name.clone()) } else { .None }
-    let start: u64 = 0
-    let at: u64 = 0
-    let was_code = false
-    while at < s.text.len() {
-        let c = s.text.decode_char(at)
-        let is_code = is_symbol_code(c.c)
-        if at > start && is_code != was_code {
-            marks.push(Mark { from: from + start, to: from + at, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level, font: if was_code { .Some(code_font.clone()) } else { font.clone() } })
-            start = at
-        }
-        was_code = is_code
-        at += c.len
-    }
-    marks.push(Mark { from: from + start, to: from + at, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level, font: if was_code { .Some(code_font) } else { font } })
+    let look = solstice.LookMark { from, to: from, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level }
+    solstice.add_marks(s.text, look, mut marks, { c => if solstice.is_symbol_code(c) { .Some(code_font.clone()) } else { font.clone() } })
 }
 
-/// The end of the marks from the one at `at` that look the same.
-priv fn end_of(marks: Vec<Mark>, at: u64, is_same: (Mark, Mark) -> bool) -> u64 {
-    let end = at + 1
-    while end < marks.len() && is_same(marks[end], marks[at]) { end += 1 }
-    marks[end - 1].to
-}
-
-priv fn word_before(text: str, at: u64) -> str {
-    let word = ""
-    for c in text[text.floor_char_boundary(at - std.num.min(at, MAX_BESIDE))..at].trim().chars() {
-        if std.text.is_whitespace(c) { word = "" } else { word.push_char(c) }
-    }
-    word
-}
-
-/// The looks that change the meaning, in the order of the text. A baseline that all of the paragraph has is none.
+/// The looks that change the meaning, in the order of the text.
 priv fn looks_of(styled: Vec<Styled>, below: TextStyle) -> Vec<solstice.NamedLook> {
     let text = ""
-    let marks: Vec<Mark> = []
+    let marks: Vec<solstice.LookMark> = []
     for s in styled {
         add_marks(s, below, text.len(), mut marks)
         text.push(s.text)
     }
-    let seen: Vec<Shift> = []
-    for m in marks {
-        if text[m.from..m.to].trim() != "" && !seen.contains(m.shift) { seen.push(m.shift) }
-    }
-    let looks: Vec<solstice.NamedLook> = []
-    for i in 0..marks.len() {
-        let from = marks[i].from
-        if marks[i].is_struck && (i == 0 || !marks[i - 1].is_struck) { add_look(mut looks, .Struck, text[from..end_of(marks, i, { a, b => a.is_struck == b.is_struck })].clone(), "") }
-        if seen.len() > 1 && !(marks[i].shift is .Level) && (i == 0 || marks[i - 1].shift != marks[i].shift) {
-            let end = end_of(marks, i, { a, b => a.shift == b.shift })
-            add_look(mut looks, if marks[i].shift is .Raised { .Raised } else { .Lowered }, text[from..end].clone(), word_before(text, from))
-        }
-        if marks[i].font is .Some(font) && (i == 0 || marks[i - 1].font != marks[i].font) { add_look(mut looks, .SymbolFont, text[from..end_of(marks, i, { a, b => a.font == b.font })].clone(), font) }
-    }
-    looks
-}
-
-priv fn add_look(mut looks: Vec<solstice.NamedLook>, kind: solstice.LookKind, text: str, with: str) {
-    if text.trim() != "" { looks.push(solstice.NamedLook { kind, text: text.trim_matches("\n"), with: with.clone() }) }
+    solstice.looks_of(text, marks)
 }
 
 /// `Package.find` without a search through all the names.

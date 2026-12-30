@@ -46,6 +46,8 @@ The exit status is `0` when at least one file is the same, none is different and
 - The text of an equation in its paragraph or in an `equation` block
 - Text between the start of a field and its separator, printed or named as `w:t`
 - A move at the paragraph that the text left or at the one it came to
+- The texts of two moves by one author in one paragraph, in either order
+- A change around an empty paragraph, told or not
 - An address of a link with or without the anchor in the target
 - An empty paragraph or an empty cell that is left out
 - A count of elements with or without nested ones, and with or without the second copy in `mc:Fallback`
@@ -65,7 +67,7 @@ The exit status is `0` when at least one file is the same, none is different and
 - The number of `header` and `footer` lines, and the order of WordArt blocks
 - Attributes that no standard has
 - Places in `places` besides those of the main part, and a report without `places`
-- The exact count of `w:p`, `w:r`, `w:rFonts`, `w:numPr` and `w:hyperlink` in `not_checked`. It cannot be more than the file has.
+- The exact count of `w:p`, `w:r`, `w:rFonts`, `w:numPr`, `w:hyperlink` and `w:style` in `not_checked`. It cannot be more than the file has.
 - Names of content controls, items of drop-down lists, the state of check boxes, and tips of links
 - Titles and alt text of shapes that are not pictures, pictures that only the second copy has, and pictures, links, readings, WordArt, symbols and tables in comments
 - Links on pictures and shapes, the place in a document that `w:docLocation` names, and picture fills
@@ -73,8 +75,9 @@ The exit status is `0` when at least one file is the same, none is different and
 - Whether text is struck, raised or hidden. A look of these kinds only has to name words of its paragraph.
 - The order of `fields` in a paragraph, of links with different texts, and of the replies to a comment
 - Switches of a field that `fields` tells, and its text, which only has to be in the paragraph
-- An inserted paragraph mark, an insertion that someone else deleted again, and changes of the formatting of tables and sections
+- An inserted paragraph mark, the words of an insertion that someone else deleted again, and changes of the formatting of tables and sections
 - The date of a change of formatting, how often a change without words is there, and which of two changes by one author has which date or `before`
+- Whether `joined_with`, `to` and `from` of a change name the right paragraph. They have to name one of the file, and `joined_with` a later one of the same part.
 - Entries of `holds` other than `tables`, `footnotes`, `endnotes`, `comments` and `replies`. One for formatting changes excuses them when it is over 0.
 - Addresses in relationships that no element of the text uses, such as the template of a document
 - Charts and diagrams. A file with such a block is "not compared" until #67.

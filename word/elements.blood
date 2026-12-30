@@ -87,7 +87,7 @@ fn word_meaning(local: str) -> Meaning {
         "sdtContent" => .Content,
         "sdtPr" => .ControlProperties,
         "rPr" | "pPr" | "sdtEndPr" | "smartTagPr" | "customXmlPr" => .Properties,
-        "vanish" | "specVanish" | "strike" | "dstrike" | "vertAlign" | "position" | "rFonts" => .Look,
+        "vanish" | "specVanish" | "strike" | "dstrike" | "vertAlign" | "position" | "rFonts" | "rtl" | "cs" => .Look,
         "rPrChange" | "pPrChange" | "sectPrChange" | "tblPrChange" | "tblPrExChange" | "tblGridChange" | "trPrChange" | "tcPrChange" | "numberingChange" | "cellIns" | "cellDel" | "cellMerge" => .Change,
         "proofErr" | "lastRenderedPageBreak" | "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => .Marker,
         "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => .Marker,
@@ -114,7 +114,7 @@ fn word_meaning(local: str) -> Meaning {
 priv fn is_setting(local: str) -> bool {
     match local {
         "rStyle" | "b" | "bCs" | "i" | "iCs" | "caps" | "smallCaps" | "outline" | "shadow" | "emboss" | "imprint" | "noProof" | "snapToGrid" | "webHidden" => true,
-        "color" | "spacing" | "w" | "kern" | "sz" | "szCs" | "highlight" | "u" | "effect" | "bdr" | "shd" | "fitText" | "rtl" | "cs" | "em" | "lang" | "eastAsianLayout" | "oMath" => true,
+        "color" | "spacing" | "w" | "kern" | "sz" | "szCs" | "highlight" | "u" | "effect" | "bdr" | "shd" | "fitText" | "em" | "lang" | "eastAsianLayout" | "oMath" => true,
         "pStyle" | "keepNext" | "keepLines" | "pageBreakBefore" | "framePr" | "widowControl" | "suppressLineNumbers" | "pBdr" | "between" | "bar" | "tabs" | "suppressAutoHyphens" => true,
         "kinsoku" | "wordWrap" | "overflowPunct" | "topLinePunct" | "autoSpaceDE" | "autoSpaceDN" | "bidi" | "adjustRightInd" | "ind" | "contextualSpacing" | "mirrorIndents" => true,
         "suppressOverlap" | "jc" | "textDirection" | "textAlignment" | "textboxTightWrap" | "outlineLvl" | "divId" | "cnfStyle" | "numPr" | "ilvl" | "numId" => true,

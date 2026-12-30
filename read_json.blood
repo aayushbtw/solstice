@@ -233,7 +233,7 @@ priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
             f.list("replies", [reply_json(r) for r in replies])
             f.flag("resolved", is_resolved, false)
         },
-        .Change { on, kind, author, date, text, before, is_paragraph_end } => {
+        .Change { on, kind, author, date, text, before, is_paragraph_end, link, .. } => {
             f.on(on)
             f.text("kind", change_name(kind))
             f.text("author", author)
@@ -241,6 +241,12 @@ priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
             f.text("text", text)
             f.text("before", before)
             f.flag("paragraph_end", is_paragraph_end, false)
+            match link {
+                .None => {},
+                .JoinedWith(other) => f.text("joined_with", other.name()),
+                .MovedTo(other) => f.text("to", other.name()),
+                .MovedFrom(other) => f.text("from", other.name()),
+            }
         },
         .Table { rows, columns, merged, .. } => {
             f.number("rows", rows)

@@ -76,9 +76,9 @@ AMONG_TEXT = frozenset(f"w:{name}" for name in CONTAINERS - {"drawing", "pict", 
 # Lists of choices are form controls, but the choice that was made is ordinary text.
 MAY_BE_NAMED = frozenset(("w:comboBox", "w:dropDownList"))
 # An entry of these says something about text that is printed. It never excuses text that is missing.
-REMARKS = frozenset("w:ins w:moveTo w:p w:r w:rFonts w:numPr w:hyperlink".split())
+REMARKS = frozenset("w:ins w:moveTo w:p w:r w:rFonts w:numPr w:hyperlink w:style".split())
 MARKS = frozenset(("w:footnoteReference", "w:endnoteReference", "w:commentReference"))
-SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split()) | MARKS
+SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:style w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split()) | MARKS
 DRAWING_PREFIXES = frozenset("wp wps wpg wpc pic v mc".split())
 OTHER_KINDS = frozenset("""
     equation-text m:t m:r v:shape v:shapetype v:rect v:roundrect v:oval v:line v:polyline v:curve v:arc v:group v:image v:imagedata v:textbox v:textpath v:background
@@ -436,7 +436,7 @@ class Context:
     """What holds for everything inside an element."""
 
     __slots__ = (
-        "paragraph", "cell", "table", "flow", "holder", "change", "inserts", "excused", "covered", "skip", "is_inner", "alternate", "alternates", "is_preserved", "alts", "is_old", "reading",
+        "paragraph", "cell", "table", "flow", "holder", "change", "inserts", "excused", "covered", "skip", "is_inner", "alternate", "alternates", "is_preserved", "alts", "is_old", "reading", "around_reading",
     )
 
     def __init__(self) -> None:
@@ -454,6 +454,8 @@ class Context:
         self.alternates: Tuple[Alternate, ...] = ()
         self.alts: List[str] = []
         self.reading: Optional[List[str]] = None
+        self.around_reading = 0
+        """How many of the insertions are around the whole reading aid."""
 
     def but(self, **changes: Any) -> "Context":
         new = Context.__new__(Context)
@@ -627,7 +629,7 @@ class Walk:
         handler = HANDLERS.get(name) or (on_shape if name.startswith("v:") else on_alt_text if element.local == "cNvPr" else None)
         is_other = name not in STANDARD and name.split(":")[0] not in DRAWING_PREFIXES
         is_open = excuses or entry is not None and name not in CODE and (name in ALWAYS or is_other)
-        made = self.kinds[element] = Kind(name, entry, excuses, is_open, entry is None and (is_unknown or name in NEEDS_NAME), entry is None and not name.startswith(("w:", "mc:", "m:")), handler)
+        made = self.kinds[element] = Kind(name, entry, excuses, is_open, entry is None and (is_unknown or name in NEEDS_NAME), entry is None and not name.startswith(("w:", "mc:", "m:")) and name not in CHANGES, handler)
         return made
 
     def start(self, element: Name, raw: Dict[str, str]) -> None:
@@ -725,10 +727,14 @@ class Walk:
             self.add_code(kind, node)
         elif self.story and name in ("w:t", "w:delText", "m:t") and paragraph:
             is_deleted = name == "w:delText" or context.change is not None
-            if not is_deleted and context.reading is not None:
+            if name == "w:delText" and kind.entry and not context.change:
+                self.note_copy(node, "deleted", kind)
+                self.stray(name, size)
+            elif not is_deleted and context.reading is not None:
                 self.note_copy(node, "text", kind)
                 self.budget.keep_text(node)
                 context.reading.append(node)
+                self.add_to_insertions(readings_of(node, context.is_preserved))
             elif not is_deleted and name == "m:t":
                 self.say([(node,)], node, kind)
             else:
@@ -824,8 +830,15 @@ class Walk:
         for options in readings:
             group.words.add(options)
 
+    def add_to_insertions(self, readings: List[Tuple[str, ...]]) -> None:
+        """The text of a reading aid is not in the paragraph, but an insertion in it is a change of the paragraph."""
+        for insert in self.context.inserts[self.context.around_reading:]:
+            self.budget.keep(60 * len(readings))
+            self.budget.keep_text("".join(options[0] for options in readings))
+            self.add_change(insert, readings, not self.context.excused)
+
     def add_object(self) -> None:
-        """A picture or a mark in a tracked change makes the change count, also without text."""
+        """A picture, a mark, an equation or a field code in a tracked change makes the change count, also without text."""
         for change in (*self.context.inserts, *((self.context.change,) if self.context.change else ())):
             self.add_change(change, [], not self.context.excused)
 
@@ -869,6 +882,8 @@ def on_paragraph(walk: Walk, attributes: Dict[str, str]) -> Closer:
         if context.holder:
             context.holder.paragraphs.append(paragraph)
             context.holder.last_id = attributes.get("w14:paraId", "").casefold()
+    for change in (*context.inserts, *((context.change,) if context.change else ())):
+        paragraph.group(change, walk.budget)
     walk.context = context.but(paragraph=paragraph)
 
     def close() -> None:
@@ -969,7 +984,10 @@ CHARACTERS = {
 @handles(" ".join(CHARACTERS))
 def on_character(walk: Walk, attributes: Dict[str, str]) -> Closer:
     name, context = walk.kind.name, walk.context
-    if walk.parent.name == "w:tabs" or not context.paragraph or context.reading is not None and not context.change:
+    if walk.parent.name == "w:tabs" or not context.paragraph:
+        return None
+    if context.reading is not None and not context.change:
+        walk.add_to_insertions([CHARACTERS[name]])
         return None
     if context.flow.open_codes:
         walk.stray(name, 0)
@@ -984,7 +1002,7 @@ def on_character(walk: Walk, attributes: Dict[str, str]) -> Closer:
     return None
 
 
-CHANGES = {"w:ins": "insertion", "w:del": "deletion", "w:moveFrom": "move from", "w:moveTo": "move to", "w:cellIns": "insertion", "w:cellDel": "deletion"}
+CHANGES = {"w:ins": "insertion", "w:del": "deletion", "w:moveFrom": "move from", "w:moveTo": "move to", "w:cellIns": "insertion", "w:cellDel": "deletion", "w14:conflictIns": "insertion", "w14:conflictDel": "deletion"}
 
 
 @handles(" ".join(CHANGES))
@@ -1010,6 +1028,8 @@ def on_change(walk: Walk, attributes: Dict[str, str]) -> Closer:
         elif not walk.kind.entry:
             walk.context = context.but(inserts=(*context.inserts, change))
         walk.budget.keep(8 * len(walk.context.inserts))
+        if context.paragraph:
+            walk.add_object()
     return None
 
 
@@ -1074,6 +1094,7 @@ def on_field_mark(walk: Walk, attributes: Dict[str, str]) -> Closer:
 @handles("w:instrText w:delInstrText")
 def on_code(walk: Walk, attributes: Dict[str, str]) -> Closer:
     fields = walk.context.flow.fields
+    walk.add_object()
     if fields and fields[-1].is_code:
         fields[-1].sizes.setdefault(walk.kind.name, [0, 0])[0] += 1
         fields[-1].is_named = fields[-1].is_named and bool(walk.kind.entry or walk.context.covered)
@@ -1239,7 +1260,7 @@ def on_bookmark(walk: Walk, attributes: Dict[str, str]) -> Closer:
 def on_reading(walk: Walk, attributes: Dict[str, str]) -> Closer:
     paragraph, is_live, is_loose = walk.context.paragraph, walk.is_live(), walk.is_loose()
     text: List[str] = []
-    walk.context = walk.context.but(reading=text)
+    walk.context = walk.context.but(reading=text, around_reading=len(walk.context.inserts))
 
     def close() -> None:
         if paragraph and not is_loose and text:
@@ -1330,7 +1351,7 @@ def on_shape(walk: Walk, attributes: Dict[str, str]) -> Closer:
     return None
 
 
-@handles("w:drawing w:pict w:object wp:inline wp:anchor pic:pic")
+@handles("w:drawing w:pict w:object wp:inline wp:anchor pic:pic m:oMath")
 def on_drawing(walk: Walk, attributes: Dict[str, str]) -> Closer:
     walk.add_object()
     walk.context = walk.context.but(alts=list(walk.context.alts) if walk.kind.name == "pic:pic" else [])
