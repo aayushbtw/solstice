@@ -214,7 +214,7 @@ test "the elements of the workbook are named one by one" {
     let more = "<functionGroups/><externalReferences/><calcPr calcId=\"1\"/><oleSize ref=\"A1\"/><customWorkbookViews/><pivotCaches/><smartTagPr/><smartTagTypes/><webPublishing/><fileRecoveryPr/><webPublishObjects/><extLst><ext uri=\"a\" xmlns:x=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x:workbookPr/></ext></extLst>"
     std.r#test.assert_eq_str("known", unread_in_book(known, more)?, "")
     for (after, want) in [
-        ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\" comment=\"abc\" localSheetId=\"9\">1</definedName></definedNames>", "definedName 1 3 $NAME_COMMENT\ndefinedName 1 0 $NO_NAME_SHEET"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
+        ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\" comment=\"abc\" localSheetId=\"9\">1</definedName></definedNames>", "definedName 1 3 $NAME_COMMENT\ndefinedName 1 0 $NO_NAME_SHEET"), ("<definedNames><definedName name=\"a\" description=\"a\" customMenu=\"bc\" help=\"def\" statusBar=\"ghij\">1</definedName></definedNames>", "definedName 4 10 $NAME_COMMENT"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
         ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
     ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
 }

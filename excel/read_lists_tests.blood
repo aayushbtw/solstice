@@ -1,6 +1,6 @@
 namespace solstice.excel
 
-const FORMATS: str = "<numFmts><numFmt numFmtId=\"164\" formatCode=\"0&quot; kg&quot;\"/><numFmt numFmtId=\"165\" formatCode=\"GENERAL\"/></numFmts><cellXfs><xf/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/><xf numFmtId=\"14\"/><xf numFmtId=\"27\"/><xf numFmtId=\"300\"/></cellXfs>"
+const FORMATS: str = "<numFmts><numFmt numFmtId=\"164\" formatCode=\"0&quot; kg&quot;\"/><numFmt numFmtId=\"165\" formatCode=\"GENERAL\"/></numFmts><cellXfs><xf/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/><xf numFmtId=\"14\"/><xf numFmtId=\"27\"/><xf numFmtId=\"300\"/><xf numFmtId=\"5\"/><xf numFmtId=\"6\"/><xf numFmtId=\"7\"/><xf numFmtId=\"8\"/><xf numFmtId=\"41\"/><xf numFmtId=\"42\"/><xf numFmtId=\"43\"/><xf numFmtId=\"44\"/></cellXfs>"
 
 /// What `read` prints for the file with these arguments.
 fn text_of_file(parts: Vec<solstice.testdata.Part>, args: Vec<str>) -> str fails { solstice.Fault, solstice.BadArguments, zip.Error } {
@@ -224,6 +224,8 @@ test "number formats are listed for numbers, dates and formulas without a value"
         ("<c s=\"1\"/><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\" t=\"b\"><v>1</v></c><c s=\"1\" t=\"e\"><v>#N/A</v></c>", "", ""), ("<c><v>1</v></c><c s=\"3\"><v>1</v></c>", "", ""),
         ("<c s=\"1\"><f>B1</f></c>", "A1 0%", ""), ("<c s=\"4\"><v>46027</v></c><c s=\"4\" t=\"d\"><v>1990-01-02</v></c>", "A1:B1 m/d/yyyy", ""),
         ("<c s=\"5\"><v>46027</v></c>", "A1 built-in 27", ""), ("<c s=\"6\"><v>1</v></c>", "A1 unknown 300", ""),
+        ("<c s=\"7\"><v>1</v></c><c s=\"8\"><v>1</v></c><c s=\"9\"><v>1</v></c><c s=\"10\"><v>1</v></c>", "A1 $$#,##0_);($$#,##0); B1 $$#,##0_);[Red]($$#,##0); C1 $$#,##0.00_);($$#,##0.00); D1 $$#,##0.00_);[Red]($$#,##0.00)", ""),
+        ("<c s=\"11\"><v>1</v></c><c s=\"12\"><v>1</v></c><c s=\"13\"><v>1</v></c><c s=\"14\"><v>1</v></c>", "A1 _(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_); B1 _($$* #,##0_);_($$* (#,##0);_($$* \"-\"_);_(@_); C1 _(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_); D1 _($$* #,##0.00_);_($$* (#,##0.00);_($$* \"-\"??_);_(@_)", ""),
     ] {
         let parts = one_sheet(rows("<row r=\"1\">$cells</row>"))
         std.r#test.assert_eq_str(cells, lists_of(parts, [])?, if want == "" { "" } else { "<!-- number formats: $want -->" })
@@ -264,4 +266,37 @@ test "a range that would take too long is not listed at its other rows, and the 
     let parts = slow_book(long)
     std.r#test.assert_eq_str("last row", lists_of(parts, ["--only", "Kites!C400:E400"])?, "<!-- merged: D2:D400 -->\n<!-- links: C1:C400 $long -->")
     std.r#test.assert_eq_str("named", named_in_sheet(parts)?, " 0 0 $LISTED_ONCE")
+}
+
+/// The part of a file that repeats too much text, or "" when it reads.
+priv fn too_large(parts: Vec<solstice.testdata.Part>) -> str fails { zip.Error } {
+    try {
+        let _ = survey(opened(parts)?)?
+        ""
+    } catch { solstice.Fault { kind, part, why } => if kind is .TooLarge && why.contains("repeats") { part } else { "other $why" }, _ => ? }
+}
+
+@timeout(ms: 10000)
+test "a link address or a sheet name that is repeated too often stops with a clean fault" {
+    let long = std.text.repeat("x", solstice.word.MAX_LINK_BYTES)
+    for (targets, location, want) in [(outside("web", long), "", "xl/worksheets/s1.xml"), (outside("web", "https://example.com"), "top", "")] {
+        let links = std.text.repeat("<hyperlink ref=\"A1\" r:id=\"web\" location=\"$location\"/>", 17_000)
+        std.r#test.assert_eq_str("links $location", too_large(workbook([page(""), Page { name: "Wind", body: "<hyperlinks>$links</hyperlinks>", extra: targets.clone() }], "", "", []))?, want)
+    }
+    let names = std.text.repeat(name_xml("a", "1", "localSheetId=\"0\""), 100)
+    for (sheet, want) in [(std.text.repeat("x", 1_000_000), "xl/workbook.xml"), ("Kites", "")] {
+        std.r#test.assert_eq_str("names", too_large(workbook([Page { name: sheet.clone(), body: "" }], "", "<definedNames>$names</definedNames>", []))?, want)
+    }
+}
+
+@timeout(ms: 10000)
+test "a worksheet that the workbook lists many times reads its relationships once" {
+    let targets = std.text.join([outside("web$i", "https://example.com/$i") for i in 0u64..5_000], "")
+    let table = root("table", "").replace("<table ", "<table displayName=\"K\" ref=\"A1:B3\" ")
+    let parts = workbook([Page { name: "Kites", body: "<hyperlinks><hyperlink ref=\"A1\" r:id=\"web7\"/></hyperlinks>", extra: "$targets${solstice.link("t", "table", "../tables/table1.xml")}" }], "", "", [("", "tables/table1.xml", table)])
+    let sheet = "<sheet name=\"Kites\" sheetId=\"7\" r:id=\"s0\"/>"
+    let file = opened(solstice.swap(parts, "xl/workbook.xml", sheet, std.text.repeat(sheet, 1_000)))?
+    let text = printed(file)?
+    assert text.split("<!-- links: A1 https://example.com/7 -->").len() == 1_001 && text.split("<!-- tables: K A1:B3 -->").len() == 2
+    std.r#test.assert_eq_str("shared", unread(file, "xl/tables/table1.xml")?, " 0 0 $SHARED_PART")
 }

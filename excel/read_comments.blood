@@ -12,14 +12,21 @@ struct Person { name: str, part: u64, element: str, is_used: bool = false }
 
 /// What the sheets share for their comments and drawings. `parts` has the first part behind each name, as `solstice.same_name` gives it.
 /// `pictures` are the parts that print as pictures, with a `/` in front of such a name.
+/// `roots` has the root of each XML part by its index.
 /// `read` are the tables, comments and drawings of the sheets so far, and `shared` those that a later sheet has too.
-struct SideParts { priv parts: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv people: std.BTreeMap<str, Person> = std.BTreeMap.new(), pictures: std.BTreeSet<str> = std.BTreeSet.new(), priv read: std.BTreeSet<u64> = std.BTreeSet.new(), priv shared: std.BTreeSet<u64> = std.BTreeSet.new() }
+/// `repeated` are the worksheets that the workbook lists more than once, and `targets` the relationships of those that were read.
+struct SideParts { priv parts: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv people: std.BTreeMap<str, Person> = std.BTreeMap.new(), pictures: std.BTreeSet<str> = std.BTreeSet.new(), priv roots: std.BTreeMap<u64, solstice.Root> = std.BTreeMap.new(), priv repeated: std.BTreeSet<u64> = std.BTreeSet.new(), priv targets: std.BTreeMap<u64, std.BTreeMap<str, str>> = std.BTreeMap.new(), priv read: std.BTreeSet<u64> = std.BTreeSet.new(), priv shared: std.BTreeSet<u64> = std.BTreeSet.new() }
 
 /// `leave` gets what was left out of each list of persons and the index of its part.
-fn SideParts.read(file: solstice.Opened, leave: (mut Walker, u64) -> ()) -> SideParts fails { solstice.Fault } {
+fn SideParts.read(file: solstice.Opened, book: Book, leave: (mut Walker, u64) -> ()) -> SideParts fails { solstice.Fault } {
     let out = SideParts {}
     for i in 0..file.package.len() { solstice.powerpoint.add_first(mut out.parts, solstice.same_name(file.package.name(i)), i) }
+    let sheets: std.BTreeSet<u64> = std.BTreeSet.new()
+    for sheet in book.sheets {
+        if sheet.part != "" && sheet.index is .Some(index) && !sheets.insert(index) { out.repeated.insert(index) }
+    }
     for root in file.roots {
+        out.roots.insert(root.index, root.clone())
         if !(root.space is .ThreadedComments) || root.local != "personList" { continue }
         let w = Walker.open(file.package, root.index)?
         while w.next()? {
@@ -40,12 +47,20 @@ fn SideParts.find(s: SideParts, package: solstice.Package, name: str) -> Option<
     s.parts.get_cloned(solstice.same_name(name))
 }
 
-/// Whether no sheet before had this part.
-fn SideParts.open_once(mut s: SideParts, index: u64) -> bool {
+fn SideParts.has_root(s: SideParts, index: u64, space: solstice.Space, local: str) -> bool { s.roots.get_view(index) is .Some(root) && root.space == space && root.local == local }
+
+/// Whether no sheet before had this part. `sheet` is the index of the worksheet that links to it.
+fn SideParts.open_once(mut s: SideParts, index: u64, sheet: u64) -> bool {
     let is_new = s.read.insert(index)
-    if !is_new { let _ = s.shared.insert(index) }
+    if !is_new || s.repeated.contains(sheet) { let _ = s.shared.insert(index) }
     is_new
 }
+
+/// Keeps the relationships of a worksheet that the workbook lists again.
+fn SideParts.keep(mut s: SideParts, sheet: u64, move targets: std.BTreeMap<str, str>) { if s.repeated.contains(sheet) { s.targets.insert(sheet, targets) } }
+
+/// The relationships that `keep` got for this worksheet.
+fn SideParts.kept(mut s: SideParts, sheet: u64) -> Option<std.BTreeMap<str, str>> { s.targets.remove(sheet) }
 
 fn SideParts.name_left(s: SideParts, mut survey: solstice.Survey, package: solstice.Package) {
     for index in s.shared.to_vec_cloned() { survey.name(package.name(index), "", 0, SHARED_PART) }
@@ -86,11 +101,13 @@ fn comment_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> 
     }
 }
 
-/// Counts text that every item on a sheet can repeat.
-fn SheetLists.repeat(mut l: SheetLists, bytes: u64, part: str) fails { solstice.Fault } {
-    l.repeated += bytes
-    if l.repeated > solstice.powerpoint.MAX_NAME_BYTES { fail solstice.Fault { kind: .TooLarge, part: part.clone(), why: "The names at the comments and drawings of this sheet take more than ${solstice.powerpoint.MAX_NAME_BYTES} bytes." } }
+/// Counts text that many items can repeat, so that a small file cannot fill the memory.
+fn count_repeated(mut total: u64, bytes: u64, part: str) fails { solstice.Fault } {
+    total += bytes
+    if total > solstice.powerpoint.MAX_NAME_BYTES { fail solstice.Fault { kind: .TooLarge, part: part.clone(), why: "The names and addresses that this part repeats take more than ${solstice.powerpoint.MAX_NAME_BYTES} bytes." } }
 }
+
+fn SheetLists.repeat(mut l: SheetLists, bytes: u64, part: str) fails { solstice.Fault } { count_repeated(mut l.repeated, bytes, part)? }
 
 /// The place of a cell, or of the sheet without one.
 fn SheetLists.place(mut l: SheetLists, cell: Option<Cell>, part: str) -> Option<solstice.Place> fails { solstice.Fault } {

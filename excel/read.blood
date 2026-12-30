@@ -244,12 +244,13 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     let names = BookNames.read(file, book) { mut w => w.drain(mut survey, file.main) }?
     done.insert(file.roots[0].index)
     let reader = CellReader.read(file, book) { mut w, part => w.drain(mut survey, part) }?
-    let side = SideParts.read(file) { mut w, part =>
+    let side = SideParts.read(file, book) { mut w, part =>
         done.insert(part)
         w.drain(mut survey, file.package.name(part))
     }?
     let used = Vec.filled(reader.texts.ends.len(), false)
     let shared = shared_part(file)?
+    let sheets: std.BTreeSet<u64> = std.BTreeSet.new()
     if shared is .Some(index) { done.insert(index) }
     for i in 0..book.sheets.len() {
         let sheet = book.sheets[i].clone()
@@ -258,12 +259,12 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
             let is_xml = file.roots.any({ r => r.index == index })
             let (element, characters) = if is_xml { solstice.measure(file.package, index)? } else { ("", 0u64) }
             survey.name(file.package.name(index), element, characters, sheet.why)
-        } else {
-            let lists = SheetLists.open(file, sheet, names.take(i), mut side) { mut w, part =>
+        } else if sheets.insert(index) {
+            let lists = SheetLists.open(file, sheet, index, names.take(i), mut side) { mut w, part =>
                 done.insert(part)
                 w.drain(mut survey, file.package.name(part))
             }?
-            if !done.contains(index) { name_unread(mut survey, file, index, lists, reader, mut used)? }
+            name_unread(mut survey, file, index, lists, reader, mut used)?
         }
         done.insert(index)
     }
@@ -295,7 +296,7 @@ pub fn Blocks.new(file: solstice.Opened, move asked: std.BTreeMap<str, Vec<(u64,
     let book = Book.read(file)?
     let reader = CellReader.read(file, book) { mut w, _ => w.left.clear() }?
     let names = BookNames.read(file, book) { mut w => w.left.clear() }?
-    let side = SideParts.read(file) { mut w, _ => w.left.clear() }?
+    let side = SideParts.read(file, book) { mut w, _ => w.left.clear() }?
     Blocks { asked, book, reader, names, side }
 }
 
@@ -304,12 +305,13 @@ priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, ind
     let place = solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }
     let scan = SheetScan.new()
     let walker = Walker.open(file.package, index)?
-    walker.lists = SheetLists.open(file, sheet, b.names.take(number), mut b.side) { mut w, _ => w.left.clear() }?
+    walker.lists = SheetLists.open(file, sheet, index, b.names.take(number), mut b.side) { mut w, _ => w.left.clear() }?
     while walker.next_row()? is .Some(row) {
         walker.left.clear()
         scan.learn(row, [b.reader.content(c).0 is .Nothing for c in row.cells])
     }
     let lists = std.mem.replace(mut walker.lists, SheetLists {})
+    b.side.keep(index, std.mem.take(mut lists.targets))
     scan.finish(mut lists)
     lists.ask(b.asked.get_cloned(sheet.name) ?? [])
     let after = lists.sheet_blocks()

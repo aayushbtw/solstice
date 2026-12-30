@@ -1,6 +1,6 @@
 namespace solstice.excel
 
-const NAME_COMMENT: str = "Solstice does not print the comments on defined names."
+const NAME_COMMENT: str = "Solstice does not print the comments on defined names, nor their texts for the menu, the help and the status bar."
 const NO_NAME_SHEET: str = "This name belongs to a sheet that the file does not have, so Solstice prints it without a sheet."
 
 /// The names that the workbook defines. `on_sheet` has those that are one range of a sheet, by the number of the sheet from 0.
@@ -24,17 +24,22 @@ fn BookNames.read(file: solstice.Opened, book: Book, leave: (mut Walker) -> ()) 
     for i in 0..book.sheets.len() {
         if sheets.get_cloned(book.sheets[i].name) is .None { sheets.insert(book.sheets[i].name.clone(), i) }
     }
+    let repeated: u64 = 0
     let w = Walker.open(file.package, file.roots[0].index)?
     while w.next()? {
         let tag = w.reader.tag().to_owned()
         let text = w.text()?
         let name = tag.attr(.None, "name").to_owned()
-        for comment in [tag.attr(.None, "comment").to_owned(), tag.attr(.None, "description").to_owned()] {
+        for attribute in ["comment", "description", "customMenu", "help", "statusBar"] {
+            let comment = tag.attr(.None, attribute)
             if comment.trim() != "" { w.leave(name_of(tag), std.text.char_count(comment), NAME_COMMENT) }
         }
         if tag.attr(.None, "localSheetId") != "" {
             let owner = number_of(tag, "localSheetId") ?? std.u64.MAX
-            if owner < book.sheets.len() { name = "${quoted_sheet(book.sheets[owner].name)}!$name" } else { w.leave(name_of(tag), 0, NO_NAME_SHEET) }
+            if owner < book.sheets.len() {
+                count_repeated(mut repeated, book.sheets[owner].name.len(), file.main)?
+                name = "${quoted_sheet(book.sheets[owner].name)}!$name"
+            } else { w.leave(name_of(tag), 0, NO_NAME_SHEET) }
         }
         let stored = text.trim()
         let mark = (try std.text.rfind(stored, "!")).ok() ?? 0

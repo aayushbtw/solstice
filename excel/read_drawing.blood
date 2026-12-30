@@ -167,7 +167,11 @@ priv fn SheetLists.read_picture(mut l: SheetLists, mut w: Walker, at: Option<Cel
     let file = ("", solstice.powerpoint.NO_PICTURE_REASON.clone())
     let depth = w.reader.depth()
     while w.next_in(depth)? {
-        if w.reader.tag().local == "cNvPr" { alt = w.shape_name(true)? } else { file = w.picture_file(targets, mut side)? }
+        match w.reader.tag().local.clone() {
+            "cNvPr" => alt = w.shape_name(true)?,
+            "blip" => file = w.picture_file(targets, mut side)?,
+            _ => w.skip(UNREAD_ELEMENT)?,
+        }
     }
     let (part, why) = file
     if why != "" { w.leave(element, 0, why) }

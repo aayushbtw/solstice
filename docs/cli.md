@@ -147,7 +147,7 @@ JSON fields:
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 
-A row whose shared texts and formulas take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a part of footnotes, endnotes, or comments that takes more than 64 MiB. In an Excel file, so does a sheet whose comments and drawings repeat more than 64 MiB of author, sheet, and part names. So does a single block that is over the 64 MiB of one run.
+A row whose shared texts and formulas take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a part of footnotes, endnotes, or comments that takes more than 64 MiB. In an Excel file, so does a sheet whose comments, drawings, and links repeat more than 64 MiB of names and link addresses. So do defined names that repeat more than 64 MiB of sheet names. So does a single block that is over the 64 MiB of one run.
 
 ### Places
 
@@ -276,7 +276,7 @@ Pictures and text boxes:
 
 Lists:
 
-- `number formats` has the format of cells that show a number, a date, or a time, and of formulas without a stored value. It leaves out the General format. A format without a code in the file has the code of the English version of Excel, or a number such as `built-in 27`. Blank cells and text between two such cells can be inside a range.
+- `number formats` has the format of cells that show a number, a date, or a time, and of formulas without a stored value. It leaves out the General format. A format without a code in the file has the code of the English version of Excel, or a number such as `built-in 27`. A custom format without a code prints as a number such as `unknown 300`. Blank cells and text between two such cells can be inside a range.
 - `merged` has merged cells. Text in a cell that a merged cell covers is printed in its own column.
 - `hidden` has hidden rows and columns, also those with a height or width of 0. Their cells are printed.
 - `names` has the defined names that are one range of the sheet. All other names print at the end of the file with their formula, such as `Tax =0.2`. A name that belongs to one sheet has that sheet in front, such as `Costs!Rate`.
@@ -295,7 +295,7 @@ In the parts that Solstice reads, `not_checked` names each kind of element that 
 - Rules for data validation, conditional formats, filters, sparklines, embedded objects, form controls, and scenarios.
 - A sheet that hides all rows that do not say otherwise. Its rows are printed, but not listed as hidden.
 - Tips of links, links without an address, `HYPERLINK` formulas that work out their address, and number formats of more than 1,024 bytes.
-- Comments on defined names and tables, the formulas that a table stores for its columns, and the column names of a table without a header row.
+- Comments on defined names and tables, the texts of defined names for the menu, the help, and the status bar, the formulas that a table stores for its columns, and the column names of a table without a header row.
 - Comments whose author or cell is not valid, authors without a printed comment, two comments or persons with the same id, the accounts behind mentions, and the addresses of links in comments.
 - Charts, diagrams, slicers, timelines, ink, and equations in drawings.
 - Links and alt text on shapes, which shapes are hidden, the cell that the text of a shape comes from, bullets and numbers in shapes, and pictures that fill shapes. The text of these shapes is printed.

@@ -25,6 +25,8 @@ struct SheetItem { kind: solstice.ListKind, top: u64, bottom: u64, item: solstic
 struct SheetLists {
     on: Option<solstice.Place> = .None
     targets: std.BTreeMap<str, str> = std.BTreeMap.new()
+    /// The ids in `targets` that a link had.
+    priv linked: std.BTreeSet<str> = std.BTreeSet.new()
     items: Vec<SheetItem> = []
     columns: Vec<(u64, u64)> = []
     hidden: Vec<u64> = []
@@ -55,16 +57,26 @@ fn columns_name(first: u64, last: u64) -> str { "${column_letters(first)}:${colu
 /// Threads come before notes, because a sheet stores each of them again as a note.
 const SIDE_PARTS: [(str, solstice.Space, str); 4] = [("table", .Excel, "table"), ("threadedComment", .ThreadedComments, "ThreadedComments"), ("comments", .Excel, "comments"), ("drawing", .SheetDrawing, "wsDr")]
 
-/// `leave` gets what was left out of each table, comments part and drawing, and the index of the part.
-fn SheetLists.open(file: solstice.Opened, sheet: Sheet, move names: Vec<SheetItem>, mut side: SideParts, leave: (mut Walker, u64) -> ()) -> SheetLists fails { solstice.Fault } {
-    let l = SheetLists { on: .Some(solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }), targets: file.package.targets(sheet.part)?, items: names }
+/// `leave` gets what was left out of each table, comments part and drawing, and the index of the part. `owner` is the index of the worksheet.
+fn SheetLists.open(file: solstice.Opened, sheet: Sheet, owner: u64, move names: Vec<SheetItem>, mut side: SideParts, leave: (mut Walker, u64) -> ()) -> SheetLists fails { solstice.Fault } {
+    let l = SheetLists { on: .Some(solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }), items: names }
+    if side.kept(owner) is .Some(targets) {
+        l.targets = targets
+        return l
+    }
+    let .Some(rels) = side.find(file.package, solstice.rels_of(sheet.part)) else { return l }
+    let folder = solstice.folder_of(sheet.part)
+    let links: Vec<(str, str)> = []
+    for tag in file.package.link_tags(rels)? {
+        l.targets.insert(tag.attr(.None, "Id").to_owned(), tag.attr(.None, "Target").to_owned())
+        if solstice.linked(tag, folder) is .Some(target) { links.push((tag.attr(.None, "Type").to_owned(), target)) }
+    }
     let done: std.BTreeSet<u64> = std.BTreeSet.new()
-    let links = file.package.relationships(sheet.part)?
     for (kind, space, root) in SIDE_PARTS {
-        for link in links {
-            if !link.kind.ends_with("/relationships/$kind") { continue }
-            let .Some(index) = side.find(file.package, link.target) else { continue }
-            if !done.insert(index) || !file.roots.any({ r => r.index == index && r.space == space && r.local == root }) || !side.open_once(index) { continue }
+        for (type_of, target) in links {
+            if !type_of.ends_with("/relationships/$kind") { continue }
+            let .Some(index) = side.find(file.package, target) else { continue }
+            if !done.insert(index) || !side.has_root(index, space, root) || !side.open_once(index, owner) { continue }
             let w = Walker.open(file.package, index)?
             match root {
                 "table" => l.read_table(mut w)?,
@@ -125,6 +137,8 @@ fn Walker.read_listed(mut w: Walker) fails { solstice.Fault } {
         _ => {
             if tag.attr(.None, "tooltip").trim() != "" { w.leave(element, 0, LINK_TIP) }
             let (value, why) = link_address(tag, w.lists.targets)
+            let id = tag.attr(.DocumentRelationships, "id").to_owned()
+            if why == "" && id != "" && !w.lists.linked.insert(id.clone()) { w.lists.repeat((w.lists.targets.get_cloned(id) ?? "").len(), w.reader.part)? }
             if why == "" { w.lists.add(.Links, tag, "", value) } else { why }
         },
     }

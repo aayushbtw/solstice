@@ -27,6 +27,7 @@ test "pictures print their alt text and their part or address" {
         ("descr=\"a\" title=\"bc\"", "r:embed=\"boat\"", "![a](xl/media/boat.png)", "xdr:cNvPr 1 2 $PICTURE_TITLE"), ("hidden=\"1\"", "r:embed=\"boat\"", "![](xl/media/boat.png)", "xdr:cNvPr 1 0 $HIDDEN_SHAPE"),
         ("", "r:link=\"web\"", "![](https://example.com/a.png)", ""), ("", "r:embed=\"gone\" r:link=\"web\"", "![](https://example.com/a.png)", ""), ("", "r:embed=\"boat\" r:link=\"web\"", "![](xl/media/boat.png)", "a:blip 1 0 $LINKED_TOO"),
         ("descr=\"a\"", "r:embed=\"gone\"", "![a](xl/media/gone.png)", "xdr:pic 1 0 ${solstice.powerpoint.NO_PICTURE_REASON}"), ("descr=\"a\"", "r:link=\"long\"", "![a](<>)", "xdr:pic 1 0 ${solstice.word.LONG_REASON}"), ("", "", "", "xdr:pic 1 0 ${solstice.powerpoint.NO_PICTURE_REASON}"),
+        ("", "r:embed=\"boat\"/><a:extLst><a:ext uri=\"$OBJECT_SHAPE\"/></a:extLst><a:srcRect", "![](xl/media/boat.png)", "a:ext 1 0 $UNREAD_ELEMENT"),
     ] {
         let parts = drawn(at_b3(picture(name, blip)))
         std.r#test.assert_eq_str("$name $blip", lists_of(parts, [])?.trim(), if want == "" { "" } else { "$want <!-- picture on Costs!B3 -->" })
