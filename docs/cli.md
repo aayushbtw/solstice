@@ -147,7 +147,7 @@ See [the harbour](https://example.com/tide), page 3 <!-- slide1.p2, field sliden
 - List items keep their level. Whether a paragraph has a bullet or a number comes from the slide, its layout, its master, or the presentation.
 - A number such as `1.`, `b)`, or `(iv)` appears as `label` in the comment, because it is not text in the file. Solstice computes Arabic, letter, and roman numbers, and names other kinds under `not_checked`.
 - Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address. An address of more than 4,096 bytes is named under `not_checked` instead.
-- Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look.
+- Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look. A paragraph that is all raised or all lowered is not marked.
 - Empty placeholders are left out. Other empty paragraphs are printed.
 - `edit --replace` does not search the text of fields. It finds no text across a field, a `<br>`, an element between two pieces of text that is named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
 - In JSON, a paragraph has `"edit": false` when all its text is in fields, or when it has other text that `edit` does not search.
