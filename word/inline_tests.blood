@@ -969,9 +969,11 @@ test "links and footnotes are read as written" {
 }
 
 test "quoted code keeps the marks that belong to it" {
-    let open: Option<OpenCode> = .None
-    std.r#test.assert_eq_str("a redirect", unquoted_lines("> ```\n> sort names.txt \\\n> > sorted.txt\n>\n> ```\n> > gate", true, false, mut open), "```\nsort names.txt \\\n> sorted.txt\n\n```\ngate")
-    std.r#test.assert_eq_str("two marks", unquoted_lines("> > ```\n> > north\n> > > wall\n> > ```", true, false, mut open), "```\nnorth\n> wall\n```")
+    for (text, want) in [
+        ("> ```\n> sort names.txt\n> > sorted.txt\n>\n> ```", "```\nsort names.txt\n> sorted.txt\n\n```"), ("> > ~~~\n> > north\n> > > wall\n> > ~~~", "~~~\nnorth\n> wall\n~~~"),
+        ("> It printed ```json at the top.\n> ```\n> sort names.txt\n> > sorted.txt\n> ```", "It printed ```json at the top.\n```\nsort names.txt\n> sorted.txt\n```"),
+        ("Run: ```\nsort names.txt\n> sorted.txt\n```", "Run: ```\nsort names.txt\n> sorted.txt\n```"), ("> north\n> > wall\ngate", "north\nwall\ngate"),
+    ] { std.r#test.assert_eq_str(text, unquoted_lines(text, true, false, shared_marks(text)), want) }
 }
 
 test "code that runs over several strings is one block" {
