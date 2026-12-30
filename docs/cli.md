@@ -69,7 +69,7 @@ For Word files, `read` does not read these items yet and names them under `not_c
 - List labels.
 - Headers, footers, footnotes, endnotes, and comments.
 - Tracked changes. Inserted text is printed, and deleted text is not.
-- Hidden and struck-through text, which is still printed. Struck-through text is named only when the text itself has that setting, not when a style gives it.
+- Hidden, struck-through, raised, and lowered text, and text in a symbol font, which are all still printed. Apart from hidden text, they are named only when the text itself has that setting, not when a style gives it.
 - Pictures, text boxes, symbols, equations, and form fields.
 - Field codes, second copies stored for older programs, and any element that Solstice does not know.
 
