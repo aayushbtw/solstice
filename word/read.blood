@@ -655,7 +655,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     survey.places = if last == 0 { [] } else { [solstice.Places { first: main_place(1), last: main_place(last) }] }
     survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
     survey.holds = std.mem.replace(mut blocks.holds, [])
-    if blocks.story.styles.table_hides && file.package.related(file.main, "styles")? is .Some(name) { survey.name(name, "w:style", 0, TABLE_STYLE_REASON) }
+    if (blocks.story.styles.table_hides || blocks.story.styles.has_table_look) && file.package.related(file.main, "styles")? is .Some(name) { survey.name(name, "w:style", 0, TABLE_STYLE_REASON) }
     survey.name_parts(file) { name, root => part_role(name, root, main) }?
     // The notes are read first, but a reader looks for the main part first.
     let notes: std.BTreeSet<str> = std.BTreeSet.new()

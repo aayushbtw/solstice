@@ -41,6 +41,10 @@ priv fn font_in(tag: solstice.Tag, slot: str, theme: str) -> Option<str> {
     if name == "" { .None } else { .Some(name) }
 }
 
+fn TextLook.stands_out(l: TextLook) -> bool {
+    (l.strike ?? false) || (l.dstrike ?? false) || !((l.baseline ?? .Level) is .Level) || !((l.position ?? .Level) is .Level) || [l.ascii.clone(), l.high.clone(), l.east_asian.clone(), l.complex.clone()].any({ font => is_symbol_font(font ?? "") })
+}
+
 /// At most the first `max` bytes, without a part of a character.
 fn start_of(text: str, max: u64) -> str { text[..text.floor_char_boundary(std.num.min(text.len(), max))].clone() }
 
@@ -96,6 +100,8 @@ pub struct Styles {
     /// By type and id, such as `paragraph Title`.
     ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
     pub table_hides: bool = false
+    /// Whether a table style strikes, raises or lowers text or gives it a symbol font.
+    has_table_look: bool = false
     default_paragraph: str = ""
     default_character: str = ""
 }
@@ -145,6 +151,11 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                     },
                     _ => if reader.inside(1, .Word, "rPr") {
                         if in_table_style && tag.local == "vanish" && is_on(value) { out.table_hides = true }
+                        if in_table_style && (reader.inside(2, .Word, "style") || reader.inside(2, .Word, "tblStylePr")) {
+                            let own = TextLook {}
+                            own.read(tag)
+                            if own.stands_out() { out.has_table_look = true }
+                        }
                         if reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].look.read(tag) }
                         if reader.inside(2, .Word, "rPrDefault") { out.defaults.read(tag) }
                     },

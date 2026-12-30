@@ -1,6 +1,6 @@
 namespace solstice.word
 
-const TABLE_STYLE_REASON: str = "A table style hides text, and Solstice does not work out which text."
+const TABLE_STYLE_REASON: str = "A table style hides, strikes, raises or lowers text or gives it a symbol font, and Solstice does not work out which text."
 const READING_LOOK_REASON: str = "Solstice prints the reading aids of this paragraph without their looks."
 
 /// The most bytes of the word after a change.
@@ -297,7 +297,7 @@ fn ReadStory.take_changes(mut s: ReadStory) -> Vec<solstice.Block> fails { solst
     let bytes: u64 = 0
     for change in changes { bytes += s.changes.known[change.what].bytes() + change.text.len() }
     if s.held_bytes is .Some(_) { s.count_bytes(bytes)? }
-    if bytes > MAX_TABLE_BYTES { fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "The tracked changes of p${s.paragraphs} take more than $MAX_TABLE_BYTES bytes with their texts and authors." } }
+    if bytes > MAX_TABLE_BYTES { fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "The tracked changes of p${s.draft.number} take more than $MAX_TABLE_BYTES bytes with their texts and authors." } }
     for change in changes {
         let before = if change.end is .Some(end) { word_after(text, end) } else { "" }
         let what = s.changes.known[change.what].clone()

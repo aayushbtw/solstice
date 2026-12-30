@@ -113,6 +113,7 @@ test "every other block has its type and fields" {
     check_body(.Comment { about: "tide", is_about_cut: true, text: "a" }, "{\"type\": \"comment\", \"about\": \"tide\", \"about_cut\": true, \"text\": \"a\", \"edit\": false}")?
     check_body(.Comment { text: "a", is_resolved: true, replies: [Reply { author: "Ben", text: "b" }] }, "{\"type\": \"comment\", \"text\": \"a\", \"replies\": [{\"author\": \"Ben\", \"text\": \"b\"}], \"resolved\": true, \"edit\": false}")?
     for (kind, name) in [(ChangeKind.Insertion, "insertion"), (.Deletion, "deletion"), (.Move, "move"), (.Formatting, "formatting")] { check_body(.Change { kind, text: "\n" }, "{\"type\": \"change\", \"kind\": \"$name\", \"text\": \"\\n\", \"edit\": false}")? }
+    check_body(.Change { on: .Some(sure_place("p6")), cell: .Some(sure_place("t1!B1")), kind: .Deletion, text: "a" }, "{\"type\": \"change\", \"on\": \"p6\", \"kind\": \"deletion\", \"text\": \"a\", \"edit\": false}")?
     check_body(.Change { kind: .Deletion, is_paragraph_end: true }, "{\"type\": \"change\", \"kind\": \"deletion\", \"paragraph_end\": true, \"edit\": false}")?
     for (link, key) in [(ChangeLink.JoinedWith(sure_place("p6")), "joined_with"), (.MovedTo(sure_place("p6")), "to"), (.MovedFrom(sure_place("p6")), "from")] { check_body(.Change { kind: .Move, text: "a", link: link.clone() }, "{\"type\": \"change\", \"kind\": \"move\", \"text\": \"a\", \"$key\": \"p6\", \"edit\": false}")? }
     check_body(.Table { rows: 9, columns: 2, shown: .Some((2, 3)) }, "{\"type\": \"table\", \"rows\": 9, \"columns\": 2}")?

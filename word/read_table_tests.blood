@@ -119,7 +119,7 @@ test "rows and cells in controls, insertions and first copies are found" {
     let custom: fn(str) -> str = { inner => "<w:customXml><w:customXmlPr/>$inner</w:customXml>" }
     let inserted: fn(str) -> str = { inner => "<w:ins>$inner</w:ins>" }
     let twice: fn(str) -> str = { inner => stored_twice(inner, inner) }
-    let changes = "<!-- change in p1: inserted \"a\" -->\n<!-- change in p2: inserted \"b\" -->\n<!-- change in p3: inserted \"c\" -->\n"
+    let changes = "<!-- change in p1 in t1!A1: inserted \"a\" -->\n<!-- change in p2 in t1!C1: inserted \"b\" -->\n<!-- change in p3 in t1!A2: inserted \"c\" -->\n"
     for (wrap, named, after) in [(control, "", ""), (custom, "", ""), (inserted, "", changes), (twice, "mc:Fallback 3 5", "")] {
         let body = tbl("${wrap(tr("", "${wrap(tc("gridSpan=2", "a"))}${tc("", "b")}"))}${tr("", holder("", wrap(p(r("c")))))}")
         std.r#test.assert_eq_str(body, markdown_of(body)?, "<!-- table t1, all 2 rows, merged: A1:B1 -->\n| a | | b |\n| --- | --- | --- |\n| c | | |\n$after")

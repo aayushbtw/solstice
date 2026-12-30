@@ -102,7 +102,7 @@ For looks of text in Word files that change its meaning:
 For tracked changes in Word files:
 
 - The text reads as if all changes were accepted.
-- Each insertion, deletion, and move prints after the notes and comments of its paragraph, or of its table in Markdown and its row in JSON. It gives the author, the date as the file stores it, the words, and the word after it as `before`. An example is `<!-- change in p3 by Pat Example, 2024-05-04T09:30:00Z: deleted "ten" before "nine." -->`.
+- Each insertion, deletion, and move prints after the notes and comments of its paragraph, or of its table in Markdown and its row in JSON. It gives the author, the date as the file stores it, the words, and the word after it as `before`. An example is `<!-- change in p3 by Pat Example, 2024-05-04T09:30:00Z: deleted "ten" before "nine." -->`. In a table, Markdown also names the cell, such as `change in p6 in t1!B1`.
 - A move names the other paragraph at both places, such as `to p11` and `here from p4`, unless the file does not say which paragraphs belong together, such as when one paragraph came from two.
 - When the end of a paragraph is deleted, both paragraphs print, and the comment says which ones Word joins.
 - A changed row or cell is named by its place, such as `t1!3` or `t1!B3`. A deleted row still prints, and it is empty when its words are deleted too.
@@ -122,7 +122,7 @@ For Word files, `read` does not read these items yet and names them under `not_c
 
 - The title and description of a table, which are its alt text.
 - Building blocks, with their headers and footers.
-- Text that a table style hides. It is still printed, and only the style is named.
+- Text that a table style hides, strikes, raises, or lowers, or gives a symbol font. It is still printed, and only the styles part is named.
 - Pictures, text boxes, symbols, equations, and form fields.
 - Field codes, second copies stored for older programs, and any element that Solstice does not know.
 

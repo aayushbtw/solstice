@@ -6,11 +6,10 @@ const ALT_REASON: str = "Solstice does not print the title and description of a 
 @derive(Copy, Eq)
 enum Merge { None, First, Next }
 
-/// `first` and `last` are the paragraphs in it, also those that are not read.
-struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [], changes: Vec<Tracked> = [], first: u64, last: u64 = 0 }
+/// `first` and `last` are the paragraphs in it, also those that are not read. `after` belongs to them.
+struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [], changes: Vec<Tracked> = [], after: Vec<solstice.Block> = [], first: u64, last: u64 = 0 }
 
-/// `after` belongs to its paragraphs.
-struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], changes: Vec<Tracked> = [], after: Vec<solstice.Block> = [] }
+struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], changes: Vec<Tracked> = [] }
 
 /// `areas` are in the order of their first cell. `open` are those that a cell in the next row can continue.
 struct Grid { rows: u64 = 0, columns: u64 = 0, areas: Vec<solstice.excel.Area> = [], open: Vec<u64> = [] }
@@ -120,17 +119,19 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
         let cells: Vec<(u64, Vec<solstice.Block>)> = []
         let at = s.table_place(number, .Some(.Rows { first: grid.rows, last: grid.rows }))
         let changes: Vec<solstice.Block> = []
+        let of_paragraphs: Vec<solstice.Block> = []
         s.tell_changes(at, row.changes, mut changes)?
         for i in 0..starts.len() {
             let area = solstice.excel.Area { top: grid.rows, left: starts[i], bottom: grid.rows, right: starts[i] }
             let cell = s.table_place(number, .Some(.Area(area)))
             s.index.notes.set_cell(s.notes.part, row.cells[i].first, row.cells[i].last, cell)
             s.tell_changes(cell, row.cells[i].changes, mut changes)?
+            for block in std.mem.take(mut row.cells[i].after) { of_paragraphs.push(in_cell(block, cell)) }
             if !row.cells[i].blocks.all({ b => is_blank(b) }) { cells.push((starts[i], std.mem.take(mut row.cells[i].blocks))) }
         }
         let after = if is_inner { [] } else { s.index.take(s.notes.part, s.paragraphs) }
         after.append_move(changes)
-        after.append_move(std.mem.take(mut row.after))
+        after.append_move(of_paragraphs)
         rows.push_back(solstice.Passage { block: solstice.Block { at: .Some(at), body: .Row { cells: .Blocks { cells } } }, after })
     }
     if is_inner { s.count_bytes(2 * grid.rows * grid.columns)? } else { s.held_bytes = .None }
@@ -141,6 +142,13 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
         return
     }
     while rows.pop_front() is .Some(row) { s.queue.push_back(row) }
+}
+
+/// Says which cell holds the paragraph of a change. The innermost cell comes first and stays.
+priv fn in_cell(b: solstice.Block, place: solstice.Place) -> solstice.Block {
+    let .Change { on: .Some(on), cell: .None, kind, author, date, text, before, is_paragraph_end, link } = b.body else { return b.clone() }
+    if !(on.spot is .Paragraph(_)) { return b.clone() }
+    solstice.Block { body: .Change { on: .Some(on.clone()), cell: .Some(place.clone()), kind, author: author.clone(), date: date.clone(), text: text.clone(), before: before.clone(), is_paragraph_end, link: link.clone() }, ..b.clone() }
 }
 
 fn ReadStory.table_place(s: ReadStory, number: u64, cells: Option<solstice.Cells>) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Table { number, cells } } }
@@ -185,7 +193,7 @@ fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
     while s.next_open(depth)? {
         let tag = s.reader.tag()
         if tag.named(.Word, "tc") {
-            row.cells.push(s.read_cell(mut row.after)?)
+            row.cells.push(s.read_cell()?)
         } else if s.is_in("trPr") {
             if tag.named(.Word, "gridBefore") { row.columns_before = columns_in(tag) }
             if tag.named(.Word, "gridAfter") { row.columns_after = columns_in(tag) }
@@ -200,7 +208,7 @@ fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
     row
 }
 
-fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> ReadCell fails { solstice.Fault } {
+fn ReadStory.read_cell(mut s: ReadStory) -> ReadCell fails { solstice.Fault } {
     let cell = ReadCell { first: s.paragraphs + 1 }
     let outer = std.mem.replace(mut s.queue, std.VecDeque.new())
     let is_outer_covered = s.is_covered
@@ -226,7 +234,7 @@ fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> Read
     let passages = std.mem.replace(mut s.queue, outer)
     while passages.pop_front() is .Some(passage) {
         cell.blocks.push(passage.block)
-        after.append_move(passage.after)
+        cell.after.append_move(passage.after)
     }
     cell.last = s.paragraphs
     cell
