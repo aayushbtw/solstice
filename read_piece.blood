@@ -1,0 +1,498 @@
+namespace solstice
+
+/// What the comment above a table can grow by when it names the rows that are shown.
+const ROWS_NOTE: u64 = 40
+
+/// What was printed, as runs of places. `whole` is a sheet, table or slide of which nothing was left out so far, and where its runs start.
+priv struct Shown { list: Vec<Places> = [], can_join: bool = false, whole: Option<(Place, u64)> = .None }
+
+priv struct ShownMark { start: u64 = 0, tail: Vec<Places> = [], can_join: bool = false, whole: Option<(Place, u64)> = .None }
+
+/// The comment of a table or sheet that was printed at `start..end`, with the rows that were printed below it.
+priv struct TableLine { start: u64, end: u64, block: Block, rows: LineRows }
+
+@derive(Copy)
+priv struct LineRows { first: u64, last: u64, is_partial: bool = false, is_open: bool = true }
+
+/// The table or sheet that the reader is in.
+priv struct Opener {
+    block: Block
+    after: Vec<Block>
+    pick: Pick
+    header: Option<Block> = .None
+    has_rows: bool = false
+    is_printed: bool = false
+    is_broken: bool = false
+    /// The lowest and the highest row printed since the last break.
+    run: Option<(u64, u64)> = .None
+    /// The same for all rows that are not printed.
+    left: Option<(u64, u64)> = .None
+    columns: Option<(u64, u64)> = .None
+    /// The last one that fits.
+    last_column: u64 = std.u64.MAX
+}
+
+/// The state before the passage at `place`, the last one at which the piece can end.
+priv struct Saved {
+    place: Option<Place> = .None
+    has_before: bool = false
+    is_in_table: bool = false
+    markdown: MarkdownMark = MarkdownMark {}
+    texts: u64 = 0
+    characters: u64 = 0
+    bytes: u64 = 0
+    lines: u64 = 0
+    line: Option<LineRows> = .None
+    reserved: u64 = 0
+    shown: ShownMark = ShownMark {}
+}
+
+/// The output of one run. It takes passages until one does not fit, and then ends at the last place where the next run can start.
+pub struct OutputPiece {
+    priv is_json: bool
+    priv limit: u64
+    priv max_bytes: u64
+    priv markdown: Markdown = Markdown.new()
+    /// One for each passage, only for JSON.
+    priv texts: Vec<str> = []
+    priv characters: u64 = 0
+    priv bytes: u64 = 0
+    priv lines: Vec<TableLine> = []
+    priv reserved: u64 = 0
+    /// Headers, footers and text boxes that wait for the next passage with a place.
+    priv held: Vec<Passage> = []
+    priv open: Option<Opener> = .None
+    priv saved: Saved = Saved {}
+    priv is_over: bool = false
+    priv shown: Shown = Shown {}
+    pub next: Option<Place> = .None
+}
+
+/// A `limit` of 0 means none. `max_bytes` always counts.
+pub fn OutputPiece.new(is_json: bool, limit: u64, max_bytes: u64) -> OutputPiece { OutputPiece { is_json, limit, max_bytes } }
+
+pub fn OutputPiece.is_full(s: OutputPiece) -> bool { s.next is .Some(_) }
+
+pub fn OutputPiece.shown(s: OutputPiece) -> Vec<Places> { s.shown.list.clone() }
+
+priv fn joined_cells(a: Cells, b: Cells) -> Option<Cells> {
+    let (top, bottom) = (std.num.min(a.top(), b.top()), std.num.max(a.bottom(), b.bottom()))
+    if a is .Rows { .. } && b is .Rows { .. } { return .Some(.Rows { first: top, last: bottom }) }
+    if a is .Area(x) && b is .Area(y) && x.left == y.left && x.right == y.right { return .Some(.Area(solstice.excel.Area { top, left: x.left, bottom, right: x.right })) }
+    .None
+}
+
+/// Both as one run, or None when they do not belong together.
+priv fn joined_runs(a: Places, b: Places) -> Option<Places> {
+    if a.last.section is .Slide(x) && b.first.section is .Slide(y) && a.last.spot is .Whole && b.first.spot is .Whole && x + 1 == y { return .Some(Places { first: a.first.clone(), last: b.last.clone() }) }
+    if a.last.section != b.first.section { return .None }
+    let section = a.first.section.clone()
+    if a.first.spot is .Paragraph(first) && a.last.spot is .Paragraph(last) && b.first.spot is .Paragraph(from) && b.last.spot is .Paragraph(to) && (slide_of(section) is .None || from > last) {
+        return .Some(Places { first: Place { section: section.clone(), spot: .Paragraph(std.num.min(first, from)) }, last: Place { section, spot: .Paragraph(std.num.max(last, to)) } })
+    }
+    if a.first.spot is .Grid(x) && b.first.spot is .Grid(y) && joined_cells(x, y) is .Some(cells) { return one_place(Place { section, spot: .Grid(cells) }) }
+    if a.first.spot is .Table { number, cells: .Some(x) } && b.first.spot is .Table { number: other, cells: .Some(y) } && number == other && joined_cells(x, y) is .Some(cells) {
+        return one_place(Place { section, spot: .Table { number, cells: .Some(cells) } })
+    }
+    .None
+}
+
+priv fn Shown.add(mut s: Shown, places: Places) {
+    let end = s.list.len()
+    if s.can_join && end > 0 && joined_runs(s.list[end - 1], places) is .Some(run) { s.list[end - 1] = run } else { s.list.push(places.clone()) }
+    s.can_join = true
+}
+
+priv fn Shown.skip(mut s: Shown) {
+    s.can_join = false
+    s.whole = .None
+}
+
+priv fn Shown.start(mut s: Shown, place: Place) { s.whole = .Some((place.clone(), s.list.len())) }
+
+priv fn Shown.end(mut s: Shown) {
+    let .Some((place, start)) = std.mem.replace(mut s.whole, .None) else { return }
+    s.list.truncate(start)
+    s.can_join = true
+    s.add(Places { first: place.clone(), last: place })
+}
+
+/// Ends the slide before a passage of another one.
+priv fn Shown.enter(mut s: Shown, section: Section) {
+    if s.whole is .Some((place, _)) && place.section is .Slide(_) && slide_of(place.section) != slide_of(section) { s.end() }
+}
+
+priv fn Shown.mark(s: Shown) -> ShownMark {
+    let last = if s.list.is_empty() { 0 } else { s.list.len() - 1 }
+    let start = if s.whole is .Some((_, from)) { std.num.min(from, last) } else { last }
+    ShownMark { start, tail: s.list.slice(start, s.list.len()), can_join: s.can_join, whole: s.whole.clone() }
+}
+
+priv fn Shown.back(mut s: Shown, mark: ShownMark) {
+    s.list.truncate(mark.start)
+    for places in mark.tail { s.list.push(places.clone()) }
+    s.can_join = mark.can_join
+    s.whole = mark.whole.clone()
+}
+
+/// The paragraphs of a passage in its own section.
+priv fn paragraphs_of(p: Passage, section: Section) -> Option<Places> {
+    let span: Option<(u64, u64)> = .None
+    for b in blocks_in(p) {
+        if b.at is .Some(at) && at.section == section && at.spot is .Paragraph(n) { span = .Some(if span is .Some(s) { (std.num.min(s.0, n), std.num.max(s.1, n)) } else { (n, n) }) }
+    }
+    let (first, last) = span?
+    .Some(Places { first: Place { section: section.clone(), spot: .Paragraph(first) }, last: Place { section: section.clone(), spot: .Paragraph(last) } })
+}
+
+priv fn OutputPiece.size(s: OutputPiece) -> u64 {
+    if s.is_json { return s.characters }
+    let end = s.lines.len()
+    size_of(s.markdown) + s.reserved + (if end > 0 && s.lines[end - 1].rows.is_open && !s.lines[end - 1].rows.is_partial { ROWS_NOTE } else { 0 })
+}
+
+priv fn OutputPiece.byte_count(s: OutputPiece) -> u64 { if s.is_json { s.bytes } else { s.markdown.out.len() + s.markdown.waiting.len() } }
+
+priv fn OutputPiece.fits(s: OutputPiece) -> bool { (s.limit == 0 || s.size() <= s.limit) && s.byte_count() <= s.max_bytes }
+
+priv fn OutputPiece.put(mut s: OutputPiece, p: Passage) {
+    if !s.is_json {
+        s.markdown.add(p)
+        return
+    }
+    let text = p.json()
+    let comma: u64 = if s.texts.is_empty() { 0 } else { 2 }
+    s.characters += std.text.char_count(text) + comma
+    s.bytes += text.len() + comma
+    s.texts.push(text)
+}
+
+priv fn OutputPiece.put_held(mut s: OutputPiece) {
+    for p in s.held.clone() { s.put(p) }
+}
+
+/// Text that waited at the saved place goes to the output here, so it is kept for `back`.
+priv fn OutputPiece.end_table(mut s: OutputPiece) {
+    if s.saved.markdown.kept is .None { s.saved.markdown.kept = .Some(s.markdown.waiting[..std.num.min(s.saved.markdown.waiting, s.markdown.waiting.len())].clone()) }
+    s.markdown.end_table()
+    let end = s.lines.len()
+    if end > 0 { s.lines[end - 1].rows.is_open = false }
+}
+
+/// Notes that the open table has rows which are not printed below its last comment.
+priv fn OutputPiece.leave_rows_out(mut s: OutputPiece) {
+    let end = s.lines.len()
+    if end == 0 || !s.lines[end - 1].rows.is_open || s.lines[end - 1].rows.is_partial { return }
+    s.lines[end - 1].rows.is_partial = true
+    s.reserved += ROWS_NOTE
+}
+
+priv fn OutputPiece.stop(mut s: OutputPiece, place: Place, is_in_table: bool) {
+    s.next = .Some(place.clone())
+    if is_in_table { s.leave_rows_out() }
+}
+
+/// Comes before a passage that a run can start at. True when the piece ends here, because what came before was already too much.
+priv fn OutputPiece.begin(mut s: OutputPiece, place: Option<Place>, is_in_table: bool) -> bool {
+    let .Some(at) = place else { return false }
+    if s.is_over {
+        s.stop(at, is_in_table)
+        return true
+    }
+    let end = s.lines.len()
+    s.saved = Saved {
+        place: place.clone(), has_before: s.byte_count() > 0, is_in_table, markdown: s.markdown.mark(), texts: s.texts.len(), characters: s.characters, bytes: s.bytes,
+        lines: end, line: if end > 0 { .Some(s.lines[end - 1].rows) } else { .None }, reserved: s.reserved, shown: s.shown.mark(),
+    }
+    false
+}
+
+priv fn OutputPiece.back(mut s: OutputPiece) {
+    s.markdown.back(s.saved.markdown)
+    s.texts.truncate(s.saved.texts)
+    s.characters = s.saved.characters
+    s.bytes = s.saved.bytes
+    s.lines.truncate(s.saved.lines)
+    if s.saved.line is .Some(rows) { s.lines[s.saved.lines - 1].rows = rows }
+    s.reserved = s.saved.reserved
+    s.shown.back(s.saved.shown)
+}
+
+/// Comes after each passage. Goes back to the last place where the piece can end when this one did not fit.
+priv fn OutputPiece.check(mut s: OutputPiece) fails { Fault } {
+    if s.fits() { return }
+    if s.saved.has_before && s.saved.place is .Some(place) {
+        s.back()
+        s.stop(place, s.saved.is_in_table)
+        return
+    }
+    if s.byte_count() > s.max_bytes { fail Fault { kind: .TooLarge, why: "The output would take more than ${s.max_bytes} bytes, which is the limit." } }
+    s.is_over = true
+}
+
+pub fn OutputPiece.add(mut s: OutputPiece, move p: Passage, move pick: Pick) fails { Fault } {
+    let own = own_place(p.block)
+    let is_row = p.block.body is .Row(_)
+    if is_row && p.block.at is .Some(_) && std.mem.replace(mut s.open, .None) is .Some(found) {
+        let open = found
+        s.row(mut open, p, pick)?
+        s.open = .Some(open)
+        return
+    }
+    s.close()?
+    if s.is_full() { return }
+    if own is .Some(place) { s.shown.enter(place.section) }
+    if p.block.at is .Some(_) && p.block.body is .Table { .. } | .Sheet { .. } {
+        s.open = .Some(Opener { block: p.block.clone(), after: p.after.clone(), pick })
+        return
+    }
+    if p.block.at is .None && p.block.body is .Header { .. } | .Footer { .. } | .TextBox(_) || own is .None && !s.held.is_empty() {
+        s.held.push(p)
+        return
+    }
+    if !pick.is_printed {
+        s.held.clear()
+        if own is .Some(_) { s.shown.skip() }
+        return
+    }
+    if !is_row { s.end_table() }
+    if s.begin(pick.cut, false) { return }
+    s.put_held()
+    s.held.clear()
+    s.put(p)
+    if own is .Some(place) {
+        if p.block.body is .Slide { .. } { s.shown.start(place) }
+        if paragraphs_of(p, place.section) is .Some(run) { s.shown.add(run) }
+    }
+    s.check()?
+}
+
+priv fn clipped(columns: Option<(u64, u64)>, count: u64) -> Option<(u64, u64)> { if columns is .Some(c) { .Some((c.0, std.num.min(c.1, count))) } else { .None } }
+
+priv fn is_within(column: u64, columns: Option<(u64, u64)>) -> bool { if columns is .Some(c) { c.0 <= column && column <= c.1 } else { true } }
+
+priv fn Opener.with_columns(o: Opener, columns: Option<(u64, u64)>, last_column: u64) -> Block {
+    let body: Body = match o.block.body {
+        .Table { rows, columns: count, merged, .. } => .Table { rows, columns: count, merged: merged.clone(), shown_columns: clipped(columns, count) },
+        .Sheet { name, range, is_hidden, columns: used, .. } => .Sheet { name: name.clone(), range, is_hidden, columns: [c for c in used if is_within(c, columns) && c <= last_column] },
+        _ => o.block.body.clone(),
+    }
+    Block { body, ..o.block.clone() }
+}
+
+priv fn with_rows_shown(b: Block, first: u64, last: u64) -> Block {
+    let shown: Option<(u64, u64)> = .Some((first, last))
+    let body: Body = match b.body {
+        .Table { rows, columns, merged, shown_columns, .. } => .Table { rows, columns, merged: merged.clone(), shown, shown_columns },
+        .Sheet { name, range, is_hidden, columns, .. } => .Sheet { name: name.clone(), range, is_hidden, columns: columns.clone(), shown },
+        _ => b.body.clone(),
+    }
+    Block { body, ..b.clone() }
+}
+
+priv fn row_cells(cells: RowCells, columns: Option<(u64, u64)>, last_column: u64) -> RowCells {
+    match cells {
+        .Blocks(list) => .Blocks([c.clone() for c in list if is_within(c.0, columns) && c.0 <= last_column]),
+        .Values(list) => .Values([c.clone() for c in list if is_within(c.0, columns) && c.0 <= last_column]),
+    }
+}
+
+priv fn columns_of(b: Block) -> Vec<u64> {
+    let .Row(cells) = b.body else { return [] }
+    match cells {
+        .Blocks(list) => [c.0 for c in list],
+        .Values(list) => [c.0 for c in list],
+    }
+}
+
+/// The first row of a table when it is repeated. What is in it besides paragraphs was printed with the row itself.
+priv fn repeated_row(b: Block) -> Block {
+    if b.body is .Row(cells) && cells is .Blocks(list) { return Block { body: .Row(.Blocks([(c.0, [inner.clone() for inner in c.1 if inner.body is .Paragraph(_)]) for c in list])), ..b.clone() } }
+    b.clone()
+}
+
+/// The row up to `last_column`, with a block that names the cells that this leaves out.
+priv fn cut_row(p: Passage, at: Place, row: u64, last_column: u64) -> Passage {
+    let left = [c for c in columns_of(p.block) if c > last_column]
+    let .Row(cells) = p.block.body else { return p.clone() }
+    if left.is_empty() { return p.clone() }
+    let after = p.after.clone()
+    let area = solstice.excel.Area { top: row, left: left[0], bottom: row, right: left[left.len() - 1] }
+    after.push(Block { body: .ColumnsLeftOut { on: at.clone(), only: Place { section: at.section.clone(), spot: .Grid(.Area(area)) } } })
+    Passage { block: Block { body: .Row(row_cells(cells, .None, last_column)), ..p.block.clone() }, after }
+}
+
+priv fn OutputPiece.put_row(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64, needs_opener: bool, last_column: u64) {
+    s.put_held()
+    if needs_opener {
+        let start = s.markdown.out.len()
+        let block = open.with_columns(open.columns, last_column)
+        s.put(Passage { block: block.clone(), after: if !open.is_printed && open.pick.is_printed { open.after.clone() } else { [] } })
+        if !s.is_json { s.lines.push(TableLine { start, end: s.markdown.out.len(), block, rows: LineRows { first: row, last: row } }) }
+        if open.has_rows { s.leave_rows_out() }
+        if !s.is_json && open.has_rows && open.header is .Some(first) && first.body is .Row(cells) { s.put(Passage { block: Block { body: .Row(row_cells(cells, open.columns, std.u64.MAX)), ..first.clone() } }) }
+    }
+    s.put(cut_row(p, at, row, last_column))
+}
+
+priv fn OutputPiece.tries(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64, last_column: u64) -> bool {
+    s.back()
+    s.put_row(open, p, at, row, true, last_column)
+    s.fits()
+}
+
+/// Prints a row of a sheet again with as many columns as fit, but at least one. Gives the last of them.
+priv fn OutputPiece.narrow(mut s: OutputPiece, open: Opener, p: Passage, at: Place, row: u64) -> u64 {
+    let used = columns_of(p.block)
+    let end = used[used.len() - 1]
+    let columns: Vec<u64> = if !s.is_json && open.block.body is .Sheet { columns: all, .. } { [c for c in all if is_within(c, open.columns) && c <= end] } else { used }
+    if s.tries(open, p, at, row, end) { return end }
+    let low: u64 = 1
+    let high: u64 = 1
+    while high < columns.len() && s.tries(open, p, at, row, columns[high - 1]) {
+        low = high
+        high = std.num.min(high * 2, columns.len())
+    }
+    while high > low + 1 {
+        let middle = low + (high - low) / 2
+        if s.tries(open, p, at, row, columns[middle - 1]) { low = middle } else { high = middle }
+    }
+    let _ = s.tries(open, p, at, row, columns[low - 1])
+    columns[low - 1]
+}
+
+priv fn with_row(span: Option<(u64, u64)>, row: u64) -> Option<(u64, u64)> { if span is .Some(s) { .Some((std.num.min(s.0, row), std.num.max(s.1, row))) } else { .Some((row, row)) } }
+
+priv fn OutputPiece.row(mut s: OutputPiece, mut open: Opener, p: Passage, pick: Pick) fails { Fault } {
+    let .Some(at) = p.block.at else { return }
+    let .Some(cells) = cells_of(at) else { return }
+    let .Row(all) = p.block.body else { return }
+    let row = cells.top()
+    let is_sheet = open.block.body is .Sheet { .. }
+    let shown = Passage { block: Block { body: .Row(row_cells(all, pick.columns, std.u64.MAX)), ..p.block.clone() }, after: p.after.clone() }
+    let used = columns_of(shown.block)
+    if pick.is_printed && is_sheet && used.is_empty() { return }
+    if !pick.is_printed {
+        s.held.clear()
+        s.leave_rows_out()
+        s.shown.skip()
+        open.is_broken = true
+        open.left = with_row(open.left, row)
+        open.keep_header(p.block)
+        return
+    }
+    if open.is_broken { open.run = .None }
+    let run = with_row(open.run, row)
+    if run is .Some(span) && open.left is .Some(left) && span.0 < left.1 && left.0 < span.1 {
+        s.shown.can_join = false
+        open.is_broken = true
+        run = .Some((row, row))
+    }
+    let end = if used.is_empty() { 0 } else { used[used.len() - 1] }
+    let goes_on = open.is_printed && (s.is_json || !open.is_broken && open.columns == pick.columns)
+    if goes_on && !s.is_json && is_sheet && end > open.last_column {
+        if pick.cut is .Some(place) {
+            s.stop(place, true)
+            return
+        }
+        goes_on = false
+    }
+    if !goes_on {
+        s.leave_rows_out()
+        s.end_table()
+        open.last_column = std.u64.MAX
+    }
+    open.columns = pick.columns
+    let place = if !open.is_printed && open.pick.cut is .Some(_) { open.pick.cut.clone() } else { pick.cut.clone() }
+    if s.begin(place, goes_on) { return }
+    s.put_row(open, shown, at, row, !goes_on, std.u64.MAX)
+    let last = std.u64.MAX
+    if is_sheet && place is .Some(_) && !s.saved.has_before && !s.fits() {
+        last = s.narrow(open, shown, at, row)
+        if !s.is_json { open.last_column = last }
+    }
+    s.held.clear()
+    let lines = s.lines.len()
+    if !s.is_json {
+        s.lines[lines - 1].rows.first = std.num.min(s.lines[lines - 1].rows.first, row)
+        s.lines[lines - 1].rows.last = std.num.max(s.lines[lines - 1].rows.last, row)
+    }
+    if !open.has_rows && open.is_whole(pick) && table_place(at) is .Some(table) { s.shown.start(table) }
+    if is_sheet || pick.is_by_table {
+        let columns = pick.columns
+        if end > last {
+            s.shown.whole = .None
+            columns = .Some((if columns is .Some(c) { c.0 } else { open.first_column(end) }, last))
+        }
+        s.shown.add(rows_place(open.block, at, row, columns))
+    } else if paragraphs_of(p, at.section) is .Some(run) { s.shown.add(run) }
+    open.keep_header(p.block)
+    open.is_printed = true
+    open.is_broken = false
+    open.run = run
+    s.check()?
+}
+
+priv fn Opener.is_whole(o: Opener, pick: Pick) -> bool { o.pick.is_printed && o.pick.columns is .None && (o.block.body is .Sheet { .. } || pick.is_by_table) }
+
+priv fn Opener.first_column(o: Opener, end: u64) -> u64 { if o.block.body is .Sheet { columns, .. } && !columns.is_empty() { columns[0] } else { end } }
+
+priv fn Opener.keep_header(mut o: Opener, b: Block) {
+    if !o.has_rows && o.block.body is .Table { .. } { o.header = .Some(repeated_row(b)) }
+    o.has_rows = true
+}
+
+priv fn rows_place(table: Block, at: Place, row: u64, columns: Option<(u64, u64)>) -> Places {
+    let span = if table.body is .Table { columns: count, .. } { clipped(columns, count) } else { columns }
+    let cells: Cells = if span is .Some(c) { .Area(solstice.excel.Area { top: row, left: c.0, bottom: row, right: c.1 }) } else { .Rows { first: row, last: row } }
+    let place = Place { section: at.section.clone(), spot: if at.spot is .Table { number, .. } { .Table { number, cells: .Some(cells) } } else { .Grid(cells) } }
+    Places { first: place.clone(), last: place }
+}
+
+/// Ends the table or sheet that the reader was in. One without any row to print is printed alone when it was asked for.
+priv fn OutputPiece.close(mut s: OutputPiece) fails { Fault } {
+    let .Some(open) = std.mem.replace(mut s.open, .None) else { return }
+    if open.is_printed {
+        s.end_table()
+        if s.shown.whole is .Some((place, _)) && !(place.section is .Slide(_) && place.spot is .Whole) { s.shown.end() }
+        return
+    }
+    if !open.pick.is_printed && open.pick.asked.is_empty() {
+        s.held.clear()
+        return
+    }
+    s.end_table()
+    if s.begin(open.pick.cut, false) { return }
+    s.put_held()
+    s.held.clear()
+    s.put(Passage { block: open.with_columns(open.pick.columns, std.u64.MAX), after: if open.pick.is_printed { open.after.clone() } else { [] } })
+    if !open.has_rows && open.is_whole(open.pick) && open.block.at is .Some(place) {
+        s.shown.add(Places { first: place.clone(), last: place.clone() })
+    } else {
+        for places in open.pick.asked { s.shown.add(places) }
+    }
+    s.check()?
+}
+
+/// Ends the output and gives its texts. `prints_held` is whether what still waits for a passage is printed.
+pub fn OutputPiece.finish(mut s: OutputPiece, prints_held: bool) -> Vec<str> fails { Fault } {
+    if !s.is_full() { s.close()? }
+    if !s.is_full() && prints_held && !s.held.is_empty() {
+        s.end_table()
+        s.put_held()
+        s.check()?
+    }
+    if !s.is_full() { s.shown.end() }
+    if s.is_json { return std.mem.take(mut s.texts) }
+    let printed = std.mem.replace(mut s.markdown, Markdown.new()).finish()
+    let out = ""
+    let from: u64 = 0
+    for line in s.lines {
+        if !line.rows.is_partial { continue }
+        out.push(printed[from..line.start])
+        out.push("${without_controls(block_line(with_rows_shown(line.block, line.rows.first, line.rows.last)))}\n")
+        from = line.end
+    }
+    out.push(printed[from..])
+    if out == "" { [] } else { [out] }
+}

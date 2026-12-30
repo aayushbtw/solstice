@@ -1,0 +1,464 @@
+namespace solstice
+
+struct Invented { format: Format, survey: Survey, passages: Vec<Passage> }
+
+fn invented(format: Format, extent: str, places: Vec<str>, move passages: Vec<Passage>) -> Invented {
+    let survey = Survey.new()
+    survey.extent = extent.clone()
+    for text in places {
+        if parse_places(text, format is .Excel) is .Some(p) { survey.places.push(p) }
+    }
+    Invented { format, survey, passages }
+}
+
+/// The output, and how many passages the reader was asked for.
+fn read_invented(file: Invented, args: Vec<str>) -> (Output, u64) fails { BadArguments, Fault } {
+    let words = ["in"].to_vec()
+    for a in args { words.push(a.clone()) }
+    let asked = parse_read(words)?
+    let calls: u64 = 0
+    let (report, blocks) = read_passages(asked, file.format, file.survey.clone()) { =>
+        calls += 1
+        file.passages.get_cloned(calls - 1)
+    }?
+    (read_output(asked, report, blocks), calls)
+}
+
+fn text_with(file: Invented, args: Vec<str>) -> str fails { BadArguments, Fault } { read_invented(file, args)?.0.text }
+
+fn sheet_at(name: str, area: str, columns: Vec<u64>) -> Block {
+    let place = Place { section: .Named(name.clone()), spot: .Whole }
+    Block { at: .Some(place), body: .Sheet { name: name.clone(), range: .Some(an_area(area)), columns: columns.clone() } }
+}
+
+fn sheet_row(name: str, row: u64, cells: Vec<(u64, str)>) -> Passage {
+    alone(Block { at: .Some(Place { section: .Named(name.clone()), spot: .Grid(.Rows { first: row, last: row }) }), body: .Row(.Values([(c.0, a_text(c.1)) for c in cells])) })
+}
+
+fn listed_after(move p: Passage, kind: ListKind, range: str) -> Passage {
+    let on = own_place(p.block) ?? sure_place("p1")
+    p.after.push(Block { body: .List { kind, on, items: [ListItem { range: range.clone() }] } })
+    p
+}
+
+const ODD_NAME: str = "Kim's --> <!-- a!1"
+
+/// The third row of Costs comes late in the file, and the name of the second sheet is hard on a shell and on a comment.
+fn two_sheets() -> Invented {
+    let passages: Vec<Passage> = [listed_after(alone(sheet_at("Costs", "A1:D7", [1, 2, 4])), .Names, "Total")]
+    for row in [1u64, 2, 4, 5, 3, 7] { passages.push(listed_after(sheet_row("Costs", row, [(1, "item $row"), (2, "price $row"), (4, "due $row")]), .Formulas, "B$row")) }
+    passages.push(alone(sheet_at(ODD_NAME, "A1:B2", [1, 2])))
+    passages.push(sheet_row(ODD_NAME, 1, [(1, "north"), (2, "south")]))
+    passages.push(sheet_row(ODD_NAME, 2, [(2, "east")]))
+    passages.push(alone(sheet_at("Last", "A1:A1", [1])))
+    invented(.Excel, "3 sheets", ["Costs", "'Kim''s --> <!-- a!1'", "Last"], move passages)
+}
+
+fn a_document() -> Invented { invented(.Word, "p1 to p13", ["p1:p13"], harbour_survey()) }
+
+/// Paragraph 3 is not in the output of the reader, and the chart has no place of its own.
+fn two_slides() -> Invented {
+    let chart = Block { body: .Chart { on: place_of("slide1.p2"), kind: "bar", part: "ppt/charts/chart1.xml", columns: 2 } }
+    let values = Block { body: .Row(.Values([(1, a_text("Tide")), (2, a_number("7"))])) }
+    invented(.PowerPoint, "2 slides", ["slide1:slide2"], [
+        alone(Block { body: .Slide { number: 1 } }), alone(paragraph_at("slide1.p1", "Harbour plan")), alone(paragraph_at("slide1.p2", "Close the gate")), alone(chart), alone(values), alone(paragraph_at("slide1.p4", "Run the drain")),
+        alone(Block { body: .SlideNotes(sure_place("slide1")) }), alone(paragraph_at("slide1.notes.p1", "Say this slowly.")),
+        alone(Block { body: .Slide { number: 2 } }), alone(block_at("slide2.t1", .Table { rows: 2, columns: 2 })),
+        alone(word_row("slide2.t1!1", [(1, "slide2.p1", "Wall"), (2, "slide2.p2", "Length")])), alone(word_row("slide2.t1!2", [(1, "slide2.p3", "North"), (2, "slide2.p4", "120")])),
+    ])
+}
+
+fn block_lines(json: str) -> Vec<str> { [(if l.ends_with(",") { l[..l.len() - 1].clone() } else { l.clone() }) for l in json.lines() if l.starts_with("{\"at\"") || l.starts_with("{\"type\"")] }
+
+fn is_opener(line: str) -> bool { line.contains("\"type\": \"sheet\"") || line.contains("\"type\": \"table\"") }
+
+/// What a shell makes of one word.
+fn unquoted_word(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let is_quoted = false
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\'' { is_quoted = !is_quoted } else {
+            if text.byte(i) == '\\' && !is_quoted { i += 1 }
+            out.push_byte(text.byte(i))
+        }
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+fn continued(note: str) -> str fails { NotFound } {
+    let end = std.text.find(note, " and the same --only") ?? note.len()
+    unquoted_word(note[std.text.find(note, "--from ")? + 7..end])
+}
+
+/// Every piece, each started with the `--from` that the one before it gave.
+fn pieces(file: Invented, args: Vec<str>) -> Vec<str> fails { BadArguments, Fault, NotFound, std.json.Bad } {
+    let out: Vec<str> = []
+    let from: Option<str> = .None
+    while out.len() < 60 {
+        let all = args.clone()
+        if from is .Some(place) {
+            all.push("--from")
+            all.push(place.clone())
+        }
+        let (got, _) = read_invented(file, all)?
+        out.push(got.text.clone())
+        if got.note == "" { break }
+        let next = continued(got.note)?
+        if args.contains("--json") {
+            let plain = std.json.Value.parse(got.text)?.get("next")?.as_str() ?? ""
+            assert parse_places(plain, file.format is .Excel) is .Some(a) && find_places(next, file.survey.places, file.format is .Excel) is .Some(b) && a == b
+            next = plain
+        } else {
+            assert got.text.ends_with("\n<!-- ${got.note} -->\n")
+        }
+        from = .Some(next)
+    }
+    out
+}
+
+fn sorted(move lines: Vec<str>) -> str {
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+test "following the cuts gives every block of the JSON once and in order" {
+    for file in [a_document(), two_sheets(), two_slides()] {
+        let whole = block_lines(text_with(file, ["--json", "--limit", "0"])?)
+        for limit in ["340", "420", "700", "1100", "3000"] {
+            let got: Vec<str> = []
+            for text in pieces(file, ["--json", "--limit", limit.clone()])? {
+                let lines = block_lines(text)
+                std.r#test.assert_msg(!text.contains("columns_left_out"), text)
+                let size = std.text.char_count(std.text.join(lines, ",\n"))
+                let own = [l.clone() for l in lines if l.starts_with("{\"at\"") && !is_opener(l) && !l.contains("\"type\": \"footnote\"") && !l.contains("\"Costs!3\"")]
+                std.r#test.assert_msg(size <= (std.num.parse_u64(limit)?) || own.len() == 1, "$limit: $size\n$text")
+                for l in lines {
+                    if !(is_opener(l) && got.contains(l)) { got.push(l.clone()) }
+                }
+            }
+            std.r#test.assert_eq_str(limit, std.text.join(got, "\n"), std.text.join(whole, "\n"))
+        }
+    }
+}
+
+/// The lines without what a cut repeats: the comment above a table, its column letters or first row, and the rule.
+fn own_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let skips = false
+    for l in text.lines() {
+        if l.starts_with("<!-- sheet ") || l.starts_with("<!-- table ") {
+            skips = l.contains("rows ") && !l.contains("rows 1 ") && !l.contains("all ") || l.contains("row ") && !l.contains("row 1 ")
+            continue
+        }
+        if l == "" || l.contains("| --- |") || l.starts_with("| | ") || l.starts_with("<!-- cut: ") || l.starts_with("<!-- solstice ") { continue }
+        if skips {
+            skips = false
+            if !l.starts_with("| 1") && l.starts_with("| W") { continue }
+        }
+        out.push(l.clone())
+    }
+    out
+}
+
+test "following the cuts gives every line of the Markdown once" {
+    for file in [a_document(), two_sheets(), two_slides()] {
+        let whole = sorted(own_lines(text_with(file, ["--limit", "0"])?))
+        for limit in ["330", "420", "700", "3000"] {
+            let got: Vec<str> = []
+            for text in pieces(file, ["--limit", limit.clone()])? {
+                std.r#test.assert_msg(!text.contains("not shown. Show"), text)
+                got.append_move(own_lines(text))
+            }
+            std.r#test.assert_eq_str(limit, sorted(move got), whole)
+        }
+    }
+}
+
+fn wide_sheet() -> Invented {
+    let passages: Vec<Passage> = [alone(sheet_at("Costs", "A1:BH3", [n for n in 1..61u64]))]
+    for row in 1u64..4 { passages.push(sheet_row("Costs", row, [(n, "r${row}c$n") for n in 1..61u64 if row != 2 || n < 4])) }
+    invented(.Excel, "1 sheet", ["Costs"], move passages)
+}
+
+/// The cells that a run shows, and in turn what each `--only` in it shows.
+fn all_cells(file: Invented, args: Vec<str>, mut cells: Vec<str>, mut runs: u64) fails { BadArguments, Fault, NotFound, std.json.Bad } {
+    let texts = pieces(file, args)?
+    for text in texts {
+        runs += 1
+        for l in text.lines() {
+            if l.starts_with("| ") && !l.starts_with("| |") && !l.contains("---") {
+                for c in l.split("|") {
+                    if c.trim().starts_with("r") { cells.push(c.trim()) }
+                }
+            }
+            if (try std.text.find(l, "--only ")).ok() is .Some(at) && l.starts_with("<!-- row ") {
+                all_cells(file, [args[0].clone(), args[1].clone(), "--only", unquoted_word(l[at + 7..l.len() - 4])], mut cells, mut runs)?
+            }
+        }
+    }
+}
+
+test "a row that is too wide shows what fits, and its --only reaches every other cell once" {
+    let file = wide_sheet()
+    let whole = [n for n in 1..61u64]
+    let want: Vec<str> = []
+    for row in 1u64..4 {
+        for n in whole {
+            if row != 2 || n < 4 { want.push("r${row}c$n") }
+        }
+    }
+    for limit in ["1", "100", "250", "500", "800"] {
+        let cells: Vec<str> = []
+        let runs: u64 = 0
+        all_cells(file, ["--limit", limit.clone()], mut cells, mut runs)?
+        std.r#test.assert_eq_str(limit, sorted(move cells), sorted(want.clone()))
+    }
+    let text = text_with(file, ["--limit", "300"])?
+    std.r#test.assert_eq_str("wide", text, """
+        <!-- solstice read in: Excel workbook, cut: Costs!A1:G1 of 1 sheet are shown. Continue with --from 'Costs!2' -->
+        <!-- sheet Costs, A1:BH3, row 1 -->
+        | | A | B | C | D | E | F | G |
+        | --- | --- | --- | --- | --- | --- | --- | --- |
+        | 1 | r1c1 | r1c2 | r1c3 | r1c4 | r1c5 | r1c6 | r1c7 |
+        <!-- row 1: columns H to BH are not shown. Show them with --only 'Costs!H1:BH1' -->
+        <!-- cut: Costs!A1:G1 of 1 sheet are shown. Continue with --from 'Costs!2' -->
+
+        """)
+    std.r#test.assert_msg(text_with(file, ["--from", "Costs!2", "--limit", "300"])?.contains("\n| | A | B | C |\n"), "a short row needs only its own columns")
+    let json = text_with(file, ["--json", "--limit", "200"])?
+    assert json.contains("{\"type\": \"columns_left_out\", \"on\": \"Costs!1\", \"only\": \"Costs!")
+    let _ = std.json.Value.parse(json)?
+}
+
+test "no passage is asked for after the one that did not fit" {
+    let file = invented(.Word, "p1 to p9", ["p1:p9"], [alone(paragraph_at("p$n", "Low tide")) for n in 1..10u64])
+    for (limit, printed, calls) in [("0", 9u64, 10u64), ("189", 9, 10), ("188", 8, 9), ("42", 2, 3), ("41", 1, 2), ("21", 1, 2), ("1", 1, 2)] {
+        let (out, asked) = read_invented(file, ["--limit", limit.clone()])?
+        std.r#test.assert_eq("lines with limit $limit", own_lines(out.text).len(), printed)
+        std.r#test.assert_eq("calls with limit $limit", asked, calls)
+        assert (out.note == "") == (printed == 9) && out.exit == 0
+    }
+    std.r#test.assert_eq("the default limit", parse_read(["in"])?.limit, 20_000)
+}
+
+test "each kind of place shows its blocks" {
+    for (file, args, extent, blocks) in [
+        (a_document(), ["--only", "p3:p4"].to_vec(), "p3 to p4 of p1 to p13", ["p3", "p4"].to_vec()),
+        (a_document(), ["--only", "p9"], "p8 to p10 of p1 to p13", ["t1", "t1!2"]),
+        (a_document(), ["--only", "t1"], "t1 of p1 to p13", ["t1", "t1!1", "t1!2", "t1!3"]),
+        (a_document(), ["--only", "t1!2:3"], "t1!2:3 of p1 to p13", ["t1", "t1!2", "t1!3"]),
+        (a_document(), ["--only", "header1"], "header1.p1 of p1 to p13", ["", "header1.p1"]),
+        (a_document(), ["--only", "footnotes.p3"], "p2 of p1 to p13", ["p2", "footnotes.p3", "", ""]),
+        (a_document(), ["--only", "p5", "--only", "p1", "--only", "p1:p2"], "p1 to p2, p5 of p1 to p13", ["p1", "p2", "footnotes.p3", "", "", "p5"]),
+        (a_document(), ["--from", "t1!3"], "p12, header1.p1 of p1 to p13", ["t1", "t1!3", "", "header1.p1"]),
+        (a_document(), ["--from", "header1"], "header1.p1 of p1 to p13", ["", "header1.p1"]),
+        (a_document(), ["--from", "p4", "--only", "p1:p5"], "p4 to p5 of p1 to p13", ["p4", "p5"]),
+        (a_document(), ["--from", "p5", "--only", "p1"], "none of p1 to p13", []),
+        (a_document(), ["--only", "p13"], "none of p1 to p13", []),
+        (two_sheets(), ["--only", "last"], "Last of 3 sheets", ["Last"]),
+        (two_sheets(), ["--only", "Costs!4:5"], "Costs!4:5 of 3 sheets", ["Costs", "Costs!4", "", "Costs!5", ""]),
+        (two_sheets(), ["--only", "Costs!3", "--only", "Costs!5"], "Costs!5, Costs!3 of 3 sheets", ["Costs", "Costs!5", "", "Costs!3", ""]),
+        (two_sheets(), ["--only", "Costs!C3"], "Costs!C3 of 3 sheets", ["Costs"]),
+        (two_sheets(), ["--from", "Costs!D7", "--only", "Costs"], "Costs!7 of 3 sheets", ["Costs", "Costs!7", ""]),
+        (two_slides(), ["--slide", "2"], "slide2 of 2 slides", ["", "slide2.t1", "slide2.t1!1", "slide2.t1!2"]),
+        (two_slides(), ["--slide", "2", "--only", "slide1.p4"], "slide1.p4, slide2 of 2 slides", ["slide1.p4", "", "slide2.t1", "slide2.t1!1", "slide2.t1!2"]),
+        (two_slides(), ["--only", "slide1.p2"], "slide1.p2 of 2 slides", ["slide1.p2", "", ""]),
+        (two_slides(), ["--only", "slide1.notes"], "slide1.notes.p1 of 2 slides", ["", "slide1.notes.p1"]),
+        (two_slides(), ["--from", "slide1.p3"], "slide1.p4, slide1.notes.p1, slide2 of 2 slides", ["slide1.p4", "", "slide1.notes.p1", "", "slide2.t1", "slide2.t1!1", "slide2.t1!2"]),
+        (two_slides(), ["--only", "slide1:slide2"], "slide1 to slide2 of 2 slides", ["", "slide1.p1", "slide1.p2", "", "", "slide1.p4", "", "slide1.notes.p1", "", "slide2.t1", "slide2.t1!1", "slide2.t1!2"]),
+    ] {
+        let name = std.text.join(args, " ")
+        let first = text_with(file, args)?.lines()[0]
+        std.r#test.assert_msg(first.ends_with(", $extent -->"), "$name: $first")
+        let with_json = args.clone()
+        with_json.push("--json")
+        let json = std.json.Value.parse(text_with(file, with_json)?)?
+        let list = json.get("blocks")?
+        let places: Vec<str> = []
+        for i in 0..list.len() {
+            let at = (try list.at(i)?.get("at")).ok()
+            places.push(if at is .Some(found) { found.as_str() ?? "" } else { "" })
+        }
+        std.r#test.assert_eq_str(name, std.text.join(places, "|"), std.text.join(blocks, "|"))
+    }
+}
+
+test "a part of a table names its rows and columns and has its header" {
+    for (file, args, want) in [
+        (a_document(), ["--only", "t1!B2:C9"].to_vec(), "<!-- table t1, rows 2 to 3 of 3, columns B to C, merged: B1:C1, A2:A3 -->\n| Length (m) | |\n| --- | --- |\n| 120 | 95.50 |\n| 80 | |\n"),
+        (a_document(), ["--only", "t1!1", "--only", "t1!3"], "<!-- table t1, row 1 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
+        (a_document(), ["--only", "t1!C1"], "<!-- table t1, row 1 of 3, column C, merged: B1:C1, A2:A3 -->\n| |\n| --- |\n"),
+        (a_document(), ["--only", "t1!B2", "--only", "p12"], "<!-- table t1, row 2 of 3, column B, merged: B1:C1, A2:A3 -->\n| Length (m) |\n| --- |\n| 120 |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
+        (two_sheets(), ["--only", "Costs!B2:B4", "--only", "Costs!D7"], "<!-- sheet Costs, A1:D7, rows 2 to 4 -->\n| | B | D |\n| --- | --- | --- |\n| 2 | price 2 | due 2 |\n| 4 | price 4 | due 4 |\n<!-- formulas: B2 -->\n<!-- formulas: B4 -->\n<!-- sheet Costs, A1:D7, row 3 -->\n| | B | D |\n| --- | --- | --- |\n| 3 | price 3 | due 3 |\n<!-- formulas: B3 -->\n<!-- sheet Costs, A1:D7, row 7 -->\n| | B | D |\n| --- | --- | --- |\n| 7 | price 7 | due 7 |\n<!-- formulas: B7 -->\n"),
+        (two_sheets(), ["--only", "Costs!C3"], "<!-- sheet Costs, A1:D7 -->\n"),
+    ] {
+        let text = text_with(file, args)?
+        std.r#test.assert_eq_str(std.text.join(args, " "), text[std.text.find(text, "\n")? + 1..].clone(), want)
+    }
+}
+
+test "a cut is said in the first line, in the last line and beside the output" {
+    let (out, _) = read_invented(a_document(), ["--limit", "100"])?
+    std.r#test.assert_eq_str("text", out.text, """
+        <!-- solstice read in: Word document, cut: p1 of p13 are shown. Continue with --from p2 -->
+        # Harbour survey <!-- p1 -->
+        <!-- cut: p1 of p13 are shown. Continue with --from p2 -->
+
+        """)
+    std.r#test.assert_eq_str("note", out.note, "cut: p1 of p13 are shown. Continue with --from p2")
+    let (json, _) = read_invented(a_document(), ["--only", "p1:p2", "--limit", "100", "--json"])?
+    std.r#test.assert_eq_str("note with --only", json.note, "cut: p1 of p13 are shown. Continue with --from p2 and the same --only")
+    let value = std.json.Value.parse(json.text)?
+    assert value.get("next")?.as_str() == .Some("p2") && value.get("shown")?.at(0)?.as_str() == .Some("p1")
+}
+
+test "the JSON shows only the places that were printed" {
+    for (args, want) in [(["--limit", "100"].to_vec(), ["p1"].to_vec()), (["--limit", "0"], ["p1:p13", "header1.p1:header1.p2"])] {
+        let passages = harbour_survey()
+        passages.push(alone(paragraph_at("header1.p2", "Kites")))
+        let all = args.clone()
+        all.push("--json")
+        let shown = std.json.Value.parse(text_with(invented(.Word, "p1 to p13", ["p1:p13"], move passages), all)?)?.get("shown")?
+        assert [shown.at(i)?.as_str() ?? "" for i in 0..shown.len()] == want
+    }
+}
+
+test "a header line before a table is not printed again with a later row" {
+    let passages = [alone(Block { body: .Header { pages: "all pages" } }), alone(block_at("header1.t1", .Table { rows: 2, columns: 1 })), alone(word_row("header1.t1!1", [(1, "header1.p1", "Wall")])), alone(word_row("header1.t1!2", [(1, "header1.p2", "North")]))].to_vec()
+    let file = invented(.Word, "p1", ["p1"], move passages)
+    std.r#test.assert_eq("first row", text_with(file, ["--only", "header1.t1!1"])?.contains("page header"), true)
+    std.r#test.assert_eq("second row", text_with(file, ["--from", "header1.t1!2"])?.contains("page header"), false)
+}
+
+test "a slide with its title first is cut and goes on at each paragraph" {
+    let texts = [(8u64, "Low tide"), (1, "Close the gate"), (2, "Drain"), (4, "Ropes"), (9, "Boats")]
+    let passages: Vec<Passage> = [alone(Block { body: .Slide { number: 1 } })]
+    for t in texts { passages.push(alone(paragraph_at("slide1.p${t.0}", t.1))) }
+    passages.push(alone(Block { body: .Slide { number: 2 } }))
+    passages.push(alone(paragraph_at("slide2.p1", "Kites")))
+    let file = invented(.PowerPoint, "2 slides", ["slide1:slide2"], move passages)
+    for args in [["--limit", "1"].to_vec(), ["--limit", "1", "--json"]] { std.r#test.assert_eq(std.text.join(args, " "), pieces(file, args)?.len(), 8) }
+    for (from, first, lost) in [("slide1.p2", "Drain", "gate"), ("slide1.p3", "Ropes", "Drain"), ("slide1.p8", "Low tide", "slide1 -->\n#"), ("slide1.p1", "Close the gate", "Low tide")] {
+        let text = text_with(file, ["--from", from.clone()])?
+        std.r#test.assert_msg(text.contains(first) && text.contains("Kites") && !text.contains(lost), text)
+    }
+    std.r#test.assert_eq("missing", read_invented(file, ["--from", "slide1.p12"])?.0.exit, 1)
+    let json = std.json.Value.parse(text_with(file, ["--limit", "230", "--json"])?)?
+    std.r#test.assert_eq_str("shown", json.get("shown")?.at(0)?.as_str() ?? "", "slide1.p8")
+    std.r#test.assert_eq_str("shown", json.get("shown")?.at(1)?.as_str() ?? "", "slide1.p1:slide1.p2")
+}
+
+test "cells to the right of a table choose nothing of it" {
+    let passages = [alone(block_at("t1", .Table { rows: 1, columns: 3 })), alone(word_row("t1!1", [(1, "p1", "Wall")])), alone(paragraph_at("p2", "Rope")), alone(paragraph_at("p3", "Kites"))].to_vec()
+    let file = invented(.Word, "p1 to p3", ["p1:p3"], move passages)
+    std.r#test.assert_eq_str("cut", text_with(file, ["--only", "t1!D1", "--only", "p2:p3", "--limit", "5"])?, "<!-- solstice read in: Word document, cut: p2 of p3 are shown. Continue with --from p3 and the same --only -->\nRope <!-- p2 -->\n<!-- cut: p2 of p3 are shown. Continue with --from p3 and the same --only -->\n")
+    std.r#test.assert_eq("whole", read_invented(file, ["--only", "t1!D1"])?.0.exit, 1)
+}
+
+test "a comment on another place does not move the place where a run can start" {
+    let comment = alone(Block { body: .Comment { on: place_of("p1"), text: "Who says so?" } })
+    let file = invented(.Word, "p1", ["p1"], [alone(paragraph_at("p1", "Boat")), alone(paragraph_at("header1.p1", "Rope")), comment, alone(paragraph_at("header1.p2", "Kites"))])
+    assert pieces(file, ["--limit", "10"])?.len() == 3
+}
+
+test "a header, footer or text box without a place stays with what follows it" {
+    let passages = [alone(paragraph_at("p1", "Boat")), alone(Block { body: .TextBox(place_of("p9")) }), alone(paragraph_at("p10", "Rope")), alone(Block { body: .Header { pages: "all pages" } }), alone(paragraph_at("header1.p1", "Kites")), alone(Block { body: .Footer { pages: "all pages" } })].to_vec()
+    let file = invented(.Word, "p1 to p10", ["p1:p10"], move passages)
+    for (args, want) in [
+        (["--limit", "0"].to_vec(), "Boat <!-- p1 -->\n<!-- text box on p9 -->\nRope <!-- p10 -->\n<!-- page header, all pages -->\nKites <!-- header1.p1 -->\n<!-- page footer, all pages -->\n"),
+        (["--from", "p10"], "<!-- text box on p9 -->\nRope <!-- p10 -->\n<!-- page header, all pages -->\nKites <!-- header1.p1 -->\n<!-- page footer, all pages -->\n"), (["--only", "p10"], "<!-- text box on p9 -->\nRope <!-- p10 -->\n"), (["--only", "header1.p1"], "<!-- page header, all pages -->\nKites <!-- header1.p1 -->\n"),
+        (["--limit", "80"], "Boat <!-- p1 -->\n<!-- text box on p9 -->\nRope <!-- p10 -->\n<!-- cut: p1 to p10 of p10 are shown. Continue with --from header1.p1 -->\n"),
+        (["--limit", "35"], "Boat <!-- p1 -->\n<!-- cut: p1 of p10 are shown. Continue with --from p10 -->\n"),
+    ] {
+        let text = text_with(file, args)?
+        std.r#test.assert_eq_str(std.text.join(args, " "), text[std.text.find(text, "\n")? + 1..].clone(), want)
+    }
+}
+
+const WORD_PLACES: str = "Use one of its places: p1 to p13."
+
+const READ_WORD_PLACES: str = "Use one of its places: p1 to p13, t1, footnotes.p1 to footnotes.p3, header1.p1."
+
+const SHEET_PLACES: str = "Use one of its places: Costs, 'Kim''s --> <!-- a!1', Last."
+
+const SLIDE_PLACES: str = "Use one of its places: slide1 to slide2."
+
+const READ_SLIDE_PLACES: str = "Use one of its places: slide1 to slide2, slide1.p1 to slide1.p4, slide1.notes.p1, slide2.p1 to slide2.p4, slide2.t1."
+
+test "a place that the file does not have exits 1 and lists the places there are" {
+    for (file, args, place, fix, is_read) in [
+        (a_document(), ["--only", "p14"].to_vec(), "p14", WORD_PLACES, false), (a_document(), ["--from", "p99"], "p99", WORD_PLACES, false), (a_document(), ["--slide", "1"], "slide1", WORD_PLACES, false),
+        (a_document(), ["--only", "t2"], "t2", READ_WORD_PLACES, true), (a_document(), ["--only", "t1!4"], "t1!4", READ_WORD_PLACES, true), (a_document(), ["--only", "t1!D1"], "t1!D1", READ_WORD_PLACES, true), (a_document(), ["--only", "header2"], "header2", READ_WORD_PLACES, true), (a_document(), ["--from", "footnotes.p4"], "footnotes.p4", READ_WORD_PLACES, true),
+        (two_sheets(), ["--only", "Prices"], "Prices", SHEET_PLACES, false), (two_sheets(), ["--slide", "1"], "slide1", SHEET_PLACES, false), (two_sheets(), ["--from", "Prices!2"], "Prices!2", SHEET_PLACES, false),
+        (two_slides(), ["--slide", "3"], "slide3", SLIDE_PLACES, false), (two_slides(), ["--only", "p1"], "p1", SLIDE_PLACES, false), (two_slides(), ["--only", "slide2.notes"], "slide2.notes", READ_SLIDE_PLACES, true),
+    ] {
+        let name = std.text.join(args, " ")
+        let with_json = args.clone()
+        with_json.push("--json")
+        let (out, calls) = read_invented(file, with_json)?
+        let json = std.json.Value.parse(out.text)?
+        let problem = json.get("problems")?.at(0)?
+        std.r#test.assert_eq(name, out.exit, 1)
+        assert json.get("blocks")?.len() == 0 && json.get("shown")?.len() == 0 && json.get("problems")?.len() == 1 && out.note == ""
+        std.r#test.assert_eq_str(name, problem.get("message")?.as_str() ?? "", "The file has no place $place that Solstice can read.")
+        std.r#test.assert_eq_str(name, problem.get("fix")?.as_str() ?? "", fix)
+        std.r#test.assert_msg((calls > 0) == is_read, name)
+    }
+    let many = invented(.Excel, "60 sheets", ["Tide$n" for n in 1..61u64], [])
+    std.r#test.assert_msg(text_with(many, ["--only", "Gone"])?.contains("Tide49, Tide50 and 10 more."), "at most 50")
+}
+
+test "blank cells of a sheet are a place of the file" {
+    for args in [["--only", "Costs!8"].to_vec(), ["--only", "Costs!Z900:Z901"], ["--from", "Costs!900"]] {
+        let (out, _) = read_invented(two_sheets(), args)?
+        std.r#test.assert_eq(args[1], out.exit, 0)
+        std.r#test.assert_msg(out.text.contains("<!-- sheet Costs") == (args[0] == "--only"), out.text)
+    }
+}
+
+test "nothing more is asked for when the sheets or slides that were asked for are past" {
+    for (file, args, calls) in [(two_sheets(), ["--only", "Costs!2"].to_vec(), 8u64), (two_sheets(), ["--only", ODD_NAME], 11), (two_slides(), ["--slide", "1"], 9), (a_document(), ["--only", "p1"], 12)] {
+        std.r#test.assert_eq(std.text.join(args, " "), read_invented(file, args)?.1, calls)
+    }
+}
+
+test "a sheet is found by its name, in other capitals and without its quotes" {
+    let places = two_sheets().survey.places
+    for (text, name) in [("COSTS!b2", "Costs!B2"), (ODD_NAME, "'Kim''s --> <!-- a!1'"), ("$ODD_NAME!2", "'Kim''s --> <!-- a!1'!2"), ("Gone", "Gone")] {
+        std.r#test.assert_eq_str(text, (find_places(text, places, true) ?? Places { first: sure_place("p1"), last: sure_place("p1") }).name(), name)
+    }
+}
+
+test "a shell gives back the place, and the text does not touch the comment around it" {
+    for (name, spot, want) in [
+        ("Costs", PlaceSpot.Whole, "Costs"), ("Costs", .Grid(.Rows { first: 5, last: 5 }), "'Costs!5'"), ("Old prices", .Grid(.Rows { first: 5, last: 5 }), "'Old prices!5'"), ("Kim's", .Whole, "'Kim'\\''s'"),
+        ("a!1", .Whole, "''\\''a!1'\\'''"), ("a-->b", .Whole, "'a--'\\>'b'"), ("a--!>b", .Whole, "'a--'\\!'>b'"), ("a<!--b", .Whole, "'a<'\\!'--b'"), ("p1", .Whole, "p1"), ("a\nb", .Whole, "'a'$$'\\x0a''b'"), ("a\tb", .Whole, "'a'$$'\\x09''b'"), ("\u{200f}b", .Whole, "''$$'\\xe2\\x80\\x8f''b'"), ("$$HOME `x`", .Whole, "'$$HOME `x`'"),
+    ] {
+        let place = Place { section: .Named(name.clone()), spot }
+        let text = shell_text(place, true)
+        std.r#test.assert_eq_str(name, text, want)
+        std.r#test.assert_eq_str("in a comment", comment_line(text), "<!-- $text -->")
+        std.r#test.assert_eq_str("in a terminal", std.text.escape_term_hazards(text), text)
+        if !text.contains("\\x") { assert parse_places(unquoted_word(text), true) is .Some(p) && p.first == place }
+    }
+    std.r#test.assert_eq_str("a part of Word", shell_text(Place { section: .Named("my part"), spot: .Paragraph(1) }, false), "''\\''my part'\\''.p1'")
+}
+
+test "the most that one run prints is a cut, unless nothing fits at all" {
+    for is_json in [true, false] {
+        for (max, count) in [(70u64, 1u64), (140, 2), (1000, 3)] {
+            let left = [alone(paragraph_at("p3", "three")), alone(paragraph_at("p2", "two")), alone(paragraph_at("p1", "one"))].to_vec()
+            let choice = Choice.new([], false, [], .None)
+            let piece = OutputPiece.new(is_json, 0, if is_json { max } else { max / 4 })
+            let printed = print_blocks(mut choice, mut piece) { => (try left.pop()).ok() }?
+            assert printed.shown.len() == 1 && printed.shown[0].last == sure_place("p$count") && printed.next.is_some() == (count < 3)
+        }
+        let left = [alone(paragraph_at("p1", "one"))].to_vec()
+        let choice = Choice.new([], false, [], .None)
+        let piece = OutputPiece.new(is_json, 0, 10)
+        let why = try { let _ = print_blocks(mut choice, mut piece) { => (try left.pop()).ok() }?; "" } catch { Fault { why, .. } => why }
+        std.r#test.assert_eq_str("JSON $is_json", why, "The output would take more than 10 bytes, which is the limit.")
+    }
+}

@@ -35,7 +35,7 @@ priv fn needs_quotes(name: str) -> bool {
 
 priv fn place_name(name: str) -> str { if needs_quotes(name) { "'${name.replace("'", "''")}'" } else { name.clone() } }
 
-priv fn Section.name(s: Section) -> str {
+fn Section.name(s: Section) -> str {
     match s {
         .Main => "",
         .Named(name) => place_name(name),
@@ -250,8 +250,8 @@ pub enum Body {
     Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
     /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds.
     Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false }
-    /// Its rows follow as blocks. `shown` is the first and the last row that follow after a cut.
-    Table { rows: u64, columns: u64, merged: Vec<solstice.excel.Area> = [], shown: Option<(u64, u64)> = .None }
+    /// Its rows follow as blocks. `shown` is the first and the last row that follow when some are left out, and `shown_columns` the same for columns.
+    Table { rows: u64, columns: u64, merged: Vec<solstice.excel.Area> = [], shown: Option<(u64, u64)> = .None, shown_columns: Option<(u64, u64)> = .None }
     /// Its rows follow as blocks. `columns` are the numbers of the columns that hold something.
     Sheet { name: str, range: Option<solstice.excel.Area> = .None, is_hidden: bool = false, columns: Vec<u64> = [], shown: Option<(u64, u64)> = .None }
     Row { cells: RowCells }
@@ -268,6 +268,8 @@ pub enum Body {
     Diagram { on: Option<Place> = .None, part: str }
     Equation { on: Option<Place> = .None, part: str, text: str }
     List { kind: ListKind, on: Place, items: Vec<ListItem> }
+    /// Cells of the row `on` that did not fit. `only` is the place that shows them.
+    ColumnsLeftOut { on: Place, only: Place }
 }
 
 /// Each cell has the number of its column, from 1. The columns ascend, and blank cells are left out.
@@ -339,7 +341,7 @@ pub struct ReadReport {
     pub not_checked: Vec<Unread> = []
 }
 
-priv fn can_be_searched(b: Body) -> bool { !(b is .Comment { .. } | .Change { .. } | .Chart { .. } | .Diagram { .. } | .Equation { .. } | .Picture { .. } | .List { .. }) }
+priv fn can_be_searched(b: Body) -> bool { !(b is .Comment { .. } | .Change { .. } | .Chart { .. } | .Diagram { .. } | .Equation { .. } | .Picture { .. } | .List { .. } | .ColumnsLeftOut { .. }) }
 
 priv fn list_name(k: ListKind) -> str {
     match k {
