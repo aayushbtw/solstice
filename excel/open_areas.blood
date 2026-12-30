@@ -1,0 +1,72 @@
+namespace solstice.excel
+
+@derive(Copy)
+priv struct OpenArea { top: u64, bottom: u64, number: u64 }
+
+/// How many areas one `OpenAreas` looks at in a sheet whose rows are out of order, so that a made-up file cannot take minutes. After that it only looks at the last ones.
+const MAX_SEARCH_STEPS: u64 = 25_000_000
+
+/// Finds the area that was added last around a cell, for cells that come row by row. Set `keeps_all` when a row can come after a lower one. It is a segment tree over the columns, one for each `list`.
+struct OpenAreas { keeps_all: bool = false, priv steps: u64 = 0, priv places: std.BTreeMap<u64, u64> = std.BTreeMap.new(), priv stacks: Vec<Vec<OpenArea>> = [] }
+
+priv fn OpenAreas.push(mut o: OpenAreas, key: u64, area: OpenArea) {
+    let place = o.places.get_cloned(key) ?? o.stacks.len()
+    if place == o.stacks.len() {
+        o.places.insert(key, place)
+        o.stacks.push([])
+    }
+    o.stacks[place].push(area)
+}
+
+fn OpenAreas.add(mut o: OpenAreas, list: u64, area: Area, number: u64) {
+    let open = OpenArea { top: area.top, bottom: area.bottom, number }
+    let base = list * 2 * MAX_COLUMN
+    let from = MAX_COLUMN + area.left - 1
+    let to = MAX_COLUMN + std.num.min(area.right, MAX_COLUMN)
+    while from < to {
+        if from % 2 == 1 {
+            o.push(base + from, open)
+            from += 1
+        }
+        if to % 2 == 1 {
+            to -= 1
+            o.push(base + to, open)
+        }
+        from /= 2
+        to /= 2
+    }
+}
+
+priv fn OpenAreas.search(mut o: OpenAreas, place: u64, row: u64, last: Option<u64>) -> Option<u64> {
+    let i = o.stacks[place].len()
+    while i > 0 {
+        i -= 1
+        let open = o.stacks[place][i]
+        if open.number < (last ?? 0) { return last }
+        if open.top <= row && row <= open.bottom { return .Some(open.number) }
+        if o.steps == MAX_SEARCH_STEPS { return last }
+        o.steps += 1
+    }
+    last
+}
+
+fn OpenAreas.last_around(mut o: OpenAreas, list: u64, at: Cell) -> Option<u64> {
+    let last: Option<u64> = .None
+    let node = if o.stacks.is_empty() { 0 } else { MAX_COLUMN + at.col - 1 }
+    while node > 0 {
+        if o.places.get_cloned(list * 2 * MAX_COLUMN + node) is .Some(place) {
+            if o.keeps_all {
+                last = o.search(place, at.row, last)
+                node /= 2
+                continue
+            }
+            while !o.stacks[place].is_empty() && o.stacks[place][o.stacks[place].len() - 1].bottom < at.row { let _ = o.stacks[place].pop() ?? OpenArea { top: 0, bottom: 0, number: 0 } }
+            if !o.stacks[place].is_empty() {
+                let open = o.stacks[place][o.stacks[place].len() - 1]
+                if open.top <= at.row && (last ?? 0) <= open.number { last = .Some(open.number) }
+            }
+        }
+        node /= 2
+    }
+    last
+}

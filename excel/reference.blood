@@ -63,6 +63,8 @@ fn Area.name(a: Area) -> str {
     if first == last { first.name() } else { "${first.name()}:${last.name()}" }
 }
 
+fn Cell.area(c: Cell) -> Area { Area { top: c.row, left: c.col, bottom: c.row, right: c.col } }
+
 fn Area.holds(a: Area, c: Cell) -> bool { c.row >= a.top && c.row <= a.bottom && c.col >= a.left && c.col <= a.right }
 
 fn Area.with(a: Area, c: Cell) -> Area {

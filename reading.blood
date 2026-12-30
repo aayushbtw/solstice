@@ -239,7 +239,7 @@ pub struct Reply { pub author: str = "", pub date: str = "", pub text: str }
 pub enum ChangeKind { Insertion, Deletion, Move, Formatting }
 
 @derive(Copy, Eq)
-pub enum ListKind { Formulas, NumberFormats, Merged, Hidden, Names, Tables, Links }
+pub enum ListKind { NumberFormats, Merged, Hidden, Names, Tables, Links }
 
 pub struct ListItem { pub range: str, pub value: str = "" }
 
@@ -275,8 +275,15 @@ pub enum Body {
 /// Each cell has the number of its column, from 1. The columns ascend, and blank cells are left out.
 pub enum RowCells { Blocks { cells: Vec<(u64, Vec<Block>)> }, Values { cells: Vec<(u64, SheetCell)> } }
 
-/// `formula` starts with its `=`. With a formula and no value, the file does not hold the result.
-pub struct SheetCell { pub value: Option<CellValue> = .None, pub formula: str = "" }
+@derive(Copy, Eq)
+pub enum RangeKind { Array, DataTable }
+
+@derive(Copy, Eq)
+pub struct CellRange { pub kind: RangeKind, pub area: solstice.excel.Area }
+
+/// `formula` starts with its `=`. With `from`, it is the stored formula of that cell, and this cell has its filled copy. With a formula and no value, the file does not hold the result.
+/// `within` is the array or data table that gives the cell its value. Only one of its cells has the formula.
+pub struct SheetCell { pub value: Option<CellValue> = .None, pub formula: str = "", pub from: Option<solstice.excel.Cell> = .None, pub within: Option<CellRange> = .None }
 
 /// `stored` is what the file holds. A `Date` can have a time. `Rich` is a value that the file stores as an error for older programs.
 pub enum CellValue {
@@ -345,7 +352,6 @@ priv fn can_be_searched(b: Body) -> bool { !(b is .Comment { .. } | .Change { ..
 
 priv fn list_name(k: ListKind) -> str {
     match k {
-        .Formulas => "formulas",
         .NumberFormats => "number formats",
         .Merged => "merged",
         .Hidden => "hidden",

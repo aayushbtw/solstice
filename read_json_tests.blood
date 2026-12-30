@@ -85,8 +85,9 @@ test "a row of a sheet keeps the type and the digits of each value" {
         (1, a_text("007")), (2, a_number("1234.50")), (3, a_number("0.30000000000000004")), (4, SheetCell { value: .Some(.Bool(true)) }), (5, SheetCell { value: .Some(.Date { text: "2026-01-05", stored: "46027" }) }),
         (6, SheetCell { value: .Some(.Time { text: "10:30:00", stored: "0.4375" }) }), (7, SheetCell { value: .Some(.Duration { text: "37:30:00", stored: "1.5625" }), formula: "=A1" }), (8, SheetCell { value: .Some(.Error("#N/A")) }),
         (9, SheetCell { value: .Some(.Rich("#VALUE!")) }), (10, SheetCell { formula: "=B1", ..a_number("5") }), (11, SheetCell { formula: "=B2", ..a_text("") }), (12, SheetCell { formula: "=B3" }), (13, a_text("")),
+        (14, inside(.Array, "N2:O2", "=A1:B1")), (15, inside(.Array, "N2:O2", "")), (16, inside(.DataTable, "P2:Q9", "")),
     ]
-    check_json(alone(block_at("Costs!2", .Row(.Values(cells)))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"007\", \"B\": 1234.50, \"C\": 0.30000000000000004, \"D\": true, \"E\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}, \"F\": {\"time\": \"10:30:00\", \"stored\": \"0.4375\"}, \"G\": {\"duration\": \"37:30:00\", \"stored\": \"1.5625\", \"formula\": \"=A1\"}, \"H\": {\"error\": \"#N/A\"}, \"I\": {\"rich_value\": \"#VALUE!\"}, \"J\": {\"value\": 5, \"formula\": \"=B1\"}, \"K\": {\"value\": \"\", \"formula\": \"=B2\"}, \"L\": {\"formula\": \"=B3\"}, \"M\": \"\"}}")
+    check_json(alone(block_at("Costs!2", .Row(.Values(cells)))), "{\"at\": \"Costs!2\", \"cells\": {\"A\": \"007\", \"B\": 1234.50, \"C\": 0.30000000000000004, \"D\": true, \"E\": {\"date\": \"2026-01-05\", \"stored\": \"46027\"}, \"F\": {\"time\": \"10:30:00\", \"stored\": \"0.4375\"}, \"G\": {\"duration\": \"37:30:00\", \"stored\": \"1.5625\", \"formula\": \"=A1\"}, \"H\": {\"error\": \"#N/A\"}, \"I\": {\"rich_value\": \"#VALUE!\"}, \"J\": {\"value\": 5, \"formula\": \"=B1\"}, \"K\": {\"value\": \"\", \"formula\": \"=B2\"}, \"L\": {\"formula\": \"=B3\"}, \"M\": \"\", \"N\": {\"value\": 1, \"formula\": \"=A1:B1\", \"array\": \"N2:O2\"}, \"O\": {\"value\": 1, \"array\": \"N2:O2\"}, \"P\": {\"value\": 1, \"data_table\": \"P2:Q9\"}}}")
 }
 
 test "a row of a sheet is as in the design" {
@@ -123,7 +124,7 @@ test "every other block has its type and fields" {
     check_body(.Chart { on: on_p2(), kind: "bar", title: "Costs", part: "c.xml", columns: 2 }, "{\"type\": \"chart\", \"on\": \"p2\", \"kind\": \"bar\", \"title\": \"Costs\", \"part\": \"c.xml\", \"edit\": false}")?
     check_body(.Diagram { on: on_p2(), part: "d.xml" }, "{\"type\": \"diagram\", \"on\": \"p2\", \"part\": \"d.xml\", \"edit\": false}")?
     check_body(.Equation { on: on_p2(), part: "d.xml", text: "x=2" }, "{\"type\": \"equation\", \"on\": \"p2\", \"part\": \"d.xml\", \"text\": \"x=2\", \"edit\": false}")?
-    for (kind, name) in [(ListKind.Formulas, "formulas"), (.NumberFormats, "number_formats"), (.Merged, "merged"), (.Hidden, "hidden"), (.Names, "names"), (.Tables, "tables"), (.Links, "links")] {
+    for (kind, name) in [(ListKind.NumberFormats, "number_formats"), (.Merged, "merged"), (.Hidden, "hidden"), (.Names, "names"), (.Tables, "tables"), (.Links, "links")] {
         check_body(.List { kind, on: sure_place("Costs"), items: [ListItem { range: "B4", value: "x" }, ListItem { range: "C5" }] }, "{\"type\": \"$name\", \"on\": \"Costs\", \"items\": [{\"range\": \"B4\", \"value\": \"x\"}, {\"range\": \"C5\"}], \"edit\": false}")?
     }
 }

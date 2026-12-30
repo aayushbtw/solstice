@@ -115,5 +115,5 @@ test "a printed date goes back with --set as the same number" {
 test "a formula prints the date that the file stores for it" {
     let file = opened(dated_parts("<c s=\"1\"><f>B1</f><v>46027</v></c>", "14", "", false))?
     std.r#test.assert_eq_str("date", printed_cell(file)?, "2026-01-05")
-    std.r#test.assert_eq_str("named", unread(file, "xl/worksheets/s0.xml")?, "f 1 2 $FORMULA")
+    std.r#test.assert_eq_str("named", unread(file, "xl/worksheets/s0.xml")?, "")
 }

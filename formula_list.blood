@@ -1,0 +1,194 @@
+namespace solstice
+
+@derive(Copy)
+priv struct TextSize { characters: u64 = 0, bytes: u64 = 0 }
+
+priv struct FormulaItem { start: str, area: solstice.excel.Area, text: str }
+
+priv struct CellFormula { at: solstice.excel.Cell, text: str, from: Option<solstice.excel.Cell> = .None, key: Option<str> = .None }
+
+priv enum FormulaChange { Add { item: FormulaItem, formula: CellFormula }, Extend { item: u64, formula: CellFormula }, Fill { item: u64, text: str } }
+
+priv struct ListedRow { number: u64, changes: Vec<FormulaChange> = [], count: u64, size: TextSize }
+
+/// The list at the last `mark`, with only the count of its items.
+priv struct ListBase { items: u64, size: TextSize, row_above: Vec<(u64, CellFormula)> }
+
+/// The last row stays in `pending` until the next comes. `base` is only there when a row after the last `mark` is no longer pending. `bottoms` and `filled` are what such rows changed in the items before them.
+struct FormulaList { priv items: Vec<FormulaItem> = [], priv row_above: Vec<(u64, CellFormula)> = [], priv shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)> = std.BTreeMap.new(), priv ranges: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv size: TextSize = TextSize {}, priv pending: Option<ListedRow> = .None, priv is_past_mark: bool = false, priv base: Option<ListBase> = .None, priv bottoms: Vec<(u64, u64)> = [], priv filled: Vec<u64> = [] }
+
+priv fn range_start(kind: RangeKind) -> str {
+    match kind {
+        .Array => "array ",
+        .DataTable => "data table ",
+    }
+}
+
+priv fn FormulaItem.name(i: FormulaItem) -> str { "${i.start}${i.area.name()}" }
+
+priv fn FormulaItem.print(i: FormulaItem) -> str { if i.text == "" { i.name() } else { "${i.name()} ${i.text}" } }
+
+priv fn TextSize.add(mut s: TextSize, text: str) {
+    s.characters += std.text.char_count(text)
+    s.bytes += text.len()
+}
+
+priv fn TextSize.take(mut s: TextSize, text: str) {
+    s.characters -= std.text.char_count(text)
+    s.bytes -= text.len()
+}
+
+priv fn formulas_line(items: str) -> str { "<!-- formulas: $items -->" }
+
+fn FormulaList.line_size(l: FormulaList) -> TextSize {
+    let (count, size) = if l.pending is .Some(row) { (row.count, row.size) } else { (l.items.len(), l.size) }
+    if count == 0 { return TextSize {} }
+    let around = formulas_line("").len() + 1 + 2 * (count - 1)
+    TextSize { characters: size.characters + around, bytes: size.bytes + around }
+}
+
+priv fn FormulaList.settle(mut l: FormulaList) {
+    let .Some(pending) = std.mem.replace(mut l.pending, .None) else { return }
+    let ListedRow { number, changes, size, .. } = pending
+    let above = std.mem.take(mut l.row_above)
+    if l.base is .None && l.is_past_mark { l.base = .Some(ListBase { items: l.items.len(), size: l.size, row_above: move above }) }
+    let known = if l.base is .Some(base) { base.items } else { 0 }
+    l.size = size
+    for change in move changes {
+        match move change {
+            .Add { item, formula } => {
+                if item.start == "" { l.row_above.push((l.items.len(), formula)) } else { l.ranges.insert(item.name(), l.items.len()) }
+                l.items.push(item)
+            },
+            .Extend { item, formula } => {
+                if item < known { l.bottoms.push((item, l.items[item].area.bottom)) }
+                l.items[item].area.bottom = number
+                l.row_above.push((item, formula))
+            },
+            .Fill { item, text } => {
+                if item < known { l.filled.push(item) }
+                l.items[item].text = text
+            },
+        }
+    }
+}
+
+fn SheetCell.formula_at(c: SheetCell, at: solstice.excel.Cell) -> str { if c.from is .Some(from) { solstice.excel.printed_formula(c.formula, from, at) } else { c.formula.clone() } }
+
+priv fn CellFormula.find_key(mut f: CellFormula, mut shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)>) {
+    if f.key is .Some(_) { return }
+    let .Some(from) = f.from else {
+        f.key = .Some(solstice.excel.relative_formula(f.text, f.at))
+        return
+    }
+    // An invalid file can repeat a cell with another formula.
+    if shared_keys.get_cloned(from) is .Some((text, key)) && text == f.text {
+        f.key = .Some(key)
+        return
+    }
+    let key = solstice.excel.relative_formula(solstice.excel.printed_formula(f.text, from, from), from)
+    shared_keys.insert(from, (f.text.clone(), key.clone()))
+    f.key = .Some(key)
+}
+
+priv fn are_filled_copies(mut a: CellFormula, mut b: CellFormula, mut shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)>) -> bool {
+    if a.from is .Some(_) && a.from == b.from && a.text == b.text { return true }
+    a.find_key(mut shared_keys)
+    b.find_key(mut shared_keys)
+    a.key == b.key
+}
+
+priv fn items_of(number: u64, cells: Vec<(u64, SheetCell)>, mut shared_keys: std.BTreeMap<solstice.excel.Cell, (str, str)>) -> Vec<(FormulaItem, CellFormula)> {
+    let items: Vec<(FormulaItem, CellFormula)> = []
+    let ranges: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let last: Option<CellRange> = .None
+    for (col, cell) in cells {
+        if cell.formula == "" && (cell.within is .None || cell.within == last) { continue }
+        last = cell.within
+        let at = solstice.excel.Cell { row: number, col }
+        if cell.within is .Some(range) {
+            let item = FormulaItem { start: range_start(range.kind), area: range.area, text: if cell.formula == "" { "" } else { item_text(cell.formula_at(at)) } }
+            let name = item.name()
+            if ranges.get_cloned(name) is .Some(i) {
+                if items[i].0.text == "" { items[i].0.text = item.text }
+            } else {
+                ranges.insert(name, items.len())
+                items.push((item, CellFormula { at, text: "" }))
+            }
+            continue
+        }
+        let formula = CellFormula { at, text: cell.formula.clone(), from: cell.from }
+        let end = items.len()
+        let touches = end > 0 && items[end - 1].0.start == "" && items[end - 1].0.area.right + 1 == col
+        if touches && are_filled_copies(mut items[end - 1].1, mut formula, mut shared_keys) { items[end - 1].0.area.right = col } else { items.push((FormulaItem { start: "", area: at.area(), text: "" }, formula)) }
+    }
+    items
+}
+
+fn FormulaList.add(mut l: FormulaList, number: u64, cells: Vec<(u64, SheetCell)>) {
+    l.settle()
+    let row = ListedRow { number, count: l.items.len(), size: l.size }
+    let above: u64 = 0
+    let items = items_of(number, cells, mut l.shared_keys)
+    for (found, own) in move items {
+        let item = found
+        let formula = own
+        if item.start == "" {
+            while above < l.row_above.len() && l.items[l.row_above[above].0].area.left < item.area.left { above += 1 }
+            if above < l.row_above.len() {
+                let i = l.row_above[above].0
+                let old = l.items[i].area
+                if old.left == item.area.left && old.right == item.area.right && old.bottom + 1 == number && are_filled_copies(mut l.row_above[above].1, mut formula, mut l.shared_keys) {
+                    row.size.take(old.name())
+                    row.size.add(solstice.excel.Area { bottom: number, ..old }.name())
+                    row.changes.push(.Extend { item: i, formula })
+                    continue
+                }
+            }
+            item.text = item_text(SheetCell { formula: formula.text.clone(), from: formula.from }.formula_at(formula.at))
+        } else if l.ranges.get_cloned(item.name()) is .Some(i) {
+            if l.items[i].text == "" && item.text != "" {
+                row.size.add(" ${item.text}")
+                row.changes.push(.Fill { item: i, text: item.text })
+            }
+            continue
+        }
+        row.count += 1
+        row.size.add(item.print())
+        row.changes.push(.Add { item, formula })
+    }
+    l.pending = .Some(row)
+    l.is_past_mark = true
+}
+
+fn FormulaList.mark(mut l: FormulaList) {
+    l.is_past_mark = false
+    l.base = .None
+    l.bottoms.clear()
+    l.filled.clear()
+}
+
+/// Drops all rows that were added after the last `mark`.
+fn FormulaList.back(mut l: FormulaList) {
+    if !l.is_past_mark { return }
+    l.is_past_mark = false
+    l.pending = .None
+    let .Some(found) = std.mem.replace(mut l.base, .None) else { return }
+    let ListBase { items, size, row_above } = found
+    for i in items..l.items.len() {
+        if l.items[i].start != "" { let _ = l.ranges.remove(l.items[i].name()) }
+    }
+    l.items.truncate(items)
+    while !l.bottoms.is_empty() {
+        let (item, bottom) = l.bottoms.pop() ?? (0u64, 0u64)
+        l.items[item].area.bottom = bottom
+    }
+    for item in std.mem.take(mut l.filled) { l.items[item].text = "" }
+    l.size = size
+    l.row_above = row_above
+}
+
+fn FormulaList.line(move l: FormulaList) -> str {
+    l.settle()
+    if l.items.is_empty() { "" } else { formulas_line(std.text.join([i.print() for i in l.items], "; ")) }
+}

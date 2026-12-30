@@ -1,0 +1,40 @@
+namespace solstice.excel
+
+fn cell_at(name: str) -> Cell { parse_cell(name) ?? FIRST_CELL }
+
+test "a filled formula moves its relative references and nothing else" {
+    for (stored, from, to, want) in [
+        ("A1+B$$2+$$C3+$$D$$4", "B5", "B7", "A3+B$$2+$$C5+$$D$$4"), ("A1+B$$2+$$C3+$$D$$4", "B5", "D5", "C1+D$$2+$$C3+$$D$$4"), ("C9*2", "D9", "D7", "C7*2"), ("C9*2", "D9", "C9", "B9*2"), ("Z1", "A1", "B1", "AA1"), ("SUM(A1:$$B2)", "C1", "D3", "SUM(B3:$$B4)"),
+        ("A1", "B2", "A1", "XFD1048576"), ("XFD1048576", "A1", "B2", "A1"), ("A:A", "B1", "A1", "XFD:XFD"), ("1:1", "A2", "A1", "1048576:1048576"), ("B1", "XFD1048576", "A1", "C2"),
+        ("a1+$$b2", "A1", "A1", "a1+$$b2"), ("a1+$$b2+$$c$$3", "A1", "A2", "A2+$$B3+$$c$$3"),
+        ("\"A1 \"\"B1\"\" C1\"&A1", "A1", "A2", "\"A1 \"\"B1\"\" C1\"&A2"), ("'My A1'!B2", "A1", "A2", "'My A1'!B3"), ("'It''s A1'!B2", "A1", "A2", "'It''s A1'!B3"), ("[1]Sheet1!A1+'[2]A 1'!A1", "A1", "A2", "[1]Sheet1!A2+'[2]A 1'!A2"),
+        ("Boats[A1]+Boats[[#This Row],[B1 '] C1]]+A1", "A1", "A2", "Boats[A1]+Boats[[#This Row],[B1 '] C1]]+A2"), ("Q1[A1]", "A1", "A2", "Q1[A1]"), ("Q1!A1", "A1", "A2", "Q1!A2"), ("LOG10(A1)+ATAN2(1,B1)", "A1", "A2", "LOG10(A2)+ATAN2(1,B2)"),
+        ("Tax2024x+1E5+1E+5+R1C1+A1.B+ZAX2024+A0+A1048577+XFE1+_A1+\\A1", "A1", "A2", "Tax2024x+1E5+1E+5+R1C1+A1.B+ZAX2024+A0+A1048577+XFE1+_A1+\\A1"),
+        ("SUM(A:C)", "A1", "B1", "SUM(B:D)"), ("SUM($$A:B)", "A1", "B1", "SUM($$A:C)"), ("SUM(1:3)", "A1", "A2", "SUM(2:4)"), ("SUM($$1:3)", "A1", "A2", "SUM($$1:4)"), ("SUM(A : C,1 :\n3)", "A1", "B2", "SUM(B : D,2 :\n4)"), ("a:c", "A1", "A2", "a:c"), ("A:XFE+0:1+1:A", "A1", "B2", "A:XFE+0:1+1:A"),
+        ("Data!A:B+Data!1:2", "A1", "B2", "Data!B:C+Data!2:3"), ("SUM(Jan:Mar!A1)", "A1", "A2", "SUM(Jan:Mar!A2)"), ("SUM(A1:B1!C1)", "A1", "A2", "SUM(A1:B1!C2)"), ("SUM(A:B!C1)", "A1", "B1", "SUM(A:B!D1)"), ("SUM(Data!A1:Data!B2)", "A1", "A2", "SUM(Data!A2:Data!B3)"), ("A1:INDEX(A:A,3)", "A1", "B1", "B1:INDEX(B:B,3)"),
+        ("A1#+@B1%", "A1", "A2", "A2#+@B2%"), ("#REF!+#N/A+A1", "A1", "A2", "#REF!+#N/A+A2"), ("{1,2;3,\"A1\"}*A1", "A1", "A2", "{1,2;3,\"A1\"}*A2"), ("h\u{F6}he1+\u{E9}A1+A1", "A1", "A2", "h\u{F6}he1+\u{E9}A1+A2"),
+        ("\"A1", "A1", "A2", "\"A1"), ("'A1", "A1", "A2", "'A1"), ("Boats[A1", "A1", "A2", "Boats[A1"), ("A1:", "A1", "A2", "A2:"), ("A:", "A1", "B1", "A:"), ("", "A1", "A2", ""), ("(A1)) , ;", "A1", "A2", "(A2)) , ;"),
+    ] {
+        std.r#test.assert_eq_str("$stored from $from to $to", printed_formula(stored, cell_at(from), cell_at(to)), want)
+        let own = printed_formula(stored, cell_at(from), cell_at(from))
+        std.r#test.assert_eq_str("$stored in its own cell", own, stored)
+        std.r#test.assert_eq_str("key of $stored", relative_formula(want, cell_at(to)), relative_formula(own, cell_at(from)))
+        std.r#test.assert_eq_str("$stored and back", std.text.ascii_upper_str(printed_formula(want, cell_at(to), cell_at(from))), std.text.ascii_upper_str(stored))
+    }
+}
+
+test "the prefixes that Excel hides are left out where they are prefixes" {
+    for (stored, want) in [
+        ("_xlfn.CONCAT(A1)+_xlfn._xlws.SORT(A1)", "CONCAT(A1)+SORT(A1)"), ("_XLFN.IFS(1,2)", "IFS(1,2)"), ("_xlfn.ANCHORARRAY(A1)+_xlfn.SINGLE(A1)", "ANCHORARRAY(A1)+SINGLE(A1)"),
+        ("_xlfn.LET(_xlpm.a,1,_xlpm.a+1)", "LET(a,1,a+1)"), ("_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.q,_xlpm.q),_XLPM.f(2))", "LET(f,LAMBDA(q,q),f(2))"),
+        ("_xlfn.LAMBDA(_xlop.a,_xlop.a)(1)", "LAMBDA(_xlop.a,_xlop.a)(1)"), ("_xlfn.REDUCE(0,A1:A2,_xleta.SUM)", "REDUCE(0,A1:A2,_xleta.SUM)"), ("_xludf.DUMMY(1)", "_xludf.DUMMY(1)"), ("_xlws.SORT(1)", "_xlws.SORT(1)"), ("_xlfn._xlfn.IFS(1)", "_xlfn.IFS(1)"),
+        ("\"_xlfn.IFS(1)\"&'_xlfn.A'!B1&Boats[_xlpm.a]", "\"_xlfn.IFS(1)\"&'_xlfn.A'!B1&Boats[_xlpm.a]"), ("a_xlfn.IFS(1)+_xlfn.rate+_xlfn.(1)+_xlpm.+_xlpm.A1", "a_xlfn.IFS(1)+_xlfn.rate+_xlfn.(1)+_xlpm.+_xlpm.A1"), ("_xlpm.xyz1+_xlpm.a1048577+_xlpm.XFD1048576", "xyz1+a1048577+_xlpm.XFD1048576"),
+    ] { std.r#test.assert_eq_str(stored, printed_formula(stored, FIRST_CELL, FIRST_CELL), want) }
+}
+
+test "formulas that are not one filled formula have other keys" {
+    for (a, at, b, other) in [("A1", "B1", "A1", "B2"), ("A1", "B1", "A$$1", "B1"), ("A1", "B1", "$$A1", "B1"), ("A1", "B1", "A3", "B2"), ("A1", "B1", "A1", "C1"), ("\"A1\"", "B1", "\"A2\"", "B2"), ("1:1", "B1", "1:1", "B2"), ("SUM(A1)", "B1", "MAX(A2)", "B2")] {
+        std.r#test.assert_msg(relative_formula(a, cell_at(at)) != relative_formula(b, cell_at(other)), "$a in $at and $b in $other")
+    }
+    assert relative_formula("b1", cell_at("A1")) == relative_formula("B2", cell_at("A2"))
+}
