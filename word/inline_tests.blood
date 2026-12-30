@@ -476,7 +476,7 @@ test "marks that Markdown allows around spaces, numbers and code are refused in 
         Row { json: r#""Run this:\n```python\n# x\nif x:\n\n\ty()\n  - z\n```\nThen **go**.""#, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "```python\n# x\nif x:\n\n\ty()\n  - z\n```". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Run this:"}, {"type": "code", "text": "# x\nif x:\n\n\ty()\n  - z"}, {"type": "paragraph", "text": ["Then ", {"text": "go", "bold": true}, "."]}. To show the name of the language, put it in a paragraph block: {"type": "paragraph", "text": "python"}. To print the marks as they are, write the text as a span, {"text": "..."}."## },
         Row { json: r#""```\ndrain""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "```\ndrain". | Write a block for each part, in place of this one: {"type": "code", "text": "drain"}. To print the marks as they are, write [{"text": "```\ndrain"}]."# },
         Row { json: r#""```\n```""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "```\n```". | Write the lines between the marks as a code block, such as {"type": "code", "text": "if dry:\n    open_gate()"}. Put the text before and after it in blocks of their own. To print the marks as they are, write [{"text": "```\n```"}]."# },
-        Row { json: r#"["Run:\n```\ndrain\n```\n", "Then go."]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "```\ndrain\n```". | Write the lines between the marks as a code block: {"type": "code", "text": "drain"}. Put the text before and after it in blocks of their own. To print the marks as they are, write {"text": "Run:\n```\ndrain\n```\n"}."# },
+        Row { json: r#"["Run:\n```\ndrain\n```\n", "Then go."]"#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "```\ndrain\n```". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Run:"}, {"type": "code", "text": "drain"}, {"type": "paragraph", "text": "Then go."}. To print the marks as they are, write [{"text": "Run:\n```\ndrain\n```\nThen go."}]."# },
         Row { json: r#"["```\ndrain ", {"text": "it"}, "\n```"]"#, want: r#"markdown content[0].text[0] This item holds Markdown, which would print with its marks: "```\ndrain ". | Write the lines between the marks as a code block, such as {"type": "code", "text": "if dry:\n    open_gate()"}. Put the text before and after it in blocks of their own. To print the marks as they are, write {"text": "```\ndrain "}.
 markdown content[0].text[2] This item holds Markdown, which would print with its marks: "```". | Write the lines between the marks as a code block, such as {"type": "code", "text": "if dry:\n    open_gate()"}. Put the text before and after it in blocks of their own. To print the marks as they are, write {"text": "\n```"}."# },
         Row { json: r#""```drain``` and ``` too""#, want: "" },
@@ -971,4 +971,11 @@ test "links and footnotes are read as written" {
 test "quoted code keeps the marks that belong to it" {
     std.r#test.assert_eq_str("a redirect", unquoted_lines("> ```\n> sort names.txt \\\n> > sorted.txt\n>\n> ```\n> > gate", true, false), "```\nsort names.txt \\\n> sorted.txt\n\n```\ngate")
     std.r#test.assert_eq_str("two marks", unquoted_lines("> > ```\n> > north\n> > > wall\n> > ```", true, false), "```\nnorth\n> wall\n```")
+}
+
+test "code that runs over several strings is one block" {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"quote\", \"text\": [\"> ```\\n\", \"> sort names.txt\\n\", \"> > sorted.txt\\n\", \"> ```\"]}]}")?
+    read_without_images(mut d)
+    std.r#test.assert_eq("mistakes", d.mistakes().len(), 1)
+    std.r#test.assert_eq("one block", d.mistakes()[0].fix.contains("{\"type\": \"code\", \"text\": \"sort names.txt\\n> sorted.txt\"}"), true)
 }

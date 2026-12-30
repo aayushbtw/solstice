@@ -1854,6 +1854,17 @@ priv fn refuse_joined(mut d: solstice.Description, before: str, p: Chunk, is_lis
     d.mistake(p.at, .BadText, "${d.subject(p.at)} has no space between it and the text before it, so they would print as one word.", "Write ${if parted is .Some(json) { "this in its place: $json" } else { "a space at its start" }}. If the two are one word, write them as one text${if whole is .Some(json) { ": $json" } else { "" }}.$items")
 }
 
+/// The strings of a text with code. Those without a space or a line break between them are lines.
+priv fn as_lines(pieces: Vec<Chunk>) -> str {
+    let out = ""
+    for p in pieces {
+        let next = p.span.text
+        if out != "" && !out.ends_with("\n") && !next.starts_with("\n") && (!out.ends_with(" ") || next.starts_with("```")) { out.push("\n") }
+        out.push(next)
+    }
+    out
+}
+
 priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut levels: Vec<u64>, mut ranks: Vec<Rank>) -> Vec<Inline> {
     let kind = d.kind(v)
     if rule.allows_empty && d.raw(v) == "\"\"" { return [] }
@@ -1875,7 +1886,11 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     }
     if pieces.any({ p => p.has_words() }) {
         let line = Line { first: rule.item }
-        let is_one_string = rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
+        // Code can run over several strings, so they are one text.
+        let joined = if rule.refuses_code() && kind is .Array && pieces.len() > 1 && pieces.all({ p => p.plain }) && pieces.any({ p => p.span.text.contains("```") }) { as_lines(pieces) } else { "" }
+        let has_code = !fences(unquoted_lines(joined, true, false)).is_empty()
+        if has_code { pieces = [Chunk { span: Span { text: joined }, ..pieces[0].clone() }] }
+        let is_one_string = has_code || rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
         if is_one_string { pieces[0].at = v }
         let is_alone = is_one_string || !(kind is .Array | .Object)
         let has_fields = rule.fields && d.raw(v).len() <= 4 * MAX_FIXED
