@@ -297,18 +297,6 @@ priv fn has_bullets(text: str, started: bool) -> bool {
 
 priv fn has_quotes(text: str, started: bool) -> bool { started && text.starts_with("> ") || text.contains("\n> ") }
 
-priv fn without_quotes(line: str) -> str {
-    let at: u64 = 0
-    while line[at..].starts_with("> ") { at += 2 }
-    line[at..].clone()
-}
-
-/// The words of a line without its `> ` marks, or "" for a line that is only marks.
-priv fn quoted_words(line: str) -> str {
-    let rest = without_quotes(line)
-    if rest.trim() == ">" { "" } else { rest }
-}
-
 priv fn is_indented(line: str) -> bool { line.trim_start().len() < line.len() }
 
 priv fn is_inner_mark(line: str) -> bool {
@@ -398,14 +386,25 @@ priv fn code_names(all: Vec<str>) -> str {
     if names.is_empty() { "" } else { " To show the name of the language, put it in a paragraph block${if shown is .Some(json) { ": $json" } else { " before the code" }}." }
 }
 
-/// The lines of a quote without their marks.
+/// The lines of a quote without their marks. Lines of code lose only as many as the line that opens the code has, because `> ` can be part of it.
 priv fn unquoted_lines(text: str, started: bool, alone: bool) -> str {
     let lines: Vec<str> = []
     let is_start = started
+    let depth: Option<u64> = .None
+    let fence: u64 = 0
     for line in text.split("\n") {
-        let words = if is_start { without_quotes(line) } else { line.clone() }
+        let marks: u64 = 0
+        while is_start && marks < (depth ?? line.len()) && line[2 * marks..].starts_with("> ") { marks += 1 }
+        let words: str = line[2 * marks..].clone()
+        if is_start && marks < (depth ?? line.len()) && words.trim() == ">" { words = "" }
+        let open = words.trim()
+        let len = if open.starts_with("```") { run_length(open, 0) } else { 0 }
+        if depth is .Some(_) { if len >= fence && len == open.len() { depth = .None } } else if is_start && len > 0 && !open[len..].contains("`") {
+            depth = .Some(marks)
+            fence = len
+        }
         is_start = true
-        if !alone || has_words(words) && words.trim() != ">" { lines.push(words) }
+        if !alone || has_words(words) { lines.push(words) }
     }
     std.text.join(lines, "\n")
 }
@@ -946,7 +945,7 @@ priv fn add_quoted(mut parts: Vec<Part>, p: Chunk, text: str, mut lost: Vec<Lost
 }
 
 priv fn add_quote(mut parts: Vec<Part>, p: Chunk, mut words: Vec<str>, mut lost: Vec<Lost>) {
-    let text = std.text.join(words, "\n")
+    let text = unquoted_lines(std.text.join(words, "\n"), true, false)
     let from: u64 = 0
     for m in fences(text) {
         add_quoted(mut parts, p, text[from..m.from], mut lost)
@@ -973,7 +972,7 @@ priv fn split(p: Chunk, text: str, rule: TextRule, mut lost: Vec<Lost>) -> Optio
 
 priv fn split_lines(mut parts: Vec<Part>, p: Chunk, text: str, rule: TextRule, mut ranks: Vec<Rank>, mut lost: Vec<Lost>) {
     if rule.quote {
-        let words = [quoted_words(line) for line in text.split("\n")]
+        let words = text.split("\n")
         add_quote(mut parts, p, mut words, mut lost)
         return
     }
@@ -990,7 +989,7 @@ priv fn split_lines(mut parts: Vec<Part>, p: Chunk, text: str, rule: TextRule, m
         if in_quote {
             add_lines(mut parts, p, mut lines, rule, mut lost)
             add_list(mut parts, p, start, mut items, mut lost)
-            quoted.push(quoted_words(line))
+            quoted.push(line)
             continue
         }
         add_quote(mut parts, p, mut quoted, mut lost)
@@ -1177,7 +1176,7 @@ priv fn Spot.fix_mark(s: Spot, d: solstice.Description, m: Mark, more: u64, rule
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
     let has_blocks = !code.is_empty() || rule.line_marks && (has_bullets(p.span.text, s.line.start) || has_quotes(p.span.text, s.line.start) || !marked_levels(p.span.text, s.line.start, mut ranks).is_empty())
-    let unquoted = if rule.quote { std.text.join([if line.trim() == ">" { "" } else { line.clone() } for line in unquoted_lines(p.span.text, s.line.start, false).split("\n")], "\n") } else { "" }
+    let unquoted = if rule.quote { unquoted_lines(p.span.text, s.line.start, false) } else { "" }
     let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
     let fix: Option<str> = if !is_short { .None } else if rule.item { s.fix_item(d, rule) } else if s.alone && (rule.splits || !code.is_empty()) { rewritten(d, p, rule) } else if s.alone && rule.quote && !fences(unquoted).is_empty() { rewritten(d, Chunk { span: Span { text: unquoted.clone(), ..p.span.clone() }, ..p.clone() }, rule) } else if has_blocks { .None } else {
         let lost: Vec<Lost> = []

@@ -967,3 +967,8 @@ test "links and footnotes are read as written" {
     assert h.id == .Some("größe_1")
     assert p.text == [.Span(Span { text: "a", bold: true, link: .Some(.Heading("größe_1")) }), .Footnote([Span { text: "b" }, Span { text: "c", link: .Some(.Web("https://example.com")) }])]
 }
+
+test "quoted code keeps the marks that belong to it" {
+    std.r#test.assert_eq_str("a redirect", unquoted_lines("> ```\n> sort names.txt \\\n> > sorted.txt\n>\n> ```\n> > gate", true, false), "```\nsort names.txt \\\n> sorted.txt\n\n```\ngate")
+    std.r#test.assert_eq_str("two marks", unquoted_lines("> > ```\n> > north\n> > > wall\n> > ```", true, false), "```\nnorth\n> wall\n```")
+}
