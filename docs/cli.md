@@ -468,7 +468,7 @@ Write a formula as in the English version of Excel, with commas between argument
 - Formulas that can give more than one value, such as `=A1:A3*2`, or that use `FILTER`, `UNIQUE`, `SORT`, `TRANSPOSE`, or another function that returns an array. `SUMPRODUCT` and `INDEX` can calculate over a range, also with functions such as `LEN` or `MONTH`, but not with `IF`.
 - `INDIRECT` where one value is needed, unless its text is one fixed cell.
 - References to other workbooks or to several sheets at once, such as `Data!A1:Main!B2`, the space that intersects ranges, `(A1,B1)`, `A1#`, and `@`. For the current row of a table, write `Table1[[#This Row],[Price]]`.
-- Functions from macros or add-ins, cube functions, and any other function that is not in [excel/functions.blood](../excel/functions.blood).
+- Functions from macros or add-ins, cube functions, and any other function that is not in [src/excel/functions.blood](../src/excel/functions.blood).
 - Defined names that stand for anything but one cell, a range, or a constant number, text, or boolean.
 
 Solstice does not calculate, so it cannot rule out two mistakes. It writes the formula and names its cell under `not_checked`:

@@ -70,7 +70,7 @@ Each file is `word/<check>/<name>.docx`, and its right answer is `<name>.expecte
 
 ## Change the files
 
-The cases are a table in [`generate.blood`](generate.blood). Do not edit the files in `word` by hand.
+The cases are a table in [`src/testdata/generate.blood`](../src/testdata/generate.blood). Do not edit the files in `word` by hand.
 
 1. Edit the table.
 2. Run this command from the root of the repository:

@@ -1,6 +1,7 @@
 Package {
     name: "solstice"
     version: "0.0.0"
+    src: "src"
     entry: "solstice.main"
     toolchain: "0.0.26"
     deps: [Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "image", source: .Blood }]

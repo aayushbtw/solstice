@@ -35,18 +35,18 @@ test "every shape in the source is in the list that the help is checked against"
     let listed = [shape.name.clone() for shape in all_shapes()?]
     let found: Vec<str> = []
     provide { std.sys.SystemFs } {
-        for file in std.sys.Fs.list("word")? {
+        for file in std.sys.Fs.list("src/word")? {
             if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
-            for after in std.sys.Fs.read_text("word/${file.name}")?.split("solstice.Shape {") {
+            for after in std.sys.Fs.read_text("src/word/${file.name}")?.split("solstice.Shape {") {
                 let start = after.trim()
                 if !start.starts_with("name: \"") { continue }
                 let name = start.split("\"")[1].clone()
-                std.r#test.assert_msg(listed.contains(name), "word/${file.name} has a shape named \"$name\" that all_shapes() leaves out. Add it to all_shapes() in word/shapes_tests.blood and its fields to BUILD_HELP.")
+                std.r#test.assert_msg(listed.contains(name), "src/word/${file.name} has a shape named \"$name\" that all_shapes() leaves out. Add it to all_shapes() in src/word/shapes_tests.blood and its fields to BUILD_HELP.")
                 found.push(name)
             }
         }
     }
-    for name in ["column", "document"] { std.r#test.assert_msg(found.contains(name), "The scan of word/ did not find the shape \"$name\". Make the scan match how shapes are written.") }
+    for name in ["column", "document"] { std.r#test.assert_msg(found.contains(name), "The scan of src/word/ did not find the shape \"$name\". Make the scan match how shapes are written.") }
 }
 
 test "the help names exactly the fields that the readers know, and which ones are required" {
