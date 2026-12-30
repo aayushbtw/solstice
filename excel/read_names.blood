@@ -1,0 +1,51 @@
+namespace solstice.excel
+
+const NAME_COMMENT: str = "Solstice does not print the comments on defined names."
+const NO_NAME_SHEET: str = "This name belongs to a sheet that the file does not have, so Solstice prints it without a sheet."
+
+/// The names that the workbook defines. `on_sheet` has those that are one range of a sheet, by the number of the sheet from 0.
+struct BookNames { on_sheet: std.BTreeMap<u64, Vec<SheetItem>>, others: Vec<solstice.ListItem> = [] }
+
+priv fn quoted_sheet(name: str) -> str { if needs_quotes(name) { "'${name.replace("'", "''")}'" } else { name.clone() } }
+
+/// The rows of a range and its name, such as `B2:C9`, `A:C` or `5:9`.
+priv fn parse_range(text: str) -> Option<(Area, str)> {
+    let area = parse_span(text)?
+    if !(Cell { row: area.bottom, col: area.right }).fits() { return .None }
+    if parse_area(text) is .Some(_) { return .Some((area, area.name())) }
+    let is_rows = if parse_line(text.split(":")[0]) is .Some(line) { line.0 } else { false }
+    .Some((area, if is_rows { "${area.top}:${area.bottom}" } else { columns_name(area.left, area.right) }))
+}
+
+/// `leave` gets what was left out of the workbook part.
+fn BookNames.read(file: solstice.Opened, book: Book, leave: (mut Walker) -> ()) -> BookNames fails { solstice.Fault } {
+    let out = BookNames { on_sheet: std.BTreeMap.new() }
+    let sheets: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..book.sheets.len() {
+        if sheets.get_cloned(book.sheets[i].name) is .None { sheets.insert(book.sheets[i].name.clone(), i) }
+    }
+    let w = Walker.open(file.package, file.roots[0].index)?
+    while w.next()? {
+        let tag = w.reader.tag().to_owned()
+        let text = w.text()?
+        let name = tag.attr(.None, "name").to_owned()
+        for comment in [tag.attr(.None, "comment").to_owned(), tag.attr(.None, "description").to_owned()] {
+            if comment.trim() != "" { w.leave(name_of(tag), std.text.char_count(comment), NAME_COMMENT) }
+        }
+        if tag.attr(.None, "localSheetId") != "" {
+            let owner = number_of(tag, "localSheetId") ?? std.u64.MAX
+            if owner < book.sheets.len() { name = "${quoted_sheet(book.sheets[owner].name)}!$name" } else { w.leave(name_of(tag), 0, NO_NAME_SHEET) }
+        }
+        let stored = text.trim()
+        let mark = (try std.text.rfind(stored, "!")).ok() ?? 0
+        if mark > 0 && unquoted(stored[..mark].clone()) is .Some(sheet) && sheets.get_cloned(sheet) is .Some(i) && book.sheets[i].part != "" && parse_range(stored[mark + 1..].clone()) is .Some((area, range)) {
+            let items = out.on_sheet.remove(i) ?? []
+            items.push(SheetItem { kind: .Names, top: area.top, bottom: area.bottom, item: solstice.ListItem { range, name } })
+            out.on_sheet.insert(i, items)
+        } else { out.others.push(solstice.ListItem { range: "", name, value: "=$text" }) }
+    }
+    leave(mut w)
+    out
+}
+
+fn BookNames.take(mut n: BookNames, sheet: u64) -> Vec<SheetItem> { n.on_sheet.remove(sheet) ?? [] }

@@ -11,10 +11,11 @@ fn printed(file: solstice.Opened) -> str fails { solstice.Fault } {
     out.finish()
 }
 
+/// The sheets and rows, without what belongs to them.
 fn printed_json(file: solstice.Opened) -> str fails { solstice.Fault } {
     let blocks = Blocks.new(file)?
     let lines: Vec<str> = []
-    while blocks.next(file)? is .Some(p) { lines.push(p.json()) }
+    while blocks.next(file)? is .Some(p) { lines.push(solstice.Passage { block: p.block.clone() }.json()) }
     std.text.join(lines, "\n")
 }
 
@@ -157,13 +158,16 @@ test "shared texts that no cell prints are named together, with their characters
 }
 
 test "a row without height and a column without width are hidden" {
-    for zero in ["0", "0.0", "+0", "-0", ".0", "0E1", " 0 "] {
-        std.r#test.assert_eq_str(zero, unread_in_sheet("<cols><col min=\"1\" max=\"1\" width=\"$zero\"/></cols>${rows("<row ht=\"$zero\"/>")}")?, "col 1 0 $HIDDEN_COLUMN\nrow 1 0 $HIDDEN_ROW")
+    let cases = [("width=\"$zero\"", "ht=\"$zero\"", 1u64) for zero in ["0", "0.0", "+0", "-0", ".0", "0E1", " 0 "]]
+    for size in ["", "0.5", "15", "x"] { cases.push(("width=\"$size\"", "ht=\"$size\"", 0)) }
+    cases.push(("hidden=\"1\" width=\"0\"", "hidden=\"true\" ht=\"0\"", 1))
+    for (width, height, want) in cases {
+        let file = opened(workbook([page("<cols><col min=\"1\" max=\"1\" $width/></cols>${rows("<row $height/>")}")], "", "", []))?
+        let survey = survey(file)?
+        std.r#test.assert_eq(width, (survey.holds[HIDDEN_ROW_COUNT].count, survey.holds[HIDDEN_COLUMN_COUNT].count), (want, want))
+        std.r#test.assert_eq_str(width, unread(file, "xl/worksheets/s0.xml")?, "")
+        std.r#test.assert_eq_str(width, printed(file)?, if want == 0 { "<!-- sheet Kites, empty -->\n" } else { "<!-- sheet Kites, empty -->\n<!-- hidden: A:A; 1:1 -->\n" })
     }
-    for size in ["", "0.5", "15", "x"] {
-        std.r#test.assert_eq_str(size, unread_in_sheet("<cols><col min=\"1\" max=\"1\" width=\"$size\"/></cols>${rows("<row ht=\"$size\"/>")}")?, "")
-    }
-    std.r#test.assert_eq_str("both", unread_in_sheet(rows("<row hidden=\"1\" ht=\"0\"/>"))?, "row 1 0 $HIDDEN_ROW")
 }
 
 test "Strict files and prefixed names read the same" {
@@ -195,8 +199,8 @@ test "every other element of a sheet is named once, with all of its text" {
         ("<odd><c>ab</c><c> </c></odd><odd/>", "odd 2 3 $UNREAD_ELEMENT"), ("loose<dimension/>", "worksheet 1 5 $LOOSE_TEXT"), (rows("<odd>a</odd>"), "odd 1 1 $UNREAD_ELEMENT"), (rows("<row><odd>a</odd></row>"), "odd 1 1 $UNREAD_ELEMENT"),
         (rows("<row><c><odd>ab</odd><v>1<odd/></v>x</c></row>"), "odd 2 2 $UNREAD_ELEMENT\nc 1 1 $LOOSE_TEXT"), (rows("<row><c><v>1</v><v>22</v></c></row>"), "v 1 2 $UNREAD_ELEMENT"),
         (rows("<row $MC><mc:AlternateContent><mc:Choice Requires=\"a\"><c><v>1</v></c></mc:Choice><mc:Fallback><c><v>1</v></c></mc:Fallback></mc:AlternateContent></row>"), "mc:AlternateContent 1 2 $UNREAD_ELEMENT"),
-        ("<mergeCells><mergeCell ref=\"A1:B1\"/><mergeCell ref=\"A2:B2\"/></mergeCells>", "mergeCell 2 0 $MERGED"), ("<cols><col min=\"1\" hidden=\"1\"/><odd/></cols>", "col 1 0 $HIDDEN_COLUMN\nodd 1 0 $UNREAD_ELEMENT"), (rows("<row hidden=\"1\"/><row hidden=\"true\"/><row hidden=\"0\"/>"), "row 2 0 $HIDDEN_ROW"),
-        ("<sheetFormatPr zeroHeight=\"1\"/>", "sheetFormatPr 1 0 $HIDDEN_ROWS"), ("<hyperlinks><hyperlink ref=\"A1\"/></hyperlinks>", "hyperlink 1 0 $LINK"), ("<headerFooter><oddHeader>&amp;L</oddHeader><evenFooter>ab</evenFooter></headerFooter>", "oddHeader 1 2 $PAGE_TEXT\nevenFooter 1 2 $PAGE_TEXT"),
+        ("<mergeCells><mergeCell ref=\"A1:B1\"/><mergeCell ref=\"A2:B\"/><mergeCell ref=\"A2:XFE2\"/><mergeCell>ab</mergeCell></mergeCells>", "mergeCell 3 0 $BAD_RANGE\nmergeCell 1 2 $LOOSE_TEXT"), ("<cols><col min=\"1\" hidden=\"1\"/><odd/></cols>", "col 1 0 $BAD_RANGE\nodd 1 0 $UNREAD_ELEMENT"),
+        ("<sheetFormatPr zeroHeight=\"1\"/>", "sheetFormatPr 1 0 $HIDDEN_ROWS"), ("<hyperlinks><hyperlink ref=\"A1\"/></hyperlinks>", "hyperlink 1 0 $NO_ADDRESS"), ("<headerFooter><oddHeader>&amp;L</oddHeader><evenFooter>ab<odd>c</odd></evenFooter></headerFooter>", "odd 1 1 $UNREAD_ELEMENT"),
         ("<dataValidations><dataValidation><formula1>1</formula1></dataValidation></dataValidations>", "dataValidation 1 1 $VALIDATION"), ("<conditionalFormatting><cfRule><formula>A1</formula></cfRule></conditionalFormatting>", "conditionalFormatting 1 2 $CONDITIONAL"),
         ("<autoFilter><filterColumn/></autoFilter>", "filterColumn 1 0 $FILTER"), ("<scenarios/>", "scenarios 1 0 $SCENARIOS"), ("<dataConsolidate/>", "dataConsolidate 1 0 $CONSOLIDATION"), ("<oleObjects><oleObject/></oleObjects><controls><control/></controls>", "oleObject 1 0 $EMBEDDED\ncontrol 1 0 $CONTROL"),
         ("<extLst><ext $x14><x:sparklineGroups/></ext><ext $x14><x:dataValidations/><x:conditionalFormattings/><x:odd/></ext></extLst>", "x:sparklineGroups 1 0 $SPARKLINES\nx:dataValidations 1 0 $VALIDATION\nx:conditionalFormattings 1 0 $CONDITIONAL\nx:odd 1 0 $UNREAD_ELEMENT"),
@@ -210,7 +214,7 @@ test "the elements of the workbook are named one by one" {
     let more = "<functionGroups/><externalReferences/><calcPr calcId=\"1\"/><oleSize ref=\"A1\"/><customWorkbookViews/><pivotCaches/><smartTagPr/><smartTagTypes/><webPublishing/><fileRecoveryPr/><webPublishObjects/><extLst><ext uri=\"a\" xmlns:x=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x:workbookPr/></ext></extLst>"
     std.r#test.assert_eq_str("known", unread_in_book(known, more)?, "")
     for (after, want) in [
-        ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\">1</definedName></definedNames>", "definedName 2 9 $DEFINED_NAME"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
+        ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\" comment=\"abc\" localSheetId=\"9\">1</definedName></definedNames>", "definedName 1 3 $NAME_COMMENT\ndefinedName 1 0 $NO_NAME_SHEET"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
         ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
     ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
 }

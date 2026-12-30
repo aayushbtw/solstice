@@ -1,0 +1,231 @@
+namespace solstice.excel
+
+const FORMATS: str = "<numFmts><numFmt numFmtId=\"164\" formatCode=\"0&quot; kg&quot;\"/><numFmt numFmtId=\"165\" formatCode=\"GENERAL\"/></numFmts><cellXfs><xf/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/><xf numFmtId=\"14\"/><xf numFmtId=\"27\"/><xf numFmtId=\"300\"/></cellXfs>"
+
+/// What `read` prints for the file with these arguments.
+fn text_of_file(parts: Vec<solstice.testdata.Part>, args: Vec<str>) -> str fails { solstice.Fault, solstice.BadArguments, zip.Error } {
+    let file = opened(parts)?
+    let blocks = Blocks.new(file)?
+    let passages: Vec<solstice.Passage> = []
+    while blocks.next(file)? is .Some(p) { passages.push(p) }
+    solstice.text_with(solstice.Invented { format: .Excel, survey: survey(file)?, passages }, args)?
+}
+
+/// The same without the lines about the whole file.
+fn body_of(parts: Vec<solstice.testdata.Part>, args: Vec<str>) -> str fails { solstice.Fault, solstice.BadArguments, zip.Error } {
+    let out = ""
+    for l in text_of_file(parts, args)?.lines() {
+        if !l.starts_with("<!-- solstice") && !l.starts_with("<!-- the file holds") && !l.starts_with("<!-- not checked") { out.push("$l\n") }
+    }
+    out
+}
+
+/// The lines below the grid of a file, which name its lists.
+fn lists_of(parts: Vec<solstice.testdata.Part>, args: Vec<str>) -> str fails { solstice.Fault, solstice.BadArguments, zip.Error } {
+    std.text.join([l.clone() for l in body_of(parts, args)?.lines() if !l.starts_with("|") && !l.starts_with("<!-- sheet") && !l.starts_with("<!-- formulas")], "\n")
+}
+
+fn one_sheet(body: str) -> Vec<solstice.testdata.Part> { workbook([page(body)], "", "", [("styles", "styles.xml", root("styleSheet", FORMATS))]) }
+
+fn named_in_sheet(parts: Vec<solstice.testdata.Part>) -> str fails { solstice.Fault, zip.Error } { unread(opened(parts)?, "xl/worksheets/s0.xml")? }
+
+fn name_xml(name: str, text: str, more: str) -> str { "<definedName name=\"$name\" $more>$text</definedName>" }
+
+/// The rows with these numbers, with a 1 in column A.
+fn number_rows(numbers: Vec<u64>) -> str { rows(std.text.join(["<row r=\"$n\"><c r=\"A$n\"><v>1</v></c></row>" for n in numbers], "")) }
+
+fn outside(id: str, target: str) -> str { "<Relationship Id=\"$id\" Type=\"${solstice.REL}/hyperlink\" Target=\"$target\" TargetMode=\"External\"/>" }
+
+/// A sheet with one of each kind, and a second one that a name is about.
+fn full_book() -> Vec<solstice.testdata.Part> {
+    let cells = rows("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>Kite</v></c><c r=\"B1\" t=\"str\"><v>Weight</v></c></row><row r=\"2\" hidden=\"1\"><c r=\"A2\" t=\"str\"><v>Delta</v></c><c r=\"B2\" s=\"2\"><v>3</v></c></row><row r=\"3\"><c r=\"B3\" s=\"2\"><v>4</v></c></row>")
+    let first = Page { name: "Kites", body: "<cols><col min=\"3\" max=\"4\" hidden=\"1\"/></cols>$cells<mergeCells><mergeCell ref=\"A2:A3\"/></mergeCells><hyperlinks><hyperlink ref=\"A2\" r:id=\"web\"/></hyperlinks><headerFooter><oddHeader>Kites of &amp;D</oddHeader></headerFooter><tableParts><tablePart r:id=\"t\"/></tableParts>", extra: "${outside("web", "https://example.com/kites")}${solstice.link("t", "table", "../tables/table1.xml")}" }
+    let names = "<definedNames>${name_xml("Limit", "Kites!$$B$$3", "")}${name_xml("Rate", "0.2", "")}</definedNames>"
+    let table = root("table", "<tableColumns><tableColumn name=\"Kite\"/><tableColumn name=\"Weight\"/></tableColumns>").replace("<table ", "<table displayName=\"KiteList\" ref=\"A1:B3\" ")
+    workbook([first, Page { name: "Wind", body: number_rows([1]) }], "", names, [("styles", "styles.xml", root("styleSheet", FORMATS)), ("", "tables/table1.xml", table)])
+}
+
+test "a sheet prints each kind of list, also in a Strict file" {
+    let want = """
+        <!-- sheet Kites, A1:B3 -->
+        | | A | B |
+        | --- | --- | --- |
+        | 1 | Kite | Weight |
+        | 2 | Delta | 3 |
+        | 3 | | 4 |
+        <!-- page header, center, all pages -->
+        Kites of  <!-- field DATE -->
+        <!-- number formats: B2:B3 0" kg" -->
+        <!-- merged: A2:A3 -->
+        <!-- hidden: C:D; 2:2 -->
+        <!-- names: Limit B3 -->
+        <!-- tables: KiteList A1:B3 -->
+        <!-- links: A2 https://example.com/kites -->
+        <!-- sheet Wind, A1 -->
+        | | A |
+        | --- | --- |
+        | 1 | 1 |
+        <!-- names: Rate =0.2 -->
+
+        """
+    std.r#test.assert_eq_str("Transitional", body_of(full_book(), [])?, want)
+    std.r#test.assert_eq_str("Strict", body_of(solstice.strict_parts(full_book()), [])?, want)
+    let text = text_of_file(full_book(), [])?
+    std.r#test.assert_msg(text.contains("<!-- the file holds: 1 hidden row, 2 hidden columns -->"), text)
+    std.r#test.assert_msg(!text.contains("table1.xml") && !text.contains("not checked: xl/workbook.xml") && !text.contains("not checked: xl/worksheets"), text)
+    let json = text_of_file(full_book(), ["--json"])?
+    let _ = std.json.Value.parse(json)?
+    std.r#test.assert_eq_str("JSON", std.text.join([l.clone() for l in solstice.block_lines(json) if !l.starts_with("{\"at\"")], "\n"), """
+        {"type": "header", "pages": "center, all pages"}
+        {"type": "paragraph", "text": "Kites of ", "fields": [{"code": "DATE"}], "edit": false}
+        {"type": "number_formats", "on": "Kites", "items": [{"range": "B2:B3", "value": "0\\" kg\\""}], "edit": false}
+        {"type": "merged", "on": "Kites", "items": [{"range": "A2:A3"}], "edit": false}
+        {"type": "hidden", "on": "Kites", "items": [{"range": "C:D"}, {"range": "2:2"}], "edit": false}
+        {"type": "names", "on": "Kites", "items": [{"name": "Limit", "range": "B3"}], "edit": false}
+        {"type": "tables", "on": "Kites", "items": [{"name": "KiteList", "range": "A1:B3"}], "edit": false}
+        {"type": "links", "on": "Kites", "items": [{"range": "A2", "value": "https://example.com/kites"}], "edit": false}
+        {"type": "names", "items": [{"name": "Rate", "value": "=0.2"}], "edit": false}
+        """.trim())
+    std.r#test.assert_eq_str("one cell", body_of(full_book(), ["--only", "Kites!B3"])?, "<!-- sheet Kites, A1:B3, row 3 -->\n| | B |\n| --- | --- |\n| 3 | 4 |\n<!-- number formats: B3 0\" kg\" -->\n<!-- names: Limit B3 -->\n<!-- tables: KiteList A1:B3 -->\n")
+}
+
+test "an item over several rows is listed after a cut and with any of its rows" {
+    let parts = one_sheet("${number_rows([n for n in 1u64..=40])}<mergeCells><mergeCell ref=\"C3:D30\"/></mergeCells>")
+    let text = text_of_file(parts, ["--limit", "400"])?
+    std.r#test.assert_msg(text.contains("<!-- merged: C3:D30 -->") && text.contains("Continue with --from 'Kites!"), text)
+    for (args, want) in [(["--from", "Kites!20"].to_vec(), "<!-- merged: C3:D30 -->"), (["--only", "Kites!30"], "<!-- merged: C3:D30 -->"), (["--only", "Kites!C9"], "<!-- merged: C3:D30 -->"), (["--from", "Kites!31"], ""), (["--only", "Kites!A9"], ""), (["--only", "Kites!2"], "")] {
+        std.r#test.assert_eq_str(std.text.join(args, " "), lists_of(parts, args)?, want)
+    }
+}
+
+test "what belongs to rows without cells or to no row of the file is printed once" {
+    let some = rows("<row r=\"2\" hidden=\"1\"/><row r=\"3\" hidden=\"1\"><c r=\"A3\"><v>1</v></c></row><row r=\"4\" hidden=\"1\"/><row r=\"5\" ht=\"0\"/><row r=\"9\"><c r=\"A9\"><v>1</v></c></row><row r=\"12\" hidden=\"1\"/>")
+    let parts = one_sheet("$some<mergeCells><mergeCell ref=\"A5:B6\"/><mergeCell ref=\"A8:B9\"/><mergeCell ref=\"C20:C22\"/></mergeCells>")
+    std.r#test.assert_eq_str("Markdown", body_of(parts, [])?, "<!-- sheet Kites, A3:A9 -->\n| | A |\n| --- | --- |\n| 3 | 1 |\n| 9 | 1 |\n<!-- merged: A5:B6; A8:B9; C20:C22 -->\n<!-- hidden: 2:5; 12:12 -->\n")
+    let json = [l.clone() for l in solstice.block_lines(text_of_file(parts, ["--json"])?) if l.starts_with("{\"at\"")]
+    std.r#test.assert_eq_str("JSON", std.text.join(json.slice(1, json.len()), "\n"), "{\"at\": \"Kites!2\", \"cells\": {}}\n{\"at\": \"Kites!3\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!4\", \"cells\": {}}\n{\"at\": \"Kites!5\", \"cells\": {}}\n{\"at\": \"Kites!9\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!12\", \"cells\": {}}\n{\"at\": \"Kites!20\", \"cells\": {}}")
+    std.r#test.assert_eq_str("one row", body_of(parts, ["--only", "Kites!20"])?, "<!-- sheet Kites, A3:A9, row 20 -->\n<!-- merged: C20:C22 -->\n")
+    let late = one_sheet("${rows("<row r=\"2\"><c r=\"B2\"><f t=\"shared\" si=\"0\"/></c></row><row r=\"3\"><c r=\"B3\"><f t=\"shared\" ref=\"B2:B3\" si=\"0\">1</f></c></row>")}<mergeCells><mergeCell ref=\"C2:C2\"/></mergeCells>")
+    std.r#test.assert_eq_str("shared formula", std.text.join([l.clone() for l in solstice.block_lines(text_of_file(late, ["--json"])?) if l.contains("Kites!")], "\n"), "{\"at\": \"Kites!2\", \"cells\": {\"B\": {\"formula\": \"=1\"}}}\n{\"at\": \"Kites!3\", \"cells\": {\"B\": {\"formula\": \"=1\"}}}")
+}
+
+test "rows out of order and repeated rows list their items once" {
+    let parts = one_sheet("${number_rows([7, 3, 3, 5])}<mergeCells><mergeCell ref=\"B3:B7\"/><mergeCell ref=\"B4:C4\"/><mergeCell ref=\"B9:C9\"/></mergeCells>")
+    std.r#test.assert_eq_str("lists", lists_of(parts, [])?, "<!-- merged: B3:B7; B4:C4; B9:C9 -->")
+    std.r#test.assert_eq_str("rows", std.text.join([l.clone() for l in solstice.block_lines(text_of_file(parts, ["--json"])?) if l.contains("Kites!")], "\n"), "{\"at\": \"Kites!4\", \"cells\": {}}\n{\"at\": \"Kites!7\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!3\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!3\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!5\", \"cells\": {\"A\": 1}}\n{\"at\": \"Kites!9\", \"cells\": {}}")
+}
+
+test "a sheet without cells prints what belongs to it" {
+    for (body, names, want) in [
+        ("<cols><col min=\"2\" max=\"2\" hidden=\"1\"/><col min=\"3\" max=\"99999\" width=\"0\"/><col min=\"8\" max=\"9\" hidden=\"1\"/></cols>", "", "<!-- hidden: B:XFD -->"),
+        ("<mergeCells><mergeCell ref=\"B2:C2\"/></mergeCells>", "", "<!-- merged: B2:C2 -->"),
+        ("<cols><col min=\"2\" max=\"2\" hidden=\"1\"/></cols><mergeCells><mergeCell ref=\"A2:C2\"/></mergeCells>", "", "<!-- merged: A2:C2 -->\n<!-- hidden: B:B -->"),
+        ("", name_xml("Price", "Kites!$$C:$$D", ""), "<!-- names: Price C:D -->"), ("", name_xml("Price", "Kites!$$C$$5", ""), "<!-- names: Price C5 -->"),
+        ("<headerFooter><oddFooter>&amp;Rend</oddFooter></headerFooter>", "", "<!-- page footer, right, all pages -->\nend"),
+    ] {
+        std.r#test.assert_eq_str(want, lists_of(workbook([page(body)], "", "<definedNames>$names</definedNames>", []), [])?, want)
+    }
+}
+
+test "a name that is one range of a sheet is listed there, and every other name at the end" {
+    let here: Vec<(str, str, str)> = [("a", "Kites!$$B$$2", "a B2"), ("a", " Kites!B2:$$C$$3 ", "a B2:C3"), ("a", "'Kites'!$$A:$$A", "a A:A"), ("a", "Kites!$$2:$$3", "a 2:3"), ("_xlnm.Print_Area", "Kites!$$A$$1:$$B$$9", "_xlnm.Print_Area A1:B9")]
+    for (name, text, want) in here {
+        let parts = workbook([page(number_rows([1])), Page { name: "Wind", body: number_rows([1]) }], "", "<definedNames>${name_xml(name, text, "")}</definedNames>", [])
+        std.r#test.assert_eq_str(text, body_of(parts, [])?, "<!-- sheet Kites, A1 -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n<!-- names: $want -->\n<!-- sheet Wind, A1 -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n")
+        std.r#test.assert_eq_str(text, unread(opened(parts)?, "xl/workbook.xml")?, "")
+    }
+    for text in ["0.2", "#REF!", "Kites!#REF!", "Kites!$$A$$1,Kites!$$B$$2", "SUM(Kites!$$A$$1)", "Gone!$$A$$1", "Kites:Wind!$$A$$1", "[1]Kites!$$A$$1", "Kites!$$A$$1:$$XFE$$1", "Kites!$$A$$1048577", "$$A$$1", "\"a!b\"", ""] {
+        let parts = workbook([page(number_rows([1])), Page { name: "Wind", body: "" }], "", "<definedNames>${name_xml("a", text, "")}</definedNames>", [])
+        std.r#test.assert_eq_str(text, lists_of(parts, [])?, "<!-- names: a =$text -->")
+        std.r#test.assert_eq_str(text, lists_of(parts, ["--only", "Kites"])?, "")
+    }
+    let sheets: Vec<Page> = [page(number_rows([1])), Page { name: "Wind's log", body: number_rows([1]) }]
+    let names = "${name_xml("Rate", "'Wind''s log'!$$A$$1", "localSheetId=\"0\"")}${name_xml("Rate", "Kites!$$A$$1", "localSheetId=\"1\" hidden=\"1\"")}${name_xml("Tax", "0.2", "localSheetId=\"0\"")}"
+    std.r#test.assert_eq_str("of one sheet", lists_of(workbook(sheets, "", "<definedNames>$names</definedNames>", []), [])?, "<!-- names: 'Wind''s log'!Rate A1 -->\n<!-- names: Kites!Rate A1 -->\n<!-- names: Kites!Tax =0.2 -->")
+}
+
+test "each link prints its address, and one that is not printed is named" {
+    let long = std.text.repeat("x", solstice.word.MAX_LINK_BYTES)
+    let targets = "${outside("web", "https://example.com/a?b=1&amp;c=2")}${solstice.link("in", "hyperlink", "#Wind!A1")}${outside("long", long)}"
+    for (attributes, want, why) in [
+        ("ref=\"A1\" r:id=\"web\"", "A1 https://example.com/a?b=1&c=2", ""), ("ref=\"A1:B2\" r:id=\"web\" location=\"top\"", "A1:B2 https://example.com/a?b=1&c=2#top", ""), ("ref=\"A1\" location=\"Wind!B2\" display=\"x\"", "A1 #Wind!B2", ""), ("ref=\"A1\" r:id=\"in\"", "A1 #Wind!A1", ""),
+        ("ref=\"A1\" location=\"Wind!B2\" tooltip=\"Go\"", "A1 #Wind!B2", LINK_TIP), ("ref=\"A1\" r:id=\"gone\" location=\"top\"", "", NO_ADDRESS), ("ref=\"A1\" r:id=\"long\"", "A1 $long", ""), ("ref=\"A1\" r:id=\"long\" location=\"y\"", "", solstice.word.LONG_REASON), ("ref=\"?\" r:id=\"web\"", "", BAD_RANGE),
+    ] {
+        let parts = workbook([Page { name: "Kites", body: "${number_rows([1])}<hyperlinks><hyperlink $attributes/></hyperlinks>", extra: targets.clone() }], "", "", [])
+        std.r#test.assert_eq_str(attributes, lists_of(parts, [])?, if want == "" { "" } else { "<!-- links: $want -->" })
+        std.r#test.assert_eq_str(attributes, named_in_sheet(parts)?, if why == "" { "" } else { "hyperlink 1 0 $why" })
+    }
+}
+
+test "a HYPERLINK in a formula is a link of its cell when its address is a plain text" {
+    for (formula, want, why) in [
+        ("HYPERLINK(\"https://example.com\",\"x\")", "A1 https://example.com", ""), ("IF(B1,hyperlink( \"#Kites!B2\" ),HYPERLINK(\"a\"\"b\",1))", "A1 #Kites!B2; A1 a\"b", ""),
+        ("HYPERLINK(B1,\"x\")", "", COMPUTED_LINK), ("HYPERLINK(\"https://\"&amp;B1)", "", COMPUTED_LINK), ("HYPERLINK(\"a", "", COMPUTED_LINK), ("HYPERLINK(\"${std.text.repeat("x", solstice.word.MAX_LINK_BYTES + 1)}\")", "", solstice.word.LONG_REASON),
+        ("\"HYPERLINK(B1)\"&amp;'HYPERLINK('!A1&amp;MY.HYPERLINK(B1)", "", ""), ("HYPERLINK(\"\")", "", ""),
+    ] {
+        let parts = one_sheet(rows("<row r=\"1\"><c r=\"A1\"><f>$formula</f><v>1</v></c></row>"))
+        std.r#test.assert_eq_str(formula, lists_of(parts, [])?, if want == "" { "" } else { "<!-- links: $want -->" })
+        std.r#test.assert_eq_str(formula, named_in_sheet(parts)?, if why == "" { "" } else { "f 1 0 $why" })
+    }
+    let shared = one_sheet(rows("<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A2\" si=\"0\">HYPERLINK(\"u\",B1)</f><v>1</v></c></row><row r=\"2\"><c r=\"A2\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>"))
+    std.r#test.assert_eq_str("shared", lists_of(shared, [])?, "<!-- links: A1 u; A2 u -->")
+}
+
+test "page headers and footers print their text without the codes for looks" {
+    let texts = "<oddHeader>&amp;L&amp;\"Arial,Bold\"&amp;12Kites &amp;&amp; wind&amp;C&amp;KFF0000&amp;A&amp;R&amp;K01+045&amp;D &amp;T</oddHeader><oddFooter>loose&amp;Rpage &amp;P of &amp;N\nend</oddFooter><evenHeader>&amp;L&amp;B&amp;I&amp;U&amp;E&amp;S&amp;X&amp;Yeven</evenHeader><evenFooter>&amp;C&amp;B </evenFooter><firstHeader>&amp;C&amp;G&amp;Z&amp;F</firstHeader><firstFooter>&amp;Lodd &amp;q &amp;</firstFooter>"
+    let plain = "<!-- page header, left, all pages -->\nKites & wind\n<!-- page header, center, all pages -->\n<!-- field SHEET -->\n<!-- page header, right, all pages -->\n  <!-- field DATE, field TIME -->\n<!-- page footer, center, all pages -->\nloose\n<!-- page footer, right, all pages -->\npage  of <br>end <!-- field PAGE, field PAGES -->\n<!-- page header, left, even pages, not shown -->\neven\n<!-- page header, center, first page, not shown -->\n<!-- field PICTURE, field PATH, field FILE -->\n<!-- page footer, left, first page, not shown -->\nodd &q &"
+    for (attributes, all, even, first) in [("", "all pages", ", not shown", ", not shown"), ("differentOddEven=\"1\"", "odd pages", "", ", not shown"), ("differentFirst=\"1\"", "all pages but the first", ", not shown", ""), ("differentFirst=\"true\" differentOddEven=\"true\"", "odd pages but the first", "", "")] {
+        let parts = one_sheet("${number_rows([1])}<headerFooter $attributes>$texts</headerFooter>")
+        std.r#test.assert_eq_str(attributes, lists_of(parts, [])?, plain.replace("all pages", all).replace("even pages, not shown", "even pages$even").replace("first page, not shown", "first page$first"))
+        std.r#test.assert_eq_str(attributes, named_in_sheet(parts)?, "")
+    }
+}
+
+test "number formats are listed for numbers, dates and formulas without a value" {
+    for (cells, want, why) in [
+        ("<c s=\"1\"><v>1</v></c><c s=\"1\"/><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\"><v>2</v></c><c s=\"1\"/><c s=\"2\"><v>3</v></c>", "A1:D1 0%; F1 0\" kg\"", ""),
+        ("<c s=\"1\"><v>1</v></c><c t=\"str\"><v>a</v></c><c s=\"1\"><v>2</v></c><c r=\"E1\" s=\"1\"><v>2</v></c>", "A1 0%; C1 0%; E1 0%", ""),
+        ("<c s=\"1\"/><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\" t=\"b\"><v>1</v></c><c s=\"1\" t=\"e\"><v>#N/A</v></c>", "", ""), ("<c><v>1</v></c><c s=\"3\"><v>1</v></c>", "", ""),
+        ("<c s=\"1\"><f>B1</f></c>", "A1 0%", ""), ("<c s=\"4\"><v>46027</v></c><c s=\"4\" t=\"d\"><v>1990-01-02</v></c>", "A1:B1 m/d/yyyy", ""),
+        ("<c s=\"5\"><v>46027</v></c>", "A1 built-in 27", ""), ("<c s=\"6\"><v>1</v></c>", "A1 unknown 300", ""),
+    ] {
+        let parts = one_sheet(rows("<row r=\"1\">$cells</row>"))
+        std.r#test.assert_eq_str(cells, lists_of(parts, [])?, if want == "" { "" } else { "<!-- number formats: $want -->" })
+        std.r#test.assert_eq_str(cells, named_in_sheet(parts)?, why)
+    }
+    let long = root("styleSheet", "<numFmts><numFmt numFmtId=\"164\" formatCode=\"0${std.text.repeat("0", MAX_FORMAT_BYTES)}\"/></numFmts><cellXfs><xf/><xf numFmtId=\"164\"/></cellXfs>")
+    let parts = workbook([page(rows("<row><c s=\"1\"><v>1</v></c><c s=\"1\"/></row>"))], "", "", [("styles", "styles.xml", long)])
+    std.r#test.assert_eq_str("long", "${lists_of(parts, [])?}${named_in_sheet(parts)?}", "c 1 0 $LONG_FORMAT")
+}
+
+test "a table names what its cells do not show" {
+    let table = root("table", "<autoFilter ref=\"A1:B3\"><filterColumn colId=\"0\"/></autoFilter><sortState ref=\"A1\"/><tableColumns><tableColumn name=\"Kite\"><calculatedColumnFormula>A1+1</calculatedColumnFormula></tableColumn><tableColumn name=\"Wind\" totalsRowLabel=\"Sum\"><totalsRowFormula>SUM(A1)</totalsRowFormula></tableColumn></tableColumns><tableStyleInfo/>")
+    let formulas = "calculatedColumnFormula 1 4 $TABLE_FORMULA\ntotalsRowFormula 1 7 $TABLE_FORMULA"
+    for (attributes, want, why) in [
+        ("displayName=\"K\" ref=\"A1:B3\"", "K A1:B3", "filterColumn 1 0 $FILTER\n$formulas"), ("displayName=\"K\" ref=\"A1\" comment=\"abc\" headerRowCount=\"0\"", "K A1", "table 1 3 $TABLE_COMMENT\nfilterColumn 1 0 $FILTER\ntableColumn 2 8 $NO_HEADER\n$formulas"), ("displayName=\"K\" ref=\"x\"", "", "table 1 0 $BAD_RANGE\nfilterColumn 1 0 $FILTER\n$formulas"),
+    ] {
+        let parts = workbook([Page { name: "Kites", body: number_rows([1]), extra: solstice.link("t", "table", "../tables/table1.xml") }], "", "", [("", "tables/table1.xml", table.replace("<table ", "<table $attributes "))])
+        std.r#test.assert_eq_str(attributes, lists_of(parts, [])?, if want == "" { "" } else { "<!-- tables: $want -->" })
+        std.r#test.assert_eq_str(attributes, unread(opened(parts)?, "xl/tables/table1.xml")?, why)
+    }
+    let loose = workbook([page("")], "", "", [("", "tables/table1.xml", table)])
+    std.r#test.assert_msg(unread(opened(loose)?, "xl/tables/table1.xml")?.starts_with("table 1 11 ${solstice.UNREAD_PART}"), "a table that no sheet links to")
+}
+
+/// The last link is over the bound.
+priv fn slow_book(long: str) -> Vec<solstice.testdata.Part> {
+    let links = std.text.repeat("<hyperlink ref=\"C1:C400\" r:id=\"web\"/>", 1_000)
+    workbook([Page { name: "Kites", body: "${number_rows([n for n in 1u64..=400])}<mergeCells><mergeCell ref=\"D2:D400\"/></mergeCells><hyperlinks>$links<hyperlink ref=\"E3:E400\" r:id=\"web\"/></hyperlinks>", extra: outside("web", long) }], "", "", [])
+}
+
+test "a range that would take too long is listed at its first row" {
+    let long = std.text.repeat("x", solstice.word.MAX_LINK_BYTES)
+    std.r#test.assert_eq_str("first row", lists_of(slow_book(long), ["--only", "Kites!E3"])?, "<!-- links: E3:E400 $long -->")
+}
+
+test "a range that would take too long is not listed at its other rows, and the report says so" {
+    let long = std.text.repeat("x", solstice.word.MAX_LINK_BYTES)
+    let parts = slow_book(long)
+    std.r#test.assert_eq_str("last row", lists_of(parts, ["--only", "Kites!C400:E400"])?, "<!-- merged: D2:D400 -->\n<!-- links: C1:C400 $long -->")
+    std.r#test.assert_eq_str("named", named_in_sheet(parts)?, " 0 0 $LISTED_ONCE")
+}

@@ -12,7 +12,10 @@ const UNKNOWN_TYPE: str = "Solstice does not know the type of this cell. It prin
 const MISPLACED_TEXT: str = "This cell holds text that does not fit its type. Solstice prints the text."
 const UNKNOWN_RICH_VALUE: str = "The file does not say what value this error stands for. Solstice prints the error."
 
+/// The places of the counts in `holds`.
 const FORMULAS: u64 = 0
+const HIDDEN_ROW_COUNT: u64 = 2
+const HIDDEN_COLUMN_COUNT: u64 = 3
 
 const UNUSED_TEXT: str = "No printed cell uses this shared text, so Solstice does not print it."
 const UNLISTED_SHEET: str = "The workbook does not list this sheet, so Solstice does not read it."
@@ -132,39 +135,88 @@ priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
     solstice.shared_role(name, root)
 }
 
+/// Which cells of a sheet are printed. The text of a shared formula can come after the cells that use it.
+priv struct SheetScan { formulas: SheetFormulas = SheetFormulas {}, range: Option<Area> = .None, is_used: Vec<bool>, rows: Vec<u64> = [], hidden: Vec<u64> = [], waiting: Vec<(Cell, u64)> = [] }
+
+priv fn SheetScan.new() -> SheetScan { SheetScan { is_used: Vec.filled(MAX_COLUMN + 1, false) } }
+
+priv fn SheetScan.print(mut s: SheetScan, at: Cell) {
+    s.is_used[at.col] = true
+    s.range = .Some(if s.range is .Some(area) { area.with(at) } else { at.area() })
+}
+
+/// `is_blank` says for each cell whether it has no value.
+priv fn SheetScan.learn(mut s: SheetScan, row: StoredRow, is_blank: Vec<bool>) {
+    s.formulas.learn(row)
+    if is_hidden(row.tag, "ht") { s.hidden.push(row.number) }
+    let is_printed = false
+    for i in 0..row.cells.len() {
+        if is_blank[i] {
+            let .Some(f) = row.cells[i].formula else { continue }
+            if !s.formulas.holds(f) {
+                if s.formulas.shared_number(f) is .Some(number) { s.waiting.push((row.cells[i].at, number)) }
+                continue
+            }
+        }
+        s.print(row.cells[i].at)
+        is_printed = true
+    }
+    if is_printed { s.rows.push(row.number) }
+}
+
+/// Comes after the last row.
+priv fn SheetScan.finish(mut s: SheetScan, mut lists: SheetLists) {
+    for (at, number) in std.mem.take(mut s.waiting) {
+        if !s.formulas.has_master(number) { continue }
+        s.print(at)
+        s.rows.push(at.row)
+    }
+    lists.hidden = std.mem.take(mut s.hidden)
+    lists.finish(std.mem.take(mut s.rows))
+}
+
 priv struct WaitingFormula { number: u64, element: str, characters: u64 }
 
 /// Names what `Blocks` leaves out of the rows, and marks the shared texts that they print in `used`.
-priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u64, reader: CellReader, mut used: Vec<bool>) fails { solstice.Fault } {
+priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u64, move lists: SheetLists, reader: CellReader, mut used: Vec<bool>) fails { solstice.Fault } {
     let part = file.package.name(index)
-    let formulas = SheetFormulas {}
+    let scan = SheetScan.new()
     let waiting: Vec<WaitingFormula> = []
     let walker = Walker.open(file.package, index)?
+    walker.lists = lists
     while walker.next_row()? is .Some(row) {
         walker.drain(mut survey, part)
-        let hidden = row_reason(row.tag)
-        if hidden != "" { survey.name(part, solstice.qualified(row.tag.prefix, row.tag.local), 0, hidden) }
-        formulas.learn(row)
-        for c in row.cells {
-            let (content, why) = reader.content(c)
+        let contents = [reader.content(c) for c in row.cells]
+        scan.learn(row, [c.0 is .Nothing for c in contents])
+        for i in 0..contents.len() {
+            let c: view StoredCell = row.cells[i]
+            let (content, why) = contents[i]
             if content is .Shared(text) { used[text] = true }
             if why != "" { survey.name(part, c.element, if content is .Nothing { characters_in(c.value) } else { 0 }, why) }
             if content is .Value(value) && value is .Number(_) {
                 let reason = reader.dates.reason(c.style, reader.is_1904)
                 if reason != "" { survey.name(part, c.element, 0, reason) }
             }
+            if reader.dates.codes.is_long(c.style) && shows_number(content, c.formula is .Some(_)) { survey.name(part, c.element, 0, LONG_FORMAT) }
             if c.formula is .Some(f) {
                 let element = solstice.qualified(f.tag.prefix, f.tag.local)
                 let characters = std.text.char_count(f.text)
-                if formulas.holds(f) { survey.holds[FORMULAS].count += 1 } else if formulas.shared_number(f) is .Some(number) { waiting.push(WaitingFormula { number, element, characters }) } else { survey.name(part, element, characters, NO_FORMULA) }
+                if f.tag.attr(.None, "t") != "dataTable" {
+                    for (_, reason) in formula_links(stored_text(f)) { if reason != "" { survey.name(part, element, 0, reason) } }
+                }
+                if scan.formulas.holds(f) { survey.holds[FORMULAS].count += 1 } else if scan.formulas.shared_number(f) is .Some(number) { waiting.push(WaitingFormula { number, element, characters }) } else { survey.name(part, element, characters, NO_FORMULA) }
             }
         }
     }
     // The text of a shared formula can come after the cells that use it.
     for w in waiting {
-        if formulas.has_master(w.number) { survey.holds[FORMULAS].count += 1 } else { survey.name(part, w.element, w.characters, NO_FORMULA) }
+        if scan.formulas.has_master(w.number) { survey.holds[FORMULAS].count += 1 } else { survey.name(part, w.element, w.characters, NO_FORMULA) }
     }
     walker.drain(mut survey, part)
+    scan.finish(mut walker.lists)
+    survey.holds[HIDDEN_ROW_COUNT].count += walker.lists.hidden.len()
+    for (first, last) in walker.lists.columns { survey.holds[HIDDEN_COLUMN_COUNT].count += last - first + 1 }
+    if walker.lists.is_short { survey.name(part, "", 0, LISTED_ONCE) }
 }
 
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
@@ -180,22 +232,24 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     }
     survey.extent = solstice.extent_of(survey.places.len(), "sheet", "sheets")
     survey.holds = [solstice.Held { one: "formula", many: "formulas", count: 0 }]
-    survey.holds.push(solstice.Held { one: "hidden sheet", many: "hidden sheets", count: hidden })
-    let main = Walker.open(file.package, file.roots[0].index)?
-    let _ = main.next()?
-    main.drain(mut survey, file.main)
+    for (one, many, count) in [("hidden sheet", "hidden sheets", hidden), ("hidden row", "hidden rows", 0), ("hidden column", "hidden columns", 0)] { survey.holds.push(solstice.Held { one: one.clone(), many: many.clone(), count }) }
+    let names = BookNames.read(file, book) { mut w => w.drain(mut survey, file.main) }?
     done.insert(file.roots[0].index)
     let reader = CellReader.read(file, book) { mut w, part => w.drain(mut survey, part) }?
     let used = Vec.filled(reader.texts.ends.len(), false)
     let shared = shared_part(file)?
     if shared is .Some(index) { done.insert(index) }
-    for sheet in book.sheets {
+    for i in 0..book.sheets.len() {
+        let sheet = book.sheets[i].clone()
         let .Some(index) = sheet.index else { continue }
         if sheet.part == "" {
             let is_xml = file.roots.any({ r => r.index == index })
             let (element, characters) = if is_xml { solstice.measure(file.package, index)? } else { ("", 0u64) }
             survey.name(file.package.name(index), element, characters, sheet.why)
-        } else if !done.contains(index) { name_unread(mut survey, file, index, reader, mut used)? }
+        } else if !done.contains(index) {
+            let lists = SheetLists.open(file, sheet, names.take(i)) { mut w, part => if done.insert(part) { w.drain(mut survey, file.package.name(part)) } }?
+            name_unread(mut survey, file, index, lists, reader, mut used)?
+        }
         done.insert(index)
     }
     if shared is .Some(index) {
@@ -207,50 +261,59 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     survey
 }
 
-priv struct OpenSheet { place: solstice.Place, walker: Walker, formulas: SheetFormulas, lists: SheetLists }
+/// `held` is a row that waits for the extra rows above it. `shared_links` are the addresses in each shared formula, because many cells can share a long one.
+priv struct OpenSheet { place: solstice.Place, walker: Walker, formulas: SheetFormulas, lists: SheetLists, held: Option<(u64, solstice.Passage)> = .None, shared_links: std.BTreeMap<(u64, u64), Vec<str>> = std.BTreeMap.new() }
+
+priv fn OpenSheet.links(mut s: OpenSheet, origin: Origin, formula: str) -> Vec<str> {
+    let key: Option<(u64, u64)> = if origin is .Shared { formula: number, master } { .Some((number, master)) } else { .None }
+    if key is .Some(k) && s.shared_links.get_cloned(k) is .Some(known) { return known }
+    let out = [to.clone() for (to, _) in formula_links(formula) if to != ""]
+    if key is .Some(k) { s.shared_links.insert(k, out.clone()) }
+    out
+}
 
 /// The second pass. It keeps one sheet open at a time.
-pub struct Blocks { priv book: Book, priv reader: CellReader, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
+pub struct Blocks { priv book: Book, priv reader: CellReader, priv names: BookNames, priv next_sheet: u64 = 0, priv open: Option<OpenSheet> = .None }
 
 pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } {
     let book = Book.read(file)?
     let reader = CellReader.read(file, book) { mut w, _ => w.left.clear() }?
-    Blocks { book, reader }
+    let names = BookNames.read(file, book) { mut w => w.left.clear() }?
+    Blocks { book, reader, names }
 }
 
-priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, sheet: Sheet, index: u64) -> solstice.Passage fails { solstice.Fault } {
+priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, number: u64, index: u64) -> solstice.Passage fails { solstice.Fault } {
+    let sheet = b.book.sheets[number].clone()
     let place = solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }
-    let formulas = SheetFormulas {}
-    let lists = SheetLists.read(file, sheet)?
-    let range: Option<Area> = .None
-    let is_used = Vec.filled(MAX_COLUMN + 1, false)
-    let waiting: Vec<(Cell, u64)> = []
-    let scan = Walker.open(file.package, index)?
-    while scan.next_row()? is .Some(row) {
-        scan.left.clear()
-        formulas.learn(row)
-        for c in row.cells {
-            if b.reader.content(c).0 is .Nothing {
-                let .Some(f) = c.formula else { continue }
-                if !formulas.holds(f) {
-                    if formulas.shared_number(f) is .Some(number) { waiting.push((c.at, number)) }
-                    continue
-                }
-            }
-            is_used[c.at.col] = true
-            range = .Some(if range is .Some(area) { area.with(c.at) } else { c.at.area() })
-        }
+    let scan = SheetScan.new()
+    let walker = Walker.open(file.package, index)?
+    walker.lists = SheetLists.open(file, sheet, b.names.take(number)) { mut w, _ => w.left.clear() }?
+    while walker.next_row()? is .Some(row) {
+        walker.left.clear()
+        scan.learn(row, [b.reader.content(c).0 is .Nothing for c in row.cells])
     }
-    for (at, number) in waiting {
-        if !formulas.has_master(number) { continue }
-        is_used[at.col] = true
-        range = .Some(if range is .Some(area) { area.with(at) } else { at.area() })
-    }
-    let after = lists.sheet_blocks(place)
+    let lists = std.mem.replace(mut walker.lists, SheetLists {})
+    scan.finish(mut lists)
+    let after = lists.sheet_blocks()
+    let SheetScan { formulas, range, is_used, .. } = scan
     b.open = .Some(OpenSheet { place: place.clone(), walker: Walker.open(file.package, index)?, formulas, lists })
     solstice.Passage {
         block: solstice.Block { at: .Some(place), body: .Sheet { name: sheet.name.clone(), range, is_hidden: sheet.is_hidden, columns: [i for i in 0..is_used.len() if is_used[i]] } },
         after,
+    }
+}
+
+priv fn OpenSheet.passage(mut s: OpenSheet, row: u64, move cells: Vec<(u64, solstice.SheetCell)>, move items: Vec<(solstice.ListKind, solstice.ListItem)>) -> solstice.Passage {
+    let place = solstice.Place { section: s.place.section.clone(), spot: .Grid(.Rows { first: row, last: row }) }
+    solstice.Passage { block: solstice.Block { at: .Some(place), body: .Row(.Values(cells)) }, after: s.lists.row_blocks(row, items) }
+}
+
+/// Whether the number format of the cell says something about it.
+priv fn shows_number(content: Content, has_formula: bool) -> bool {
+    match content {
+        .Value(value) => value is .Number(_) | .Date { .. } | .Time { .. } | .Duration { .. },
+        .Nothing => has_formula,
+        .Shared { .. } => false,
     }
 }
 
@@ -269,6 +332,7 @@ priv fn CellReader.row(r: CellReader, mut sheet: OpenSheet, row: StoredRow) -> O
         fail solstice.Fault { kind: .TooLarge, part: sheet.walker.reader.part.clone(), why: "The texts of row ${row.number} take $size bytes together. The limit is $MAX_ROW_BYTES." }
     }
     let cells: Vec<(u64, solstice.SheetCell)> = []
+    let links: Vec<(solstice.ListKind, solstice.ListItem)> = []
     for i in 0..contents.len() {
         if contents[i] is .Nothing && found[i].origin is .Nowhere { continue }
         let value: Option<solstice.CellValue> = match contents[i] {
@@ -276,30 +340,43 @@ priv fn CellReader.row(r: CellReader, mut sheet: OpenSheet, row: StoredRow) -> O
             .Shared(index) => if r.texts.get(index) is .Some(text) { .Some(.Text(text)) } else { .None },
             .Value(value) => .Some(value.clone()),
         }
-        cells.push((row.cells[i].at.col, solstice.SheetCell { value, ..sheet.formulas.cell(found[i], row.cells[i].at) }))
+        let at = row.cells[i].at
+        let cell = solstice.SheetCell { value, ..sheet.formulas.cell(found[i], at) }
+        for to in sheet.links(found[i].origin, cell.formula) { links.push((solstice.ListKind.Links, solstice.ListItem { range: at.name(), value: to.clone() })) }
+        cells.push((at.col, cell))
     }
     if cells.is_empty() { return .None }
-    let place = solstice.Place { section: sheet.place.section.clone(), spot: .Grid(.Rows { first: row.number, last: row.number }) }
-    let after = sheet.lists.row_blocks(place, row)
-    .Some(solstice.Passage { block: solstice.Block { at: .Some(place), body: .Row(.Values(cells)) }, after })
+    let items = [(solstice.ListKind.NumberFormats, item.clone()) for item in r.dates.codes.runs(row, [shows_number(contents[i], !(found[i].origin is .Nowhere)) for i in 0..contents.len()])]
+    items.append_move(move links)
+    .Some(sheet.passage(row.number, cells, items))
 }
 
+priv fn CellReader.next_passage(r: CellReader, mut sheet: OpenSheet) -> Option<solstice.Passage> fails { solstice.Fault } {
+    while sheet.held is .None {
+        let .Some(row) = sheet.walker.next_row()? else { break }
+        sheet.walker.left.clear()
+        if r.row(mut sheet, row)? is .Some(passage) { sheet.held = .Some((row.number, passage)) }
+    }
+    let before = if sheet.held is .Some((row, _)) { row } else { std.u64.MAX }
+    if sheet.lists.next_extra(before) is .Some(row) { return .Some(sheet.passage(row, [], [])) }
+    if std.mem.replace(mut sheet.held, .None) is .Some((_, passage)) { .Some(passage) } else { .None }
+}
+
+/// The names that belong to no range of a sheet come last.
 pub fn Blocks.next(mut b: Blocks, file: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } {
     while true {
         if std.mem.replace(mut b.open, .None) is .Some(found) {
             let sheet = found
-            let row = sheet.walker.next_row()?
-            sheet.walker.left.clear()
-            if row is .None { continue }
-            let passage: Option<solstice.Passage> = if row is .Some(r) { b.reader.row(mut sheet, r)? } else { .None }
+            let passage = b.reader.next_passage(mut sheet)?
+            if passage is .None { continue }
             b.open = .Some(sheet)
-            if passage is .Some(_) { return passage }
-            continue
+            return passage
         }
-        if b.next_sheet == b.book.sheets.len() { return .None }
-        let sheet = b.book.sheets[b.next_sheet].clone()
+        if b.next_sheet == b.book.sheets.len() { break }
+        let number = b.next_sheet
         b.next_sheet += 1
-        if sheet.part != "" && sheet.index is .Some(index) { return .Some(b.open_sheet(file, sheet, index)?) }
+        if b.book.sheets[number].part != "" && b.book.sheets[number].index is .Some(index) { return .Some(b.open_sheet(file, number, index)?) }
     }
-    .None
+    let items = std.mem.take(mut b.names.others)
+    if items.is_empty() { .None } else { .Some(solstice.Passage { block: solstice.Block { body: .List { kind: .Names, items } } }) }
 }

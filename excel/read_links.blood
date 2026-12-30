@@ -1,0 +1,51 @@
+namespace solstice.excel
+
+const LINK_TIP: str = "Solstice does not read the tips of links."
+const NO_ADDRESS: str = "The file does not have the address of this link."
+const COMPUTED_LINK: str = "This formula works out the address of a link, so Solstice prints only the formula."
+
+/// The address of a `hyperlink`, or why it is not printed. `targets` are the relationships of its sheet.
+fn link_address(tag: solstice.Tag, targets: std.BTreeMap<str, str>) -> (str, str) {
+    let id = tag.attr(.DocumentRelationships, "id").to_owned()
+    let location = tag.attr(.None, "location")
+    let to = if id == "" { "" } else { targets.get_cloned(id) ?? "" }
+    if to == "" && (id != "" || location == "") { return ("", NO_ADDRESS) }
+    if location != "" { to = "$to#$location" }
+    if to.len() > solstice.word.MAX_LINK_BYTES { ("", solstice.word.LONG_REASON) } else { (to, "") }
+}
+
+/// The text that an argument starting at `from` is, or None when it is anything else.
+priv fn plain_argument(text: str, from: u64) -> Option<str> {
+    let at = spaces_end(text, from)
+    if byte_at(text, at) != '"' { return .None }
+    let out = ""
+    while true {
+        let end = (try std.text.find_from(text, "\"", at + 1)).ok()?
+        out.push(text[at + 1..end])
+        at = end + 1
+        if byte_at(text, at) != '"' { break }
+        out.push("\"")
+    }
+    let next = byte_at(text, spaces_end(text, at))
+    if next == ',' || next == ')' { .Some(out) } else { .None }
+}
+
+/// The address of each HYPERLINK in a formula, or "" and why it is not printed.
+fn formula_links(formula: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    while i < formula.len() {
+        if closed_end(formula, i) is .Some(end) {
+            i = end
+            continue
+        }
+        let end = word_end(formula, i)
+        if byte_at(formula, end) == '(' && std.text.eq_ignore_ascii_case(formula[i..end], "HYPERLINK") {
+            if plain_argument(formula, end + 1) is .Some(to) {
+                if to != "" { out.push(if to.len() > solstice.word.MAX_LINK_BYTES { ("", solstice.word.LONG_REASON) } else { (to, "") }) }
+            } else { out.push(("", COMPUTED_LINK)) }
+        }
+        i = std.num.max(end, i + 1)
+    }
+    out
+}

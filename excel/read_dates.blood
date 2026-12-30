@@ -8,12 +8,12 @@ const DAY_SECONDS: u64 = 86_400
 const SAFE_CONVERSION_BOUND: f64 = 3_000_000.0
 
 /// `shown` has one entry for each cell format of the workbook.
-struct DateFormats { shown: Vec<Shown> = [] }
+struct DateFormats { shown: Vec<Shown> = [], codes: FormatCodes = FormatCodes {} }
 
 fn DateFormats.read(opened: solstice.Opened) -> DateFormats fails { solstice.Fault } {
     let .Some(styles) = Styles.read(opened)? else { return DateFormats {} }
     if styles.unsure { return DateFormats {} }
-    DateFormats { shown: [styles.shown(i) for i in 0..styles.formats.len()] }
+    DateFormats { shown: [styles.shown(i) for i in 0..styles.formats.len()], codes: FormatCodes.read(styles) }
 }
 
 priv fn Styles.shown(s: Styles, style: u64) -> Shown {

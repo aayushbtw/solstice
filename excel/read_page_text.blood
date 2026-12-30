@@ -1,0 +1,91 @@
+namespace solstice.excel
+
+/// The left, the center or the right of a page header or footer.
+priv struct PageSection { content: Vec<solstice.Inline> = [], words: str = "" }
+
+priv fn PageSection.end_words(mut s: PageSection) { if s.words != "" { s.content.push(.Text(std.mem.take(mut s.words))) } }
+
+priv fn PageSection.is_empty(s: PageSection) -> bool { s.content.all({ item => if item is .Text(text) { text.trim() == "" } else { false } }) }
+
+priv fn page_field(code: u8) -> str {
+    match code {
+        'P' => "PAGE",
+        'N' => "PAGES",
+        'D' => "DATE",
+        'T' => "TIME",
+        'F' => "FILE",
+        'A' => "SHEET",
+        'Z' => "PATH",
+        'G' => "PICTURE",
+        _ => "",
+    }
+}
+
+/// Where a code that only sets a look ends, or `at` when it is none. `at` is the character after the `&`.
+priv fn look_end(text: str, at: u64) -> u64 {
+    let code = std.text.ascii_upper(byte_at(text, at))
+    if code == '"' { return if std.text.find_byte_from(text, at + 1, { b => b == '"' }) is .Some(end) { end + 1 } else { text.len() } }
+    if std.text.is_ascii_digit(code) { return digits_end(text, at) }
+    if code == 'K' {
+        // A color is `FF0000`, or a color of the theme such as `01+045`.
+        let end = at + 1
+        while end < at + 7 && (std.text.is_ascii_hexdigit(byte_at(text, end)) || byte_at(text, end) == '+' || byte_at(text, end) == '-') { end += 1 }
+        return end
+    }
+    match code {
+        'B' | 'I' | 'U' | 'E' | 'S' | 'X' | 'Y' | 'O' | 'H' => at + 1,
+        _ => at,
+    }
+}
+
+priv fn page_sections(text: str) -> Vec<PageSection> {
+    let out: Vec<PageSection> = [PageSection {}, PageSection {}, PageSection {}]
+    let now: u64 = 1
+    let i: u64 = 0
+    while i < text.len() {
+        let mark = std.text.find_byte_from(text, i, { b => b == '&' }) ?? text.len()
+        out[now].words.push(text[i..mark])
+        if mark + 1 >= text.len() {
+            out[now].words.push(text[mark..])
+            break
+        }
+        i = mark + 2
+        let code = std.text.ascii_upper(text.byte(mark + 1))
+        let field = page_field(code)
+        if field != "" {
+            out[now].end_words()
+            out[now].content.push(.Field { code: field, inside: [] })
+            continue
+        }
+        match code {
+            'L' => now = 0,
+            'C' => now = 1,
+            'R' => now = 2,
+            '&' => out[now].words.push("&"),
+            _ => {
+                i = look_end(text, mark + 1)
+                if i == mark + 1 { out[now].words.push("&") }
+            },
+        }
+    }
+    for n in 0..3 { out[n].end_words() }
+    out
+}
+
+/// The blocks of a page header or footer. `kind` is the name of its element, and `settings` the element around it.
+fn page_blocks(kind: str, settings: solstice.Tag, text: str) -> Vec<solstice.Block> {
+    let has_even = is_true(settings.attr(.None, "differentOddEven"))
+    let has_first = is_true(settings.attr(.None, "differentFirst"))
+    let (pages, is_shown) = if kind.starts_with("even") { ("even pages", has_even) } else if kind.starts_with("first") { ("first page", has_first) } else {
+        ("${if has_even { "odd pages" } else { "all pages" }}${if has_first { " but the first" } else { "" }}", true)
+    }
+    let out: Vec<solstice.Block> = []
+    let sections = page_sections(decoded(text).replace("\r\n", "\n").replace("\r", "\n"))
+    for i in 0..3 {
+        if sections[i].is_empty() { continue }
+        let where = "${["left", "center", "right"][i]}, $pages"
+        out.push(solstice.Block { body: if kind.ends_with("Header") { .Header { pages: where, is_shown } } else { .Footer { pages: where, is_shown } } })
+        out.push(solstice.Block { is_searched: false, body: .Paragraph(solstice.Paragraph { content: sections[i].content.clone() }) })
+    }
+    out
+}

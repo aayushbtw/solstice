@@ -12,7 +12,7 @@ fn relative_formula(formula: str, at: Cell) -> str { Filler { from: at, to: FIRS
 /// Excel counts on from the other edge when a reference moves past the edge of the sheet.
 priv fn shifted(number: u64, from: u64, to: u64, size: u64) -> u64 { (number + size + to - from - 1) % size + 1 }
 
-priv fn column_letters(col: u64) -> str {
+fn column_letters(col: u64) -> str {
     let name = Cell { row: 1, col }.name()
     name[..name.len() - 1].clone()
 }
@@ -33,7 +33,7 @@ priv fn Filler.line(f: Filler, word: str, is_row: bool, number: u64) -> str {
     f.moved(word, if is_row { f.row(number, word.starts_with("$")) } else { f.column(number, word.starts_with("$")) })
 }
 
-priv fn spaces_end(text: str, from: u64) -> u64 {
+fn spaces_end(text: str, from: u64) -> u64 {
     let i = from
     while byte_at(text, i) == ' ' || byte_at(text, i) == '\n' { i += 1 }
     i
@@ -72,7 +72,7 @@ priv fn hidden_prefix(word: str, is_call: bool) -> u64 {
     if parse_cell(word[start..]) is .Some(cell) && cell.fits() { 0 } else { start }
 }
 
-priv fn closed_end(text: str, from: u64) -> Option<u64> {
+fn closed_end(text: str, from: u64) -> Option<u64> {
     let mark = text.byte(from)
     if mark == '[' { return .Some(if bracket_end(text, from) is .Some(end) { end + 1 } else { text.len() }) }
     if mark != '"' && mark != '\'' { return .None }
