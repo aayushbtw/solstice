@@ -630,16 +630,18 @@ priv fn needs_apostrophe(text: str) -> bool {
 /// A whole number of more than 15 digits gets an exponent, because `edit --set` refuses it without one.
 priv fn rounded(digits: str) -> str {
     let max = solstice.excel.MAX_DIGITS
-    if (solstice.excel.significant_digits(digits) ?? 0) <= max { return digits.clone() }
     let start: u64 = if digits.starts_with("-") { 1 } else { 0 }
     let end = std.text.find_byte_from(digits, 0, { b => b == 'e' || b == 'E' }) ?? digits.len()
     let whole_end = solstice.excel.digits_end(digits, start)
     let all: Vec<u8> = [digits.byte(i) for i in start..end if digits.byte(i) != '.']
     let zeros: u64 = 0
-    while all[zeros] == '0' { zeros += 1 }
+    while zeros < all.len() && all[zeros] == '0' { zeros += 1 }
+    let sign = digits[..start].clone()
+    if zeros == all.len() && zeros > max { return "${sign}0" }
+    if all.len() <= zeros + max { return digits.clone() }
     let point = (whole_end - start).to_i64() - zeros.to_i64()
-    let kept = all.slice(zeros, std.num.min(all.len(), zeros + max))
-    if all.len() > zeros + max && all[zeros + max] >= '5' {
+    let kept = all.slice(zeros, zeros + max)
+    if all[zeros + max] >= '5' {
         while !kept.is_empty() && kept[kept.len() - 1] == '9' { kept.truncate(kept.len() - 1) }
         if kept.is_empty() {
             kept.push('1')
@@ -649,7 +651,6 @@ priv fn rounded(digits: str) -> str {
         }
     }
     while kept[kept.len() - 1] == '0' { kept.truncate(kept.len() - 1) }
-    let sign = digits[..start].clone()
     let text = std.text.from_utf8_lossy(kept)
     let exponent = digits[end..].clone()
     if point <= 0 { return "${sign}0.${std.text.repeat("0", (-point).to_u64())}$text$exponent" }

@@ -34,11 +34,17 @@ fn Styles.read(opened: solstice.Opened) -> Option<Styles> fails { solstice.Fault
     .Some(out)
 }
 
-/// Whether a number format code shows the day, month or year of a positive number. An `m` next to hours or seconds is minutes.
-fn shows_date(code: str) -> bool {
-    let lower = std.text.ascii_lower_str(code).replace("am/pm", "").replace("a/p", "")
+/// What a number format code shows for a positive number. `Date` has a day, month or year. `Maybe` depends on a condition, or has only a weekday, an era or a year of one.
+@derive(Copy, Eq)
+enum Shown { Number, Date, Time, Maybe }
+
+/// An `m` next to hours or seconds is minutes.
+fn shown_by(code: str) -> Shown {
+    let lower = std.text.ascii_lower_str(code).replace("am/pm", "").replace("a/p", "").replace("general", "")
     let month = false
+    let era = false
     let time = false
+    let has_condition = false
     let i: u64 = 0
     while i < lower.len() {
         match lower.byte(i) {
@@ -49,19 +55,33 @@ fn shows_date(code: str) -> bool {
                 let end = std.text.find_from(lower, "]", i + 1) ?? lower.len()
                 if end > i + 1 && lower[i + 1..end].clone().replace("h", "").replace("m", "").replace("s", "") == "" { time = true }
                 // A condition such as `[<100]` can send the date to another section.
-                if end > i + 1 && "<>=".contains(lower[i + 1..i + 2]) { return false }
+                if end > i + 1 && "<>=".contains(lower[i + 1..i + 2]) { has_condition = true }
                 i = end
             },
-            'y' | 'd' => return true,
+            'y' | 'd' => return if has_condition { .Maybe } else { .Date },
             'm' => month = true,
             'h' | 's' => time = true,
-            ';' => break,
+            // Weekdays, eras and Buddhist years in East Asian and Thai formats. The `E+` of an exponent is none.
+            'a' | 'b' | 'g' | 'r' => era = true,
+            'e' => if i + 1 == lower.len() || lower.byte(i + 1) != '+' && lower.byte(i + 1) != '-' { era = true },
+            ';' => if !has_condition { break },
             _ => {},
         }
         i += 1
     }
-    month && !time
+    if !month && !time { if era { .Maybe } else { .Number } } else if has_condition { .Maybe } else if time { .Time } else { .Date }
 }
+
+/// The formats that have a number but no code in the file. 27 to 36 and 50 to 58 are dates or times in some languages.
+fn shown_by_id(id: u64) -> Shown {
+    match id {
+        18 | 19 | 20 | 21 | 32 | 33 | 34 | 35 | 45 | 46 | 47 | 55 | 56 => .Time,
+        _ if id >= 14 && id <= 22 || id >= 27 && id <= 36 || id >= 50 && id <= 58 => .Date,
+        _ => .Number,
+    }
+}
+
+fn shows_date(code: str) -> bool { shown_by(code) is .Date }
 
 fn Styles.look(s: Styles, style: u64) -> Look {
     if s.unsure || style >= s.formats.len() { return .Missing }
@@ -71,8 +91,7 @@ fn Styles.look(s: Styles, style: u64) -> Look {
     }
     match id {
         0 => .General,
-        // 32 to 35, 55 and 56 are times in some languages.
-        _ if id >= 14 && id <= 17 || id == 22 || id >= 27 && id <= 31 || id == 36 || id >= 50 && id <= 54 || id == 57 || id == 58 => .Date,
+        _ if shown_by_id(id) is .Date => .Date,
         _ => .Other("with id $id"),
     }
 }

@@ -1,0 +1,297 @@
+namespace solstice.excel
+
+const UNREAD_ELEMENT: str = "Solstice does not read this element yet."
+const COPY: str = "This is a copy for older programs, which Solstice does not read."
+const LOOSE_TEXT: str = "Solstice does not read text in this place."
+const OTHER_VALUE: str = "The cell holds another value too, which Solstice reads instead."
+const BAD_ROW_NUMBER: str = "The number of this row is not valid, so Solstice worked out its place."
+const ROW_ORDER: str = "This row does not come after the row before it. Solstice prints the rows in the order of the file."
+const BEYOND: str = "This is beyond XFD1048576, the last cell of a sheet, so Solstice left it out."
+const BAD_REFERENCE: str = "The reference of this cell is not valid, so Solstice counted its column from the cell before it."
+const OTHER_ROW: str = "The reference of this cell names another row than the row that holds it. Solstice keeps the cell in the row that holds it."
+const SAME_CELL: str = "A later cell of the row has the same place, so Solstice left this one out."
+
+/// What a reader does with an element. The `reason` of `NoContent` is for when it holds text after all.
+enum ElementRole { Read, Enter, NoContent { reason: str = UNREAD_ELEMENT }, Named { reason: str } }
+
+/// An element that was not read with all that it holds, or a row or cell with a place that is not right.
+struct Leftover { element: str, characters: u64, reason: str }
+
+struct Walker { reader: solstice.Reader, left: Vec<Leftover> = [], row: u64 = 0 }
+
+@derive(Copy)
+enum Step { Read, Enter, Skipped }
+
+fn Walker.open(package: solstice.Package, index: u64) -> Walker fails { solstice.Fault } {
+    let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
+    while !(reader.next()? is .Open) {}
+    Walker { reader }
+}
+
+fn Walker.drain(mut w: Walker, mut survey: solstice.Survey, part: str) {
+    for l in w.left { survey.name(part, l.element, l.characters, l.reason) }
+    w.left.clear()
+}
+
+priv fn name_of(tag: solstice.Tag) -> str { solstice.qualified(tag.prefix, tag.local) }
+
+priv fn Walker.leave(mut w: Walker, element: str, characters: u64, reason: str) { w.left.push(Leftover { element: element.clone(), characters, reason: reason.clone() }) }
+
+priv fn Walker.skip(mut w: Walker, reason: str) fails { solstice.Fault } {
+    let element = name_of(w.reader.tag())
+    let characters = w.reader.skip_element()?
+    w.leave(element, characters, reason)
+}
+
+/// Goes to the next child of the open element, or to the end of that element. Then it returns false.
+priv fn Walker.child(mut w: Walker) -> bool fails { solstice.Fault } {
+    let characters: u64 = 0
+    let has_words = false
+    let is_open = false
+    while true {
+        match w.reader.next()? {
+            .Text { text } => {
+                characters += std.text.char_count(text)
+                if !std.bytes.trim_ascii(text).is_empty() { has_words = true }
+            },
+            .Open => {
+                is_open = true
+                break
+            },
+            .Close | .End => break,
+        }
+    }
+    if has_words && w.reader.parent(if is_open { 1 } else { 0 }) is .Some(tag) { w.leave(name_of(tag), characters, LOOSE_TEXT) }
+    is_open
+}
+
+/// The text of the element that just opened, up to its end.
+priv fn Walker.text(mut w: Walker) -> str fails { solstice.Fault } {
+    let out = ""
+    while true {
+        match w.reader.next()? {
+            .Text { text } => out.push(text),
+            .Open => w.skip(UNREAD_ELEMENT)?,
+            .Close | .End => break,
+        }
+    }
+    out
+}
+
+priv fn page_role(tag: solstice.Tag) -> ElementRole {
+    match tag.local {
+        "sheetData" | "autoFilter" | "tableParts" | "extLst" => .Enter,
+        "dimension" | "sheetPr" | "sheetViews" | "sheetFormatPr" | "pageMargins" | "pageSetup" | "printOptions" | "phoneticPr" | "ignoredErrors" | "rowBreaks" | "colBreaks" | "sortState" => .NoContent {},
+        "sheetCalcPr" | "sheetProtection" | "protectedRanges" | "customSheetViews" | "cellWatches" | "customProperties" | "webPublishItems" => .NoContent {},
+        // These only link to a part, which is named itself.
+        "drawing" | "legacyDrawing" | "legacyDrawingHF" | "drawingHF" | "picture" => .NoContent {},
+        _ => .Named(UNREAD_ELEMENT),
+    }
+}
+
+priv fn book_role(tag: solstice.Tag) -> ElementRole {
+    if tag.space is .Other | .Excel15 && (tag.local == "absPath" || tag.local == "revisionPtr") { return .NoContent {} }
+    if !(tag.space is .Excel) { return .Named(UNREAD_ELEMENT) }
+    match tag.local {
+        "sheets" | "extLst" => .Enter,
+        "workbookPr" => book_settings_role(tag),
+        "fileVersion" | "bookViews" | "workbookProtection" | "webPublishing" | "webPublishObjects" | "fileRecoveryPr" | "functionGroups" | "oleSize" | "fileSharing" | "customWorkbookViews" | "smartTagPr" | "smartTagTypes" => .NoContent {},
+        // These only link to parts, which are named themselves.
+        "pivotCaches" | "externalReferences" => .NoContent {},
+        _ => .Named(UNREAD_ELEMENT),
+    }
+}
+
+/// The lists of slicers and timelines only link to parts, which are named themselves.
+priv fn extension_role(tag: solstice.Tag) -> ElementRole {
+    let known: Vec<str> = match tag.space {
+        .Excel14 => ["workbookPr", "slicerList", "slicerCaches", "pivotCaches", "ignoredErrors"],
+        .Excel15 => ["workbookPr", "slicerCaches", "timelineRefs", "timelineCacheRefs", "timelineCachePivotCaches", "pivotCaches"],
+        .Other => ["PLV", "ArchID", "calcFeatures", "extCalcPr", "version"],
+        _ => [],
+    }
+    if known.contains(tag.local) { .NoContent {} } else { .Named(UNREAD_ELEMENT) }
+}
+
+/// `parent` is the element around `tag`, without the `mc:AlternateContent` between them.
+priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
+    if parent.space is .Excel {
+        match parent.local {
+            "si" | "is" | "r" | "rPr" => return text_role(parent, tag),
+            "sheetData" => return if tag.named(.Excel, "row") { .Read } else { .Named(UNREAD_ELEMENT) },
+            "ext" => if list_role(parent, tag) is .Some(role) { return role } else { return extension_role(tag) },
+            _ => {},
+        }
+    }
+    if tag.space is .Compatibility && (tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback") { return .Enter }
+    if list_role(parent, tag) is .Some(role) { return role }
+    if !(parent.space is .Excel) { return .Named(UNREAD_ELEMENT) }
+    match parent.local {
+        "workbook" => if tag.named(.Excel, "calcPr") { calculation_role(tag) } else { book_role(tag) },
+        _ if !(tag.space is .Excel) => .Named(UNREAD_ELEMENT),
+        "worksheet" => page_role(tag),
+        "extLst" if tag.local == "ext" => .Enter,
+        "sst" if tag.local == "si" => .Read,
+        "sheets" if tag.local == "sheet" => .NoContent {},
+        "tableParts" if tag.local == "tablePart" => .NoContent {},
+        "autoFilter" if tag.local == "sortState" => .NoContent {},
+        _ => if tag.local == "extLst" { .Enter } else { .Named(UNREAD_ELEMENT) },
+    }
+}
+
+priv fn Walker.role(w: Walker) -> ElementRole {
+    let up: u64 = 1
+    while w.reader.parent(up) is .Some(tag) && tag.space is .Compatibility { up += 1 }
+    if w.reader.parent(up) is .Some(parent) { role_of(parent, w.reader.tag()) } else { .Named(UNREAD_ELEMENT) }
+}
+
+/// Decides about the element that just opened. At `Skipped` the reader is at its end.
+priv fn Walker.visit(mut w: Walker) -> Step fails { solstice.Fault } {
+    let role = w.role()
+    if w.reader.repeats() && role is .Read | .Named(_) { role = .Named(COPY) }
+    match role {
+        .Read => return .Read,
+        .Enter => return .Enter,
+        .Named(reason) => w.skip(reason)?,
+        .NoContent(reason) => {
+            let element = name_of(w.reader.tag())
+            let characters = w.reader.skip_element()?
+            if characters > 0 { w.leave(element, characters, reason) }
+        },
+    }
+    .Skipped
+}
+
+/// Goes to the next element that the caller must read up to its end. False at the end of the part.
+fn Walker.next(mut w: Walker) -> bool fails { solstice.Fault } {
+    while true {
+        if w.child()? {
+            if w.visit()? is .Read { return true }
+        } else if w.reader.depth() <= 1 { return false }
+    }
+    false
+}
+
+/// The text of the open `si` or `is` with all its runs.
+fn Walker.runs(mut w: Walker) -> str fails { solstice.Fault } {
+    let out = ""
+    while w.child()? {
+        match w.visit()? {
+            .Read => out.push(decoded(w.text()?)),
+            .Enter => out.push(w.runs()?),
+            .Skipped => {},
+        }
+    }
+    out
+}
+
+struct StoredFormula { tag: solstice.Tag, text: str }
+
+/// `kind` is the `t` of the cell and `value` the text of its `v`. `value_metadata` counts from 1, and 0 stands for one that is no number.
+/// At most one of `value` and `inline` is there.
+struct StoredCell {
+    at: Cell
+    element: str
+    kind: str
+    style: u64
+    value_metadata: Option<u64>
+    value: Option<str> = .None
+    inline: Option<str> = .None
+    formula: Option<StoredFormula> = .None
+}
+
+/// The columns of `cells` ascend.
+struct StoredRow { number: u64, tag: solstice.Tag, cells: Vec<StoredCell> }
+
+fn characters_in(text: Option<str>) -> u64 { if text is .Some(t) { std.text.char_count(t) } else { 0 } }
+
+fn StoredCell.characters(c: StoredCell) -> u64 {
+    characters_in(c.value) + characters_in(c.inline) + (if c.formula is .Some(f) { std.text.char_count(f.text) } else { 0 })
+}
+
+/// Reads the cell that just opened. Its place is not known yet, so `at` is empty and the reference comes beside it.
+priv fn Walker.cell(mut w: Walker) -> (str, StoredCell) fails { solstice.Fault } {
+    let tag = w.reader.tag()
+    let reference = tag.attr(.None, "r").to_owned()
+    let metadata = tag.attr(.None, "vm")
+    let c = StoredCell {
+        at: Cell { row: 0, col: 0 }, element: name_of(tag), kind: tag.attr(.None, "t").to_owned(), style: number_of(tag, "s") ?? 0,
+        value_metadata: if metadata == "" { .None } else { .Some(number_of(tag, "vm") ?? 0) },
+    }
+    while w.child()? {
+        let tag = w.reader.tag()
+        if tag.named(.Excel, "v") && c.value is .None { c.value = .Some(w.text()?) } else if tag.named(.Excel, "is") && c.inline is .None { c.inline = .Some(w.runs()?) } else if tag.named(.Excel, "f") && c.formula is .None {
+            let tag = w.reader.tag().to_owned()
+            c.formula = .Some(StoredFormula { tag, text: w.text()? })
+        } else { w.skip(UNREAD_ELEMENT)? }
+    }
+    if c.value is .Some(_) && c.inline is .Some(_) {
+        let prefix = w.reader.tag().prefix.clone()
+        if c.kind == "inlineStr" {
+            w.leave(solstice.qualified(prefix, "v"), characters_in(c.value), OTHER_VALUE)
+            c.value = .None
+        } else {
+            w.leave(solstice.qualified(prefix, "is"), characters_in(c.inline), OTHER_VALUE)
+            c.inline = .None
+        }
+    }
+    (reference, c)
+}
+
+priv fn Walker.place(mut w: Walker, row: u64, move found: Vec<(str, StoredCell)>) -> Vec<StoredCell> {
+    let cells: Vec<StoredCell> = []
+    let last: u64 = 0
+    for (reference, cell) in move found {
+        let c = cell
+        let at = Cell { row, col: last + 1 }
+        if parse_cell(reference) is .Some(named) {
+            at.col = named.col
+            if named.row != row { w.leave(c.element, 0, OTHER_ROW) }
+        } else if reference != "" { w.leave(c.element, 0, BAD_REFERENCE) }
+        if !at.fits() {
+            w.leave(c.element, c.characters(), BEYOND)
+            continue
+        }
+        last = at.col
+        c.at = at
+        let i = if cells.is_empty() || cells[cells.len() - 1].at.col < at.col { cells.len() } else { std.slice.partition_point(cells, { x => x.at.col < at.col }) }
+        if i < cells.len() && cells[i].at.col == at.col {
+            w.leave(cells[i].element, cells[i].characters(), SAME_CELL)
+            cells[i] = c
+        } else { cells.insert(i, c) ?? () }
+    }
+    cells
+}
+
+/// The next row of a worksheet, also when it has no cells.
+fn Walker.next_row(mut w: Walker) -> Option<StoredRow> fails { solstice.Fault } {
+    while w.next()? {
+        let tag = w.reader.tag().to_owned()
+        let found: Vec<(str, StoredCell)> = []
+        while w.child()? {
+            if w.reader.tag().named(.Excel, "c") { found.push(w.cell()?) } else { w.skip(UNREAD_ELEMENT)? }
+        }
+        let element = name_of(tag)
+        let number = number_of(tag, "r") ?? 0
+        if number == 0 {
+            if tag.attr(.None, "r") != "" { w.leave(element, 0, BAD_ROW_NUMBER) }
+            number = w.row + 1
+            for (reference, _) in found {
+                if parse_cell(reference) is .Some(named) {
+                    number = named.row
+                    break
+                }
+            }
+        }
+        if number > MAX_ROW {
+            let characters: u64 = 0
+            for (_, c) in found { characters += c.characters() }
+            w.leave(element, characters, BEYOND)
+            continue
+        }
+        if number <= w.row { w.leave(element, 0, ROW_ORDER) }
+        w.row = number
+        return .Some(StoredRow { number, tag, cells: w.place(number, found) })
+    }
+    .None
+}

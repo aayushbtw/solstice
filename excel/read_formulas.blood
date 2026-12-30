@@ -1,0 +1,20 @@
+namespace solstice.excel
+
+const FORMULA: str = "Solstice does not read formulas yet."
+const NOT_COMPUTED: str = "Solstice does not read formulas yet, and the file holds no value for this one, so its cell is left out."
+const OLD_VALUES: str = "The file asks for a new calculation of every formula, so the values that it stores can be old."
+
+/// What the formulas of one sheet need to print.
+struct SheetFormulas {}
+
+fn SheetFormulas.read(_: solstice.Opened, _: Sheet) -> SheetFormulas fails { solstice.Fault } { SheetFormulas {} }
+
+/// The formula of a cell with its `=`, or "".
+fn SheetFormulas.text(_: SheetFormulas, _: StoredCell) -> str { "" }
+
+/// The blocks under a row that list its formulas.
+fn SheetFormulas.blocks(_: SheetFormulas, _: solstice.Place, _: StoredRow) -> Vec<solstice.Block> { [] }
+
+fn formula_reason(_: StoredFormula, has_value: bool) -> str { if has_value { FORMULA } else { NOT_COMPUTED } }
+
+fn calculation_role(tag: solstice.Tag) -> ElementRole { if is_true(tag.attr(.None, "fullCalcOnLoad")) { .Named(OLD_VALUES) } else { .NoContent {} } }

@@ -21,20 +21,31 @@ const WORD_JSON: str = """
     """
 
 const EXCEL_TEXT: str = """
-    <!-- solstice read plan.xlsx: Excel workbook, none of 4 sheets -->
+    <!-- solstice read plan.xlsx: Excel workbook, all of 4 sheets -->
     <!-- the file holds: 2 hidden sheets -->
     <!-- not checked: xl/workbook.xml: The file has no part for the sheet "Gone". -->
-    <!-- not checked: xl/workbook.xml: workbook, 1 time: Solstice does not read this part yet. -->
-    <!-- not checked: xl/worksheets/sheet1.xml: worksheet, 1 time, 4 characters: Solstice does not read the cells of Excel files yet. -->
-    <!-- not checked: xl/chartsheets/sheet1.xml: chartsheet, 1 time: Solstice does not read this part yet. -->
+    <!-- not checked: xl/chartsheets/sheet1.xml: chartsheet, 1 time: "Old prices" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet. -->
+    <!-- sheet Costs, A1 -->
+    | | A |
+    | --- | --- |
+    | 1 | 1234 |
+    <!-- sheet Again, A1 -->
+    | | A |
+    | --- | --- |
+    | 1 | 1234 |
 
     """
 
 const EXCEL_JSON: str = """
     {"schema": 1, "file": "plan.xlsx", "exit": 0, "format": "excel",
-    "places": ["Costs", "'Old prices'", "Gone", "Again"], "shown": [], "next": "", "holds": {"hidden_sheets": 2},
-    "blocks": [],
-    "problems": [], "not_checked": [{"part": "xl/workbook.xml", "reason": "The file has no part for the sheet \\"Gone\\"."}, {"part": "xl/workbook.xml", "element": "workbook", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "xl/worksheets/sheet1.xml", "element": "worksheet", "count": 1, "characters": 4, "reason": "Solstice does not read the cells of Excel files yet."}, {"part": "xl/chartsheets/sheet1.xml", "element": "chartsheet", "count": 1, "reason": "Solstice does not read this part yet."}]}
+    "places": ["Costs", "'Old prices'", "Gone", "Again"], "shown": ["Costs", "'Old prices'", "Gone", "Again"], "next": "", "holds": {"hidden_sheets": 2},
+    "blocks": [
+    {"at": "Costs", "type": "sheet", "name": "Costs", "range": "A1"},
+    {"at": "Costs!1", "cells": {"A": 1234}},
+    {"at": "Again", "type": "sheet", "name": "Again", "range": "A1"},
+    {"at": "Again!1", "cells": {"A": 1234}}
+    ],
+    "problems": [], "not_checked": [{"part": "xl/workbook.xml", "reason": "The file has no part for the sheet \\"Gone\\"."}, {"part": "xl/chartsheets/sheet1.xml", "element": "chartsheet", "count": 1, "reason": "\\"Old prices\\" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet."}]}
 
     """
 
@@ -144,7 +155,7 @@ test "each format prints its extent, what it holds and what was not read" {
 test "the content tells the format, whatever the name, the content type or the dialect" {
     for (parts, usual, others, title) in [
         (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, none of p1 to p5"),
-        (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, none of 4 sheets"),
+        (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, all of 4 sheets"),
         (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, none of 3 slides"),
     ] {
         let want = read_data("wrong.txt", zipped(parts)?, false, 0)?
@@ -186,7 +197,7 @@ test "the content that a format cannot read yet has its own reason" {
     let powerpoint = read_parts(powerpoint_with([], [xml_part("ppt/notesSlides/notesSlide1.xml", "p:notes", ""), xml_part("ppt/slideMasters/slideMaster1.xml", "p:sldMaster", "")]))?
     let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", ""), xml_part("word/footer1.xml", "w:ftr", "")]))?
     for (r, cases) in [
-        (excel, [("xl/sharedStrings.xml", "Solstice does not read the cells of Excel files yet."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
+        (excel, [("xl/sharedStrings.xml", "This is not the list of shared texts that the workbook uses, so Solstice does not read it."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
         (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read the text of PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", UNREAD_PART)]),
         (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", WORD_REASON), ("word/endnotes.xml", WORD_REASON), ("word/footer1.xml", WORD_REASON)]),
     ] {
@@ -200,7 +211,7 @@ test "a file with nothing to place says so" {
         assert r.exit == 0 && r.places.is_empty() && r.shown.is_empty()
         std.r#test.assert_eq_str("extent", r.extent, extent)
     }
-    for (parts, extent) in [(word_with(w_paragraph("a"), []), "none of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "none of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
+    for (parts, extent) in [(word_with(w_paragraph("a"), []), "none of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "all of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
         std.r#test.assert_eq_str("extent", read_parts(parts)?.extent, extent)
     }
 }
@@ -261,13 +272,21 @@ test "the same element left out for the same reason adds up in one entry" {
 test "blocks print until there is no next one, and then the report shows all places" {
     for (is_json, want) in [(true, ["{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"one\"}", "{\"at\": \"p2\", \"type\": \"paragraph\", \"text\": \"two\"}"].to_vec()), (false, ["one <!-- p1 -->\ntwo <!-- p2 -->\n"])] {
         let left = [alone(paragraph_at("p2", "two")), alone(paragraph_at("p1", "one"))].to_vec()
-        assert print_blocks(is_json) { => (try left.pop()).ok() } == want
+        assert print_blocks(is_json, 200) { => (try left.pop()).ok() }? == want
     }
     let survey = Survey.new()
     survey.extent = "p1 to p2"
     survey.places.push(Places { first: sure_place("p1"), last: sure_place("p2") })
     let r = survey.report("in", .Word, true)
     assert r.extent == "all of p1 to p2" && r.shown == [Places { first: sure_place("p1"), last: sure_place("p2") }]
+}
+
+test "output beyond the limit is refused" {
+    for is_json in [true, false] {
+        let left = [alone(paragraph_at("p$i", "one")) for i in 1..9]
+        let why = try { let _ = print_blocks(is_json, 100) { => (try left.pop()).ok() }?; "" } catch { Fault { why, .. } => why }
+        std.r#test.assert_eq_str("JSON $is_json", why, "The output would take more than 100 bytes, which is the limit.")
+    }
 }
 
 test "a file that cannot be read exits 2 with one problem" {

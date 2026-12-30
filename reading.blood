@@ -292,7 +292,7 @@ pub enum CellValue {
 pub struct Number { priv digits: str }
 
 /// Reads a finite number as XML writes one, also `+5`, `.5`, `5.` and `007`, which JSON does not allow.
-priv fn parse_number(text: str) -> Option<Number> {
+pub fn parse_number(text: str) -> Option<Number> {
     let word = text.trim()
     let sign = if word.starts_with("-") { "-" } else { "" }
     let start: u64 = if sign == "-" || word.starts_with("+") { 1 } else { 0 }

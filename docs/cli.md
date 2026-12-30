@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--json]
 ```
 
-`read` prints no text, tables, or cells yet. It reports how much the file holds and names every part that Solstice did not read.
+`read` prints the cells of Excel files. It prints no text or tables of Word and PowerPoint files yet. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -65,10 +65,43 @@ JSON fields:
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
-- `shown`, `next`, `blocks`: the places that were shown, where to continue, and the blocks. All three are empty (`[]`, `""`, and `[]`) while nothing is read yet.
+- `shown`, `next`, `blocks`: the places that were shown, where to continue, and the blocks. `next` is always `""` today. For Word and PowerPoint files, `shown` and `blocks` are `[]`.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
+
+One run prints at most 64 MiB. A file that needs more exits `2` with the kind `too_large`, and so does a row whose shared texts take more than 64 MiB.
+
+### Excel cells
+
+Each worksheet is one table with its real column letters and row numbers. Hidden sheets are printed too:
+
+```markdown
+<!-- sheet 'Old prices', A1:D3, hidden -->
+| | A | B | D |
+| --- | --- | --- | --- |
+| 1 | Item | Price | Sold |
+| 3 | '007 | 1234.5 | TRUE |
+```
+
+- Empty rows and columns are left out. A cell or row without a reference is counted from the one before it.
+- Markdown shows a number with at most 15 significant digits. JSON has the digits of the file.
+- In Markdown, text has a `'` in front when `edit --set` would refuse it or read it as another type, and when it starts with `'` or `=`. JSON has the exact text.
+- A cell with a formula shows the last stored value. Without a stored value, the cell is left out.
+- A date or time prints as the number that the file stores, unless the file stores it as an ISO date. `not_checked` says when the numbers count from 1904.
+- An error prints as itself, such as `#N/A`. A picture in a cell or another rich value prints as `<!-- rich value -->`, because Excel stores it as an error.
+- Text that does not fit the type of its cell prints as it is stored.
+
+In a worksheet, in the list of shared texts, and in the workbook part, `not_checked` names each kind of element that Solstice does not read, with its count. It names:
+
+- Formulas, cells that show a date or time as a number, and cells whose place or value is not valid.
+- Merged cells, hidden rows and columns, links, defined names, and page headers and footers.
+- Rules for data validation, conditional formats, filters, sparklines, embedded objects, and form controls.
+- Text that is struck through, raised, or lowered inside a cell. The text is printed, but not its look. A look that the style of a whole cell gives is not named.
+- Shared texts that no printed cell uses, with the number of their characters. They can be left over from deleted cells.
+- Reading aids over East Asian text, and any element that Solstice does not know.
+
+Chart sheets, dialog sheets, and macro sheets are named and not printed. Comments, tables, drawings, charts, pivot tables, and styles are parts of their own, and `not_checked` names each part.
 
 ## `edit`
 
