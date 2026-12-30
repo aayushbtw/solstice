@@ -82,13 +82,12 @@ struct Node {
     after: u32
 }
 
-struct Placed { offset: u64, mistake: Mistake }
-
 /// A JSON file, and the mistakes found in it so far.
 pub struct Description {
     source: str
     nodes: Vec<Node>
-    placed: Vec<Placed>
+    /// By offset in the file, and then in the order of the reports.
+    placed: std.BTreeMap<(u64, u64), Mistake>
     uncounted: u64
     /// The ids that a link may lead to, as written and as their fixes write them.
     pub link_ids: std.BTreeSet<str> = std.BTreeSet.new()
@@ -120,7 +119,7 @@ pub fn Description.parse(data: [u8]) -> Description fails { Mistake } {
         std.json.Bad { at, expected, found, .. } => fail syntax_mistake(source, at, expected, found is .End),
         mistake => fail mistake,
     }
-    Description { source, nodes, placed: [], uncounted: 0 }
+    Description { source, nodes, placed: std.BTreeMap.new(), uncounted: 0 }
 }
 
 @derive(Copy)
@@ -331,12 +330,11 @@ pub fn Description.place(d: Description, v: Value) -> str {
 }
 
 priv fn Description.report(mut d: Description, v: Value, offset: u32, kind: MistakeKind, message: str, fix: str) {
-    if d.placed.len() == MAX_MISTAKES {
+    d.placed.insert((offset.to_u64(), d.count()), Mistake { kind, at: d.place(v), line: 0, message: message.clone(), fix: fix.clone() })
+    if d.placed.len() > MAX_MISTAKES {
+        d.placed.pop_last()
         d.uncounted += 1
-        return
     }
-    let mistake = Mistake { kind, at: d.place(v), line: 0, message: message.clone(), fix: fix.clone() }
-    d.placed.push(Placed { offset: offset.to_u64(), mistake })
 }
 
 pub fn Description.mistake(mut d: Description, v: Value, kind: MistakeKind, message: str, fix: str) {
@@ -349,22 +347,20 @@ pub fn Description.count(d: Description) -> u64 { d.placed.len() + d.uncounted }
 /// The length of all fixes of this kind that were reported so far.
 pub fn Description.fixes_len(d: Description, kind: MistakeKind) -> u64 {
     let len: u64 = 0
-    for p in d.placed { if p.mistake.kind == kind { len += p.mistake.fix.len() } }
+    d.placed.for_each { _, m => if m.kind == kind { len += m.fix.len() } }
     len
 }
 
-/// In the order of the file. Holds the first 1,000 that were reported.
+/// The first 1,000 in the order of the file.
 pub fn Description.mistakes(d: Description) -> Vec<Mistake> {
-    let order = [i for i in 0..d.placed.len()]
-    order.sort_by { a, b => d.placed[a].offset.cmp(d.placed[b].offset) }
     let line: u64 = 1
     let from: u64 = 0
     let all: Vec<Mistake> = []
-    for i in order {
-        let offset = d.placed[i].offset
+    for (key, mistake) in d.placed.entries_cloned() {
+        let offset = key.0
         line += std.bytes.count_byte(d.source[from..offset], '\n')
         from = offset
-        all.push(Mistake { line, ..d.placed[i].mistake.clone() })
+        all.push(Mistake { line, ..mistake.clone() })
     }
     all
 }
@@ -1158,4 +1154,8 @@ test "at most 1,000 mistakes are kept and the rest are counted" {
     let kept = d.mistakes()
     assert kept.len() == 1_000 && d.more() == 500
     assert kept[999].at == "[999]" && kept[999].line == 1_000
+    let backwards = Description.parse(d.source)?
+    let items = backwards.children(backwards.root())
+    for i in 0..items.len() { backwards.text_at(items[items.len() - 1 - i], "\"North\"") }
+    assert [m.at.clone() for m in backwards.mistakes()] == [m.at.clone() for m in kept] && backwards.more() == 500
 }

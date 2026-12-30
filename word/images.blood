@@ -74,6 +74,12 @@ pub fn missing_file_fix(path: str) -> str {
     std.enc.push_percent_decode_lossy(mut decoded, path)
     if decoded.contains("\u{FFFD}") { decoded = path.clone() }
     let plain = decoded.replace("\\", "/")
+    if is_on_drive(path) || path.starts_with("\\\\") {
+        let parts = plain.split("/")
+        let name = parts[parts.len() - 1].clone()
+        let shown: Option<str> = if name != "" && !is_on_drive(name) { usable_path(name) } else { .None }
+        return "This is a Windows path. Write the path of the file on this computer, relative to the folder of the description, such as \"path\": ${shown ?? "\"wall.png\""}."
+    }
     if plain != path && usable_path(plain) is .Some(json) {
         let advice = if decoded == path { "/ between folders" } else if plain == decoded { "the path without percent codes" } else { "/ between folders and no percent codes" }
         return "Write $advice: \"path\": $json. If no image is there either, correct the path, or save the image there."

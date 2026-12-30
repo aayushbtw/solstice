@@ -90,7 +90,20 @@ test "the fix for a missing file shows a path with backslashes or percent codes 
         ("im%5Ca.png", "Write / between folders and no percent codes: \"path\": \"im/a.png\". $rest"),
         ("a%E2%80%AEb.png", "Write the path without percent codes: \"path\": \"a\\u202eb.png\". $rest"),
     ] { std.r#test.assert_eq_str(path, missing_file_fix(path), want) }
-    for path in ["im/a.png", "100%.png", "a%00.png", "a%FF.png", r"\\server\a.png"] { std.r#test.assert_eq_str(path, missing_file_fix(path), "Correct the path, or save the image there.") }
+    for path in ["im/a.png", "100%.png", "a%00.png", "a%FF.png"] { std.r#test.assert_eq_str(path, missing_file_fix(path), "Correct the path, or save the image there.") }
+}
+
+test "a missing file with a path of Windows is asked for by its name" {
+    for (path, name) in [(r"C:\im\a.png", "a.png"), ("c:/im/a%20b.png", "a b.png"), (r"\\server\im\a.png", "a.png"), (r"C:\", "wall.png"), (r"C:\im\", "wall.png")] {
+        std.r#test.assert_eq_str(path, missing_file_fix(path), "This is a Windows path. Write the path of the file on this computer, relative to the folder of the description, such as \"path\": \"$name\".")
+    }
+}
+
+test "a description needs a character that prints" {
+    for blank in ["\u{2800}", "\u{115f}", "\u{1160}", "\u{ffa0}", "\u{3164}", "\u{200b}"] {
+        assert problems("$BEFORE{\"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"$blank\"}]}")?.starts_with("bad_text content[0].alt \"alt\" holds no text.")
+        assert problems("$BEFORE{\"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"\u{1100}$blank\u{1161}\"}]}")? == ""
+    }
 }
 
 test "other names for path still ask for the file" {

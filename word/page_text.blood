@@ -89,6 +89,7 @@ priv fn read_page_text(mut d: solstice.Description, o: solstice.Object, name: st
         refuse_loose_text(mut d, v, name)
         return .None
     }
+    if refuse_blocks(mut d, v, TextRule { noun: name.clone(), empty: fill_or_leave_out(name) }) { return .None }
     let found = d.object(v, page_text_shape(name))?
     let texts = [if found.get(place) is .Some(at) { read_position(mut d, at, name, place) } else { [] } for place in ["left", "center", "right"]]
     .Some(PageText { left: texts[0].clone(), center: texts[1].clone(), right: texts[2].clone() })

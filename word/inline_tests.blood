@@ -68,7 +68,7 @@ priv fn printed(doc: Document) -> str {
             },
             .Quote(q) => out.push(printed_text(q.text)),
             .Code(c) => out.push(letters(c.text)),
-            .Image(i) => out.push(printed_text(i.caption)),
+            .Image(i) => out.push("${letters(i.alt)}${letters(i.path)}${printed_text(i.caption)}"),
             .Contents(c) => out.push(letters(c.title)),
         }
     }
@@ -195,7 +195,7 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
     let d = solstice.Description.parse(source)?
     read_without_images(mut d)
     let count: u64 = 0
-    let words = [written(d, v) for place in ["text", "items", "caption", "header", "rows"] if value_at(d, d.root(), "content[0].$place") is .Some(v)]
+    let words = [written(d, v) for place in ["text", "items", "alt", "path", "caption", "header", "rows"] if value_at(d, d.root(), "content[0].$place") is .Some(v)]
     let before = if !words.is_empty() { std.text.join(words, "") } else if value_at(d, d.root(), "content") is .Some(content) { written(d, content) } else { "" }
     for m in d.mistakes() {
         count += check_moved(d, source, m)?
@@ -206,6 +206,8 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
             let from = d.nodes[v.index.to_u64()].at.to_u64()
             let corrected = "${source[..from]}$json${source[from + d.raw(v).len()..]}"
             if shown_after(m.fix, "so add \"id\": ") is .Some(id) { corrected = "${std.text.strip_suffix(corrected, "]}") ?? ""}, {\"type\": \"heading\", \"level\": 1, \"text\": \"-\", \"id\": $id}]}" }
+            // Stands for saving the picture and describing it, which only the author can do.
+            corrected = corrected.replace("\"path\": \"https://", "\"path\": \"https").replace("\"alt\": \"\"", "\"alt\": \"-\"")
             let again = solstice.Description.parse(corrected)?
             let doc = read_without_images(mut again)
             std.r#test.assert_eq_str(corrected, std.text.join([left.message.clone() for left in again.mistakes()], " "), "")
@@ -597,7 +599,7 @@ bad_link content[0].text[0].link A link cannot start with "tel:", only with "htt
         Row { json: r#""Wet.\n\n[Quay](#quay)""#, want: r##"bad_text content[0].text "text" has an empty line. | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Wet."}, {"type": "paragraph", "text": [{"text": "Quay", "link": "#quay"}]}. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate".
 markdown content[0].text "text" holds Markdown, which would print with its marks: "[Quay](#quay)". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "Wet."}, {"type": "paragraph", "text": [{"text": "Quay", "link": "#quay"}]}. No heading has the id "quay" yet, so add "id": "quay" to the heading it means. Ids that exist: "#findings" and "#gate". To print the marks as they are, split the text and write that part as {"text": "[Quay](#quay)"}."## },
         Row { json: r#""See [a](www.example.com).""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[a](www.example.com)". | Write it like this: ["See ", {"text": "a", "link": "https://www.example.com"}, "."]. To print the marks as they are, write [{"text": "See [a](www.example.com)."}]."# },
-        Row { json: r#""[a](https://exa..mple) ![b](https://example.com/b.png)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[a](https://exa..mple)". | Write it like this: "a (https://exa..mple) b (https://example.com/b.png)". To print the marks as they are, write [{"text": "[a](https://exa..mple) ![b](https://example.com/b.png)"}]."# },
+        Row { json: r#""[a](https://exa..mple) ![b](https://example.com/b.png)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[a](https://exa..mple)". | Write a block for each part, in place of this one: {"type": "paragraph", "text": "a (https://exa..mple)"}, {"type": "image", "path": "https://example.com/b.png", "alt": "b"}. Images come from files on this computer, so save the picture from its web address, and write the path of that file as "path". To print the marks as they are, write [{"text": "[a](https://exa..mple) ![b](https://example.com/b.png)"}]."# },
         Row { json: r#""[[a](https://example.com/1)](https://example.com/2)""#, want: r#"markdown content[0].text "text" holds Markdown, which would print with its marks: "[[a](https://example.com/1)](https://example.com/2)". | Write it like this: [{"text": "a", "link": "https://example.com/1"}, " (https://example.com/2)"]. To print the marks as they are, write [{"text": "[[a](https://example.com/1)](https://example.com/2)"}]."# },
         Row { json: r##""[[a](https://example.com/1)](#gate)""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "[[a](https://example.com/1)](#gate)". | Write it like this: [{"text": "a", "link": "https://example.com/1"}]. Words can hold only one link, so put the link that is left out on words of its own: {"text": "a", "link": "#gate"}. To print the marks as they are, write [{"text": "[[a](https://example.com/1)](#gate)"}]."## },
         Row { json: r##""![a](#gate)""##, want: r##"markdown content[0].text "text" holds Markdown, which would print with its marks: "![a](#gate)". | Write it like this: [{"text": "a", "link": "#gate"}]. To print the marks as they are, write [{"text": "![a](#gate)"}]."## },
@@ -857,7 +859,6 @@ test "stars are bold in all common places" {
         ("wet:**\"Dry\"**", r#"["wet:", {"text": "\"Dry\"", "bold": true}]"#),
         ("**wet**/**dry**", r#"[{"text": "wet", "bold": true}, "/", {"text": "dry", "bold": true}]"#),
         ("**Note:** use \"src/**\"", r#"[{"text": "Note:", "bold": true}, " use \"src/**\""]"#),
-        ("See ![the crack](https://example.com/a.png)", r#""See the crack (https://example.com/a.png)""#),
         ("Stop![The rules](https://example.com)", r#"["Stop!", {"text": "The rules", "link": "https://example.com"}]"#),
     ]
     for row in rows {
@@ -897,7 +898,7 @@ test "full corrections are shown until they add up to 40,000 characters" {
 }
 
 test "very long text is read in reasonable time" {
-    for part in ["[", "**a ", "`` ` ", "](#(", "* ", "**a** ", "# a\\n", "![a](#) "] {
+    for part in ["[", "**a ", "`` ` ", "](#(", "* ", "**a** ", "# a\\n", "![a](#) ", "![", "](a", "![a](a.png) ", "![a](data:", "[![a](a.png)](b.png) "] {
         let text = "a ${part.repeat(60_000)}"
         assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": \"$text\"}]}")?.len() < 5_000
     }
