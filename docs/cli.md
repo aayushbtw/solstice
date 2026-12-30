@@ -65,10 +65,13 @@ Every paragraph outside tables ends with its place, such as `<!-- p1 -->`, inclu
 
 For Word files, `read` does not read these items yet and names them under `not_checked`:
 
-- Tables, list labels, headers, footers, footnotes, endnotes, and comments.
+- Tables.
+- List labels.
+- Headers, footers, footnotes, endnotes, and comments.
 - Tracked changes. Inserted text is printed, and deleted text is not.
-- Hidden or struck-through text, which is still printed and named.
-- Pictures, text boxes, symbols, equations, form fields, field codes, second copies stored for older programs, and any element that Solstice does not know.
+- Hidden and struck-through text, which is still printed. Struck-through text is named only when the text itself has that setting, not when a style gives it.
+- Pictures, text boxes, symbols, equations, and form fields.
+- Field codes, second copies stored for older programs, and any element that Solstice does not know.
 
 Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either.
 

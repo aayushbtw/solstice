@@ -2,10 +2,24 @@ namespace solstice.word
 
 const LABEL_REASON: str = "Solstice does not compute the labels of lists and numbered headings in Word files yet."
 
-/// Reads the w:numPr of a paragraph.
+struct Labels {}
+
+fn Labels.new(_: solstice.Opened, _: u64) -> Labels fails { solstice.Fault } { Labels {} }
+
+/// How the part with this root element is read, or None when it holds no labels.
+fn label_part(root: str) -> Option<solstice.PartRole> { if root == "numbering" { .Some(.Named(solstice.UNREAD_PART)) } else { .None } }
+
+/// Reads the w:numPr of a paragraph, which the number 0 takes out of its list.
 fn ReadStory.read_numbering(mut s: ReadStory) fails { solstice.Fault } {
     s.draft.is_numbered = true
-    s.leave_out(LABEL_REASON)?
+    let is_off = false
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if tag.named(.Word, "numId") { is_off = tag.attr(.Word, "val") == "0" }
+        s.read_property()?
+    }
+    if !is_off { s.name_here(LABEL_REASON) }
 }
 
 fn ReadStory.label_paragraph(mut s: ReadStory) {

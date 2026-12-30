@@ -3,6 +3,12 @@ namespace solstice.word
 const CHANGE_REASON: str = "Solstice does not read tracked changes in Word files yet."
 const HIDDEN_REASON: str = "Solstice does not say yet which text is hidden."
 
+struct Changes {}
+
+fn Changes.new(_: solstice.Opened, _: u64) -> Changes fails { solstice.Fault } { Changes {} }
+
+fn Changes.held(_: Changes) -> Vec<solstice.Held> { [] }
+
 /// Reads deleted text, or the old place of moved text.
 fn ReadStory.read_deletion(mut s: ReadStory) fails { solstice.Fault } { s.leave_out(CHANGE_REASON)? }
 
@@ -33,6 +39,7 @@ priv fn has_symbol_font(tag: solstice.Tag) -> bool {
 fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
     if tag.local == "vanish" && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") { s.draft.run.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
+    if (tag.named(.Word, "del") || tag.named(.Word, "moveFrom")) && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "pPr") && s.reader.inside(3, .Word, "p") { s.draft.is_mark_deleted = true }
     let reason = look_reason(tag)
     if reason != "" { return s.leave_out(reason)? }
     let depth = s.reader.depth()

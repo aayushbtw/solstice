@@ -249,9 +249,12 @@ fn ReadStory.bookmark_place(s: ReadStory, name: str) -> str {
 }
 
 fn ReadStory.link_wrap(s: ReadStory, at: u64, address: Address) -> Wrap {
-    let to = if address.spot == "" { address.file.clone() } else if address.file == "" { s.bookmark_place(address.spot) } else { "${address.file}#${address.spot}" }
+    let is_inside = address.file.starts_with("#")
+    let file = if is_inside { "" } else { address.file.clone() }
+    let spot = if is_inside && address.spot == "" { address.file[1..].clone() } else { address.spot.clone() }
+    let to = if spot == "" { file } else if file == "" { s.bookmark_place(spot) } else { "$file#$spot" }
     if to.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
-    let why = if to != "" { "Solstice printed no text of this link, so its address is missing." } else if address.spot == "" { "The file does not have the address of this link." } else { "The file does not have the place that this link goes to." }
+    let why = if to != "" { "Solstice printed no text of this link, so its address is missing." } else if spot == "" { "The file does not have the address of this link." } else { "The file does not have the place that this link goes to." }
     Wrap { at, to, why }
 }
 

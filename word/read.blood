@@ -21,6 +21,10 @@ struct Draft {
     style: str = ""
     level: Option<u64> = .None
     is_numbered: bool = false
+    label: str = ""
+    /// The level in its list, from 0.
+    list_level: Option<u64> = .None
+    is_mark_deleted: bool = false
     is_searched: bool = true
     /// The stretch of the last text, 0 when `edit` does not search it, and None after a character that has its own element.
     stretch: Option<u64> = .None
@@ -70,6 +74,9 @@ struct ReadStory {
     scope: u64 = 0
     paragraphs: u64 = 0
     tables: u64 = 0
+    labels: Labels
+    notes: Notes
+    changes: Changes
     survey: solstice.Survey
     queue: std.VecDeque<solstice.Passage>
     draft: Draft = Draft {}
@@ -93,7 +100,13 @@ fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -
     let searched = searched_in(part, data.clone())?
     let reader = solstice.Reader.new(part, move data)?
     let targets = file.package.targets(part)?
-    let s = ReadStory { part, section: section.clone(), reader, styles, targets, map, searched, survey: solstice.Survey.new(), queue: std.VecDeque.new() }
+    let s = ReadStory {
+        part, section: section.clone(), reader, styles, targets, map, searched,
+        labels: Labels.new(file, index)?,
+        notes: Notes.new(file, index)?,
+        changes: Changes.new(file, index)?,
+        survey: solstice.Survey.new(), queue: std.VecDeque.new(),
+    }
     for i in 0..s.map.fields.len() { s.wraps.push(s.code_wrap(s.map.fields[i].begin, s.map.fields[i].code)) }
     s
 }
@@ -201,8 +214,8 @@ fn ReadStory.read_paragraph(mut s: ReadStory) fails { solstice.Fault } {
         for wrap in fragment.wraps { s.wraps[wrap].is_printed = true }
     }
     let level = draft.level ?? s.styles.level(draft.style)
-    let kind: solstice.ParagraphKind = if level < BODY_LEVEL { .Heading(level + 1) } else { .Plain }
-    let paragraph = solstice.Paragraph { kind, content: s.folded(draft.fragments, 0), looks: draft.looks }
+    let kind: solstice.ParagraphKind = if level < BODY_LEVEL { .Heading(level + 1) } else if draft.list_level is .Some(list_level) { .ListItem(list_level + 1) } else { .Plain }
+    let paragraph = solstice.Paragraph { kind, label: draft.label, content: s.folded(draft.fragments, 0), looks: draft.looks }
     let block = solstice.Block { at: .Some(s.place(draft.number)), is_searched: draft.is_searched, body: .Paragraph(paragraph) }
     s.queue.push_back(solstice.Passage { block, after: draft.after })
 }
@@ -403,8 +416,8 @@ priv fn part_role(name: str, root: Option<solstice.Root>, main: u64) -> solstice
     if root is .Some(r) {
         if r.index == main { return .Read }
         if r.space is .Word {
-            let reason = unread_part(r.local)
-            if reason != "" { return .Named(reason) }
+            if label_part(r.local) is .Some(role) { return role }
+            if note_part(r.local) is .Some(role) { return role }
             if r.local == "styles" || r.local == "fonts" || r.local == "webSettings" { return .NoContent }
         }
     }
@@ -431,13 +444,16 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     let last = blocks.story.paragraphs
     let tables = blocks.story.tables
     for root in file.roots {
-        if root.index != main && root.space is .Word && unread_part(root.local) != "" { tables += count_tables(file.package, root.index)? }
+        if root.index != main && root.space is .Word && note_part(root.local) is .Some(_) { tables += count_tables(file.package, root.index)? }
     }
     let places: Vec<solstice.Places> = if last == 0 { [] } else { [solstice.Places { first: blocks.story.place(1), last: blocks.story.place(last) }] }
+    let holds: Vec<solstice.Held> = [solstice.Held { one: "table", many: "tables", count: tables }]
+    holds.append_move(blocks.story.notes.held())
+    holds.append_move(blocks.story.changes.held())
     let survey = blocks.story.finish()
     survey.places = places
     survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
-    survey.holds.push(solstice.Held { one: "table", many: "tables", count: tables })
+    survey.holds = holds
     survey.name_parts(file) { name, root => part_role(name, root, main) }?
     survey
 }
