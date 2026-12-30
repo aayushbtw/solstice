@@ -41,6 +41,9 @@ priv fn paragraph_of(item: str) -> str {
     p("<w:pPr>${if style == "" { "" } else { "<w:pStyle w:val=\"$style\"/>" }}${if own == "" { "" } else { "<w:numPr>$own</w:numPr>" }}$more</w:pPr>${if mark == "s" { "" } else { r("a") }}")
 }
 
+/// A paragraph style, with the values of its w:numPr.
+priv fn numbered_style(id: str, base: str, numbering: str) -> str { "<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:pPr><w:numPr>${values(numbering)}</w:numPr></w:pPr></w:style>" }
+
 priv fn paragraphs(items: str) -> str { std.text.join([paragraph_of(item) for item in items.split(" ")], "") }
 
 /// The label of each paragraph, `*` for a list item without one and `-` for no list item, then the reasons to name paragraphs.
@@ -129,8 +132,7 @@ test "lists on one definition go on, and an override starts a list once" {
 }
 
 test "a style gives a list and a level, and what the paragraph says itself comes first" {
-    let style: fn(str, str, str) -> str = { id, base, numbering => "<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:pPr><w:numPr>${values(numbering)}</w:numPr></w:pPr></w:style>" }
-    let styles = "${style("Pier", "", "numId=1")}${style("Quay", "Pier", "ilvl=1")}${style("Rope", "Quay", "")}${style("Off", "Quay", "numId=0")}${style("Linked", "", "numId=2")}${style("Child", "Linked", "")}${style("Split", "Linked", "ilvl=2")}${style("Same", "Linked", "ilvl=1")}${style("Deep", "", "ilvl=12,numId=1")}<w:style w:type=\"paragraph\" w:styleId=\"Head\"><w:basedOn w:val=\"Quay\"/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr></w:style>"
+    let styles = "${numbered_style("Pier", "", "numId=1")}${numbered_style("Quay", "Pier", "ilvl=1")}${numbered_style("Rope", "Quay", "")}${numbered_style("Off", "Quay", "numId=0")}${numbered_style("Linked", "", "numId=2")}${numbered_style("Child", "Linked", "")}${numbered_style("Split", "Linked", "ilvl=2")}${numbered_style("Same", "Linked", "ilvl=1")}${numbered_style("Deep", "", "ilvl=12,numId=1")}<w:style w:type=\"paragraph\" w:styleId=\"Head\"><w:basedOn w:val=\"Quay\"/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr></w:style>"
     let numbering = "${definition(0, levels("decimal:%1. lowerLetter:%2)"))}${definition(1, levels("decimal:%1 decimal:%1.%2:pStyle=Linked decimal:%3"))}${num(1, 0, "")}${num(2, 1, "")}"
     assert_labels(numbering, styles, [
         ("-=Pier -=Quay -=Rope -=Off -=Gone -=Head", "1. a) b) - - c)"), ("-=Pier /1=Pier 0=Pier 1/0=Off 1=Off 2/2=Pier", "1. a) - 2. a) 1"),
@@ -190,9 +192,10 @@ test "a level that a list changes also belongs to its style" {
 }
 
 test "a style takes its list from one style and its level from another" {
-    let style: fn(str, str, str) -> str = { id, base, numbering => "<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:pPr><w:numPr>${values(numbering)}</w:numPr></w:pPr></w:style>" }
-    let styles = "${style("Pier", "", "numId=1")}${style("Quay", "Pier", "ilvl=1")}${style("Rope", "Quay", "")}"
-    assert_labels("${definition(0, levels("decimal:%1:pStyle=Pier decimal:%1.%2:pStyle=Quay"))}${num(1, 0, "")}", styles, [("-=Pier -=Quay -=Rope -=Pier -=Rope", "1 1.1 1.2 2 2.1")])?
+    for level in ["ilvl=1", ""] {
+        let styles = "${numbered_style("Pier", "", "numId=1")}${numbered_style("Quay", "Pier", level)}${numbered_style("Rope", "Quay", "")}${numbered_style("Knot", "Rope", "")}"
+        assert_labels("${definition(0, levels("decimal:%1:pStyle=Pier decimal:%1.%2:pStyle=Quay"))}${num(1, 0, "")}", styles, [("-=Pier -=Quay -=Rope -=Pier -=Knot", "1 1.1 1.2 2 2.1")])?
+    }
 }
 
 test "a deeper level of a list with one level is not certain" {

@@ -367,7 +367,7 @@ fn ReadStory.label_paragraph(mut s: ReadStory) {
     if num == 0 { return }
     let .Some(list) = s.labels.find(num) else { return s.name_here(UNDEFINED_REASON) }
     let levels: Vec<u64> = []
-    for id in style.ids { if levels.is_empty() { levels = s.labels.levels_of(list, id) } }
+    for i in style.chain { if levels.is_empty() { levels = s.labels.levels_of(list, s.styles.styles[i].id) } }
     if style.level is .Some(level) { levels.push(level) }
     if s.draft.num_level is .Some(level) { levels = [level] }
     if levels.is_empty() { levels.push(0) }

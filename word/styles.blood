@@ -6,19 +6,22 @@ struct Style {
     based_on: str = ""
     vanish: Option<bool> = .None
     outline: Option<u64> = .None
-    num: Option<Given> = .None
-    num_level: Option<Given> = .None
+    num: Option<GivenNum> = .None
+    num_level: Option<u64> = .None
 }
 
-/// A w:numId or w:ilvl and the place of the style that has it.
+/// The w:numId of a style and the place of the style that has it.
 @derive(Copy)
-struct Given { value: u64, from: u64 }
+struct GivenNum { num: u64, from: u64 }
 
-/// What a paragraph style says about lists. `num` is 0 without a list. `ids` are the style itself, the one that gives the level and the one that gives the list.
-struct StyleNumbering { ids: Vec<str> = [], num: u64 = 0, level: Option<u64> = .None }
+/// What a paragraph style says about lists. `num` is 0 without a list. `chain` has the places of the style and those it is based on, up to the one that gives the list.
+struct StyleNumbering { chain: Vec<u64> = [], num: u64 = 0, level: Option<u64> = .None }
 
 /// An outline level that makes body text.
 const BODY_LEVEL: u64 = 9
+
+/// How many styles that are based on each other are looked at for a list level.
+const MAX_CHAIN: u64 = 32
 
 /// What the styles part says about hidden text, headings and numbering.
 pub struct Styles {
@@ -72,8 +75,7 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                     "outlineLvl" => if reader.inside(1, .Word, "pPr") && reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].outline = outline_of(value) },
                     "numId" | "ilvl" => if !reader.repeats() && stands_in(reader, ["numPr", "pPr", "style"]) {
                         let last = out.styles.len() - 1
-                        let given: Option<Given> = .Some(Given { value: id_in(tag, "val"), from: last })
-                        if tag.local == "numId" { out.styles[last].num = given } else { out.styles[last].num_level = given }
+                        if tag.local == "numId" { out.styles[last].num = .Some(GivenNum { num: id_in(tag, "val"), from: last }) } else { out.styles[last].num_level = .Some(id_in(tag, "val")) }
                     },
                     "vanish" => if reader.inside(1, .Word, "rPr") {
                         if in_table_style && is_on(value) { out.table_hides = true }
@@ -143,15 +145,14 @@ fn Styles.level(s: Styles, id: str) -> u64 {
 }
 
 fn Styles.numbering(s: Styles, id: str) -> StyleNumbering {
-    let .Some(i) = s.used(id, true) else { return StyleNumbering {} }
-    let out = StyleNumbering { ids: [s.styles[i].id.clone()] }
-    if s.styles[i].num_level is .Some(given) {
-        out.level = .Some(given.value)
-        out.ids.push(s.styles[given.from].id.clone())
-    }
-    if s.styles[i].num is .Some(given) {
-        out.num = given.value
-        out.ids.push(s.styles[given.from].id.clone())
+    let .Some(at) = s.used(id, true) else { return StyleNumbering {} }
+    let out = StyleNumbering { level: s.styles[at].num_level }
+    if s.styles[at].num is .Some(given) { out.num = given.num }
+    while out.chain.len() < MAX_CHAIN {
+        out.chain.push(at)
+        if s.styles[at].num is .Some(given) && given.from == at { break }
+        let .Some(up) = s.find(s.styles[at].based_on, true) else { break }
+        at = up
     }
     out
 }
@@ -159,7 +160,7 @@ fn Styles.numbering(s: Styles, id: str) -> StyleNumbering {
 /// The w:numId of a numbering style, or 0.
 fn Styles.linked_num(s: Styles, id: str) -> u64 {
     let .Some(i) = s.ids.get_cloned("numbering $id") else { return 0 }
-    if s.styles[i].num is .Some(given) { given.value } else { 0 }
+    if s.styles[i].num is .Some(given) { given.num } else { 0 }
 }
 
 /// Whether a run with these styles is hidden when it has no w:vanish of its own.
