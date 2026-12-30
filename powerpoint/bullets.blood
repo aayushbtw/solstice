@@ -1,0 +1,232 @@
+namespace solstice.powerpoint
+
+const LAST_LEVEL: u64 = 8
+const MAX_START: u64 = 32_767
+const MAX_ROMAN: u64 = 3_999
+
+@derive(Eq)
+struct Font { name: str, is_symbol: bool }
+
+/// The looks of text that change its meaning. `.None` is what the style below decides.
+@derive(Eq)
+struct TextStyle { is_struck: Option<bool> = .None, shift: Option<Shift> = .None, latin: Option<Font> = .None, symbol: Option<Font> = .None }
+
+@derive(Copy, Eq)
+enum Shift { Level, Raised, Lowered }
+
+/// `Off` is a paragraph without a bullet.
+@derive(Eq)
+enum Bullet { Off, Mark, Number { kind: str, start: u64 } }
+
+struct LevelStyle { bullet: Option<Bullet> = .None, text: TextStyle = TextStyle {} }
+
+/// The style of each level that the file describes. The first one is that of `lvl="0"`.
+struct ListStyle { levels: Vec<LevelStyle> = [] }
+
+priv fn is_symbol_font(name: str) -> bool {
+    match std.text.ascii_lower_str(name) {
+        "symbol" | "webdings" | "wingdings" | "wingdings 2" | "wingdings 3" => true,
+        _ => false,
+    }
+}
+
+priv fn font_of(tag: solstice.Tag) -> Option<Font> {
+    let name = tag.attr(.None, "typeface").to_owned()
+    if name == "" { .None } else { .Some(Font { is_symbol: tag.attr(.None, "charset") == "2" || is_symbol_font(name), name }) }
+}
+
+/// Reads a baseline such as `30000`, `-25%` or `0`.
+priv fn shift_of(value: str) -> Shift {
+    if !std.bytes.of_str(value).any({ b => b >= '1' && b <= '9' }) { .Level } else if value.trim().starts_with("-") { .Lowered } else { .Raised }
+}
+
+/// Reads the attributes of a:rPr or a:defRPr.
+fn TextStyle.read(mut t: TextStyle, tag: solstice.Tag) {
+    let strike = tag.attr(.None, "strike")
+    let baseline = tag.attr(.None, "baseline")
+    if strike != "" { t.is_struck = .Some(strike != "noStrike") }
+    if baseline != "" { t.shift = .Some(shift_of(baseline)) }
+}
+
+/// Reads an element directly in a:rPr or a:defRPr.
+fn TextStyle.read_font(mut t: TextStyle, tag: solstice.Tag) {
+    if tag.named(.Drawing, "latin") { t.latin = font_of(tag) }
+    if tag.named(.Drawing, "sym") { t.symbol = font_of(tag) }
+}
+
+fn TextStyle.or(t: TextStyle, below: TextStyle) -> TextStyle {
+    TextStyle {
+        is_struck: if t.is_struck is .None { below.is_struck } else { t.is_struck }, shift: if t.shift is .None { below.shift } else { t.shift },
+        latin: if t.latin is .None { below.latin.clone() } else { t.latin.clone() }, symbol: if t.symbol is .None { below.symbol.clone() } else { t.symbol.clone() },
+    }
+}
+
+/// Reads the current element, which is `up` levels below a:pPr or an element such as a:lvl1pPr.
+fn LevelStyle.read(mut l: LevelStyle, r: solstice.Reader, up: u64) {
+    let tag = r.tag()
+    if up == 2 && r.inside(1, .Drawing, "defRPr") { l.text.read_font(tag) }
+    if up != 1 || !(tag.space is .Drawing) { return }
+    match tag.local {
+        "buNone" => l.bullet = .Some(.Off),
+        "buChar" | "buBlip" => l.bullet = .Some(.Mark),
+        "buAutoNum" => l.bullet = .Some(.Number { kind: tag.attr(.None, "type").to_owned(), start: std.num.clamp(std.num.parse_u64(tag.attr(.None, "startAt")) ?? 1, 1, MAX_START) }),
+        "defRPr" => l.text.read(tag),
+        _ => {},
+    }
+}
+
+fn LevelStyle.or(l: LevelStyle, below: LevelStyle) -> LevelStyle {
+    LevelStyle { bullet: if l.bullet is .None { below.bullet.clone() } else { l.bullet.clone() }, text: l.text.or(below.text) }
+}
+
+/// Reads the current element, which is below the list style that opened at `depth`.
+fn ListStyle.read(mut s: ListStyle, r: solstice.Reader, depth: u64) {
+    let up = r.depth() - depth - 1
+    let .Some(tag) = r.parent(up) else { return }
+    if !(tag.space is .Drawing) || !tag.local.starts_with("lvl") || !tag.local.ends_with("pPr") || tag.local.len() != 7 { return }
+    let digit = tag.local.byte(3)
+    if digit < '1' || digit > '9' { return }
+    let level = (digit - '1').to_u64()
+    for _ in s.levels.len()..=level { s.levels.push(LevelStyle {}) }
+    s.levels[level].read(r, up)
+}
+
+fn ListStyle.level(s: ListStyle, level: u64) -> LevelStyle { s.levels.get_cloned(level) ?? LevelStyle {} }
+
+fn ListStyle.or(s: ListStyle, below: ListStyle) -> ListStyle {
+    ListStyle { levels: [s.level(i).or(below.level(i)) for i in 0..std.num.max(s.levels.len(), below.levels.len())] }
+}
+
+/// The `type` and `idx` of a placeholder. Without a `type` it is for any content.
+struct Holder { kind: str = "", index: str = "" }
+
+fn holder_of(tag: solstice.Tag) -> Holder { Holder { kind: tag.attr(.None, "type").to_owned(), index: tag.attr(.None, "idx").to_owned() } }
+
+/// The placeholder of a master that this kind of placeholder takes its looks from.
+fn family_of(kind: str) -> str {
+    match kind {
+        "title" | "ctrTitle" => "title",
+        "dt" | "ftr" | "sldNum" | "hdr" => kind.clone(),
+        _ => "body",
+    }
+}
+
+priv fn plain_kind(kind: str) -> str { if kind == "ctrTitle" { "title" } else if kind == "" { "obj" } else { kind.clone() } }
+
+/// The list styles of a layout or a master.
+struct SheetStyles { holders: Vec<(Holder, ListStyle)> = [], title: ListStyle = ListStyle {}, body: ListStyle = ListStyle {}, other: ListStyle = ListStyle {} }
+
+fn SheetStyles.read(part: str, move data: Vec<u8>) -> SheetStyles fails { solstice.Fault } {
+    let out = SheetStyles {}
+    let list = ListStyle {}
+    let holder: Option<Holder> = .None
+    let depth: u64 = 0
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        let event = reader.next()?
+        if event is .End { break }
+        if event is .Text { .. } || reader.repeats() { continue }
+        let tag = reader.tag()
+        let is_shape = tag.named(.PowerPoint, "sp")
+        let is_style = reader.depth() == 3 && reader.inside(1, .PowerPoint, "txStyles")
+        if event is .Open {
+            if depth > 0 {
+                list.read(reader, depth)
+            } else if is_style || tag.named(.Drawing, "lstStyle") {
+                list = ListStyle {}
+                depth = reader.depth()
+            }
+            if is_shape { holder = .None }
+            if tag.named(.PowerPoint, "ph") { holder = .Some(holder_of(tag)) }
+            continue
+        }
+        if reader.depth() == depth { depth = 0 }
+        if is_shape && holder is .Some(h) { out.holders.push((h.clone(), list.clone())) }
+        if is_shape { list = ListStyle {} }
+        if !is_style { continue }
+        match tag.local {
+            "titleStyle" => out.title = std.mem.replace(mut list, ListStyle {}),
+            "bodyStyle" => out.body = std.mem.replace(mut list, ListStyle {}),
+            "otherStyle" => out.other = std.mem.replace(mut list, ListStyle {}),
+            _ => {},
+        }
+    }
+    out
+}
+
+/// A placeholder of a slide belongs to the one of the layout with its number, or else with its type.
+priv fn SheetStyles.find(s: SheetStyles, holder: Holder) -> Option<u64> {
+    if holder.index != "" && s.holders.find_index({ h => h.0.index == holder.index }) is .Some(i) { return .Some(i) }
+    s.holders.find_index { h => plain_kind(h.0.kind) == plain_kind(holder.kind) }
+}
+
+/// What the text of a placeholder takes from its layout and master.
+fn inherited(holder: Holder, layout: SheetStyles, master: SheetStyles) -> ListStyle {
+    let kind = holder.kind.clone()
+    let own = ListStyle {}
+    if layout.find(holder) is .Some(i) {
+        if kind == "" { kind = layout.holders[i].0.kind.clone() }
+        own = layout.holders[i].1.clone()
+    }
+    let family = family_of(kind)
+    if master.holders.find_index({ h => family_of(h.0.kind) == family }) is .Some(i) { own = own.or(master.holders[i].1) }
+    match family {
+        "title" => own.or(master.title),
+        "body" => own.or(master.body),
+        _ => own.or(master.other),
+    }
+}
+
+struct Count { bullet: Bullet, number: u64 }
+
+/// The last number of each level in one text body.
+struct Counts { levels: Vec<Option<Count>> = [] }
+
+/// Counts a paragraph with content. Returns its number, or 0 when it has none.
+fn Counts.add(mut c: Counts, level: u64, bullet: Bullet) -> u64 {
+    c.levels.truncate(level + 1)
+    for _ in c.levels.len()..=level { c.levels.push(.None) }
+    let .Number { start, .. } = bullet else {
+        c.levels[level] = .None
+        return 0
+    }
+    let number = start
+    if c.levels[level] is .Some(last) && last.bullet == bullet { number = last.number + 1 }
+    c.levels[level] = .Some(Count { bullet: bullet.clone(), number })
+    number
+}
+
+priv fn letters_of(number: u64) -> str {
+    let name = solstice.excel.Cell { row: 1, col: number }.name()
+    name[..name.len() - 1].clone()
+}
+
+priv fn roman_of(number: u64) -> str {
+    let out = ""
+    let left = number
+    for (value, word) in [(1_000u64, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+        while left >= value {
+            out.push(word)
+            left -= value
+        }
+    }
+    out
+}
+
+/// What PowerPoint shows for a number of a kind such as `alphaLcParenR`, or None when Solstice does not compute that kind.
+fn label_of(kind: str, number: u64) -> Option<str> {
+    for start in ["arabic", "alphaLc", "alphaUc", "romanLc", "romanUc"] {
+        if !kind.starts_with(start) { continue }
+        if start.starts_with("roman") && number > MAX_ROMAN { return .None }
+        let upper = if start == "arabic" { "$number" } else if start.starts_with("alpha") { letters_of(number) } else { roman_of(number) }
+        let word = if start.ends_with("Lc") { std.text.ascii_lower_str(upper) } else { upper }
+        return match kind[start.len()..] {
+            "Period" => .Some("$word."),
+            "ParenR" => .Some("$word)"),
+            "ParenBoth" => .Some("($word)"),
+            "Plain" => .Some(word),
+            _ => .None,
+        }
+    }
+    .None
+}
