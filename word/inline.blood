@@ -539,7 +539,7 @@ priv fn add_text(mut out: Vec<Span>, style: Span, text: view str) {
     out.push(Span { text: text.to_owned(), ..style.clone() })
 }
 
-priv fn link_to(written: str) -> Option<Link> {
+priv fn link_from(written: str) -> Option<Link> {
     if is_address(written) { return .Some(.Web(written.clone())) }
     if !written.starts_with("#") { return corrected_address(written).map({ move address => Link.Web(address) }) }
     let id = id_of(written)
@@ -557,7 +557,7 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, kee
             .Link => {
                 let written: str = text[m.end + 2..m.to - 1].clone()
                 let is_id = written.starts_with("#")
-                let link: Option<Link> = if is_id || keeps_links && text.byte(m.from) != '!' { link_to(written) } else { .None }
+                let link: Option<Link> = if is_id || keeps_links && text.byte(m.from) != '!' { link_from(written) } else { .None }
                 let count = out.len()
                 let len = if count == 0 { 0 } else { out[count - 1].text.len() }
                 unmark(text, links, m.inner, m.end, Span { link: if keeps_links && link.is_some() { link.clone() } else { style.link.clone() }, ..style.clone() }, keeps_links, mut out, mut dropped)
@@ -1151,10 +1151,10 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, mut m: 
 }
 
 priv fn meant_link(d: solstice.Description, text: str) -> Option<Link> {
-    let clean = trimmed(text)
+    let clean = clean_ends(text)
     let id = std.text.strip_prefix(clean, "#") ?? clean.clone()
     if id != "" && d.link_ids.contains(id) { return .Some(.Heading(id)) }
-    if clean.starts_with("#") { .None } else { link_to(clean) }
+    if clean.starts_with("#") { .None } else { link_from(clean) }
 }
 
 /// `id`, or with a number after it when it is taken. The numbers double at first, so that many taken ids cost few steps.
@@ -1187,7 +1187,7 @@ priv fn report_lost_id(mut d: solstice.Description, at: solstice.Value, written:
 }
 
 priv fn address_message(name: str, text: str) -> str {
-    let clean = trimmed(text)
+    let clean = clean_ends(text)
     if SCHEMES.contains((scheme_of(clean) ?? ("", "")).0) { return "$name holds an address that would not work, because ${address_fault(clean) ?? ""}." }
     "$name must start with \"https://\", \"http://\", \"mailto:\" or \"#\", not ${solstice.quoted(text)}."
 }
@@ -1224,7 +1224,7 @@ priv fn read_link(mut d: solstice.Description, at: solstice.Value, span: Span, r
     let written = d.string(at)
     let meant: Option<Link> = if written is .Some(text) { meant_link(d, text) } else { .None }
     if !rule.links {
-        d.mistake(at, .BadLink, "A ${rule.noun} cannot hold a link.", unlinked_fix(d, at, trimmed(written ?? ""), meant, span, rule))
+        d.mistake(at, .BadLink, "A ${rule.noun} cannot hold a link.", unlinked_fix(d, at, clean_ends(written ?? ""), meant, span, rule))
         return .None
     }
     let .Some(text) = written else {
@@ -1232,7 +1232,7 @@ priv fn read_link(mut d: solstice.Description, at: solstice.Value, span: Span, r
         return .None
     }
     if text.starts_with("#") && meant is .Some(.Heading(id)) && text == "#$id" || is_address(text) { return meant }
-    let clean = trimmed(text)
+    let clean = clean_ends(text)
     let is_full = d.count() < solstice.MAX_MISTAKES && d.fixes_len(.BadLink) < MAX_FIXES
     if meant is .Some(link) {
         let new = link.text()
