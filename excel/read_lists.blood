@@ -1,12 +1,6 @@
 namespace solstice.excel
 
-const MERGED: str = "Solstice does not list merged cells yet."
-const HIDDEN_COLUMN: str = "Solstice prints hidden columns, but does not list them yet."
-const HIDDEN_ROW: str = "Solstice prints hidden rows, but does not list them yet."
-const HIDDEN_ROWS: str = "The sheet hides all rows that do not say otherwise. Solstice prints them, but does not list them yet."
-const LINK: str = "Solstice does not read links yet."
-const PAGE_TEXT: str = "Solstice does not read page headers and footers yet."
-const DEFINED_NAME: str = "Solstice does not list defined names yet."
+const HIDDEN_ROWS: str = "The sheet hides all rows that do not say otherwise. Solstice prints them, but does not list them."
 const VALIDATION: str = "Solstice does not read rules for data validation."
 const CONDITIONAL: str = "Solstice does not read conditional formats."
 const FILTER: str = "Solstice does not read filters. It also prints the rows that a filter hides."
@@ -15,33 +9,293 @@ const CONTROL: str = "Solstice does not read form controls."
 const SCENARIOS: str = "Solstice does not read scenarios."
 const CONSOLIDATION: str = "Solstice does not read the settings of a data consolidation."
 const SPARKLINES: str = "Solstice does not read sparklines."
+const BAD_RANGE: str = "The range of this element is not valid, so Solstice left it out."
+const TABLE_COMMENT: str = "Solstice does not print the comments on tables."
+const TABLE_FORMULA: str = "Solstice prints the formulas of the cells, not the ones that a table keeps for its columns."
+const NO_HEADER: str = "This table does not show the names of its columns, so Solstice does not print them."
+const LISTED_ONCE: str = "Some ranges of this sheet cover so many rows that Solstice lists them only at the first row that they are on."
 
-/// What belongs to one sheet besides its cells.
-struct SheetLists {}
+/// How many bytes, in words of 64, the items of one sheet can take on all its rows together, so that a made-up file cannot take minutes.
+const MAX_ITEM_STEPS: u64 = 25_000_000
 
-fn SheetLists.read(_: solstice.Opened, _: Sheet) -> SheetLists fails { solstice.Fault } { SheetLists {} }
+struct SheetItem { kind: solstice.ListKind, top: u64, bottom: u64, item: solstice.ListItem }
 
-/// The blocks under the line of the sheet.
-fn SheetLists.sheet_blocks(_: SheetLists, _: solstice.Place) -> Vec<solstice.Block> { [] }
+/// What belongs to one sheet besides its cells. Its elements and rows come first, then `finish`, and then the blocks.
+/// `on` is the sheet. Without it, nothing is kept. `targets` are its relationships, and `hidden` the numbers of its hidden rows.
+struct SheetLists {
+    on: Option<solstice.Place> = .None
+    targets: std.BTreeMap<str, str> = std.BTreeMap.new()
+    /// The ids in `targets` that a link had.
+    priv linked: std.BTreeSet<str> = std.BTreeSet.new()
+    items: Vec<SheetItem> = []
+    columns: Vec<(u64, u64)> = []
+    hidden: Vec<u64> = []
+    page_text: Vec<solstice.Block> = []
+    /// Rows that need a passage also when none of their cells is printed. `finish` adds more, and leaves out those with cells.
+    extra: Vec<u64> = []
+    /// Comments, pictures and text boxes by their row.
+    beside: std.BTreeMap<u64, Vec<solstice.Block>> = std.BTreeMap.new()
+    /// Those of the whole sheet.
+    on_sheet: Vec<solstice.Block> = []
+    comments: u64 = 0
+    replies: u64 = 0
+    threads: std.BTreeSet<Cell> = std.BTreeSet.new()
+    /// The bytes that `SheetLists.repeat` counted.
+    repeated: u64 = 0
+    priv extras_given: u64 = 0
+    /// The row of each passage, in order.
+    priv rows: Vec<u64> = []
+    /// A segment tree over `rows`, with the numbers of the items.
+    priv nodes: Vec<Vec<u64>> = []
+    /// Items that are listed once, by their first row, and those that `ask` gave a row.
+    priv once: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    is_short: bool = false
+}
 
-/// The blocks under a row.
-fn SheetLists.row_blocks(_: SheetLists, _: solstice.Place, _: StoredRow) -> Vec<solstice.Block> { [] }
+fn columns_name(first: u64, last: u64) -> str { "${column_letters(first)}:${column_letters(last)}" }
+
+/// Threads come before notes, because a sheet stores each of them again as a note.
+const SIDE_PARTS: [(str, solstice.Space, str); 4] = [("table", .Excel, "table"), ("threadedComment", .ThreadedComments, "ThreadedComments"), ("comments", .Excel, "comments"), ("drawing", .SheetDrawing, "wsDr")]
+
+/// `leave` gets what was left out of each table, comments part and drawing, and the index of the part. `owner` is the index of the worksheet.
+fn SheetLists.open(file: solstice.Opened, sheet: Sheet, owner: u64, move names: Vec<SheetItem>, mut side: SideParts, leave: (mut Walker, u64) -> ()) -> SheetLists fails { solstice.Fault } {
+    let l = SheetLists { on: .Some(solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }), items: names }
+    if side.kept(owner) is .Some(targets) {
+        l.targets = targets
+        return l
+    }
+    let .Some(rels) = side.find(file.package, solstice.rels_of(sheet.part)) else { return l }
+    let folder = solstice.folder_of(sheet.part)
+    let links: Vec<(str, str)> = []
+    for tag in file.package.link_tags(rels)? {
+        l.targets.insert(tag.attr(.None, "Id").to_owned(), tag.attr(.None, "Target").to_owned())
+        if solstice.linked(tag, folder) is .Some(target) { links.push((tag.attr(.None, "Type").to_owned(), target)) }
+    }
+    let done: std.BTreeSet<u64> = std.BTreeSet.new()
+    for (kind, space, root) in SIDE_PARTS {
+        for (type_of, target) in links {
+            if !type_of.ends_with("/relationships/$kind") { continue }
+            let .Some(index) = side.find(file.package, target) else { continue }
+            if !done.insert(index) || !side.has_root(index, space, root) || !side.open_once(index, owner) { continue }
+            let w = Walker.open(file.package, index)?
+            match root {
+                "table" => l.read_table(mut w)?,
+                "ThreadedComments" => l.read_threads(mut w, mut side)?,
+                "comments" => l.read_notes(mut w)?,
+                _ => l.read_drawing(mut w, file.package, mut side)?,
+            }
+            leave(mut w, index)
+        }
+    }
+    l
+}
+
+priv fn SheetLists.read_table(mut l: SheetLists, mut w: Walker) fails { solstice.Fault } {
+    let tag = w.reader.tag().to_owned()
+    let why = l.add(.Tables, tag, decoded(tag.attr(.None, "displayName").to_owned()), "")
+    if why != "" { w.leave(name_of(tag), 0, why) }
+    let comment = tag.attr(.None, "comment")
+    if comment.trim() != "" { w.leave(name_of(tag), std.text.char_count(comment), TABLE_COMMENT) }
+    while w.next()? {
+        let column = w.reader.tag().to_owned()
+        if tag.attr(.None, "headerRowCount") == "0" { w.leave(name_of(column), std.text.char_count(column.attr(.None, "name")), NO_HEADER) }
+        while w.child()? { let _ = w.visit()? }
+    }
+}
+
+/// Adds an item for the `ref` of an element. Gives why it cannot, or "".
+priv fn SheetLists.add(mut l: SheetLists, kind: solstice.ListKind, tag: solstice.Tag, name: str, value: str) -> str {
+    let .Some(area) = parse_area(tag.attr(.None, "ref").to_owned()) else { return BAD_RANGE }
+    if !(Cell { row: area.bottom, col: area.right }).fits() { return BAD_RANGE }
+    l.items.push(SheetItem { kind, top: area.top, bottom: area.bottom, item: solstice.ListItem { range: area.name(), name: name.clone(), value: value.clone() } })
+    ""
+}
+
+priv fn SheetLists.add_columns(mut l: SheetLists, tag: solstice.Tag) -> str {
+    let first = number_of(tag, "min") ?? 0
+    let last = std.num.min(number_of(tag, "max") ?? 0, MAX_COLUMN)
+    if first == 0 || last < first { return BAD_RANGE }
+    l.columns.push((first, last))
+    ""
+}
+
+/// Reads an element of a sheet that is not a row, up to its end.
+fn Walker.read_listed(mut w: Walker) fails { solstice.Fault } {
+    let tag = w.reader.tag().to_owned()
+    let settings = if w.holder() is .Some(parent) { parent.to_owned() } else { tag.clone() }
+    let text = w.text()?
+    if w.lists.on is .None { return }
+    let element = name_of(tag)
+    if settings.local == "headerFooter" {
+        w.lists.page_text.append_move(page_blocks(tag.local, settings, text))
+        return
+    }
+    if text.trim() != "" { w.leave(element, std.text.char_count(text), LOOSE_TEXT) }
+    let why = match tag.local {
+        "col" => w.lists.add_columns(tag),
+        "mergeCell" => w.lists.add(.Merged, tag, "", ""),
+        _ => {
+            if tag.attr(.None, "tooltip").trim() != "" { w.leave(element, 0, LINK_TIP) }
+            let (value, why) = link_address(tag, w.lists.targets)
+            let id = tag.attr(.DocumentRelationships, "id").to_owned()
+            if why == "" && id != "" && !w.lists.linked.insert(id.clone()) { w.lists.repeat((w.lists.targets.get_cloned(id) ?? "").len(), w.reader.part)? }
+            if why == "" { w.lists.add(.Links, tag, "", value) } else { why }
+        },
+    }
+    if why != "" { w.leave(element, 0, why) }
+}
+
+priv fn joined_spans(move spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    spans.sort()
+    let out: Vec<(u64, u64)> = []
+    for (first, last) in spans {
+        let end = out.len()
+        if end > 0 && first <= out[end - 1].1 + 1 { out[end - 1].1 = std.num.max(out[end - 1].1, last) } else { out.push((first, last)) }
+    }
+    out
+}
+
+/// The place of the first of the ascending `rows` that is not above `row`.
+priv fn first_from(rows: Vec<u64>, row: u64) -> u64 { std.slice.partition_point(rows, { r => r < row }) }
+
+priv fn has_row(rows: Vec<u64>, row: u64) -> bool { rows.get_cloned(first_from(rows, row)) == .Some(row) }
+
+/// `rows` has the number of each stored row that prints a cell.
+fn SheetLists.finish(mut l: SheetLists, move rows: Vec<u64>) {
+    rows.sort()
+    l.hidden.sort()
+    l.hidden.dedup()
+    l.columns = joined_spans(std.mem.take(mut l.columns))
+    for (first, last) in l.columns { l.items.push(SheetItem { kind: .Hidden, top: 1, bottom: MAX_ROW, item: solstice.ListItem { range: columns_name(first, last) } }) }
+    for (first, last) in joined_spans([(r, r) for r in l.hidden if !has_row(rows, r)]) { l.items.push(SheetItem { kind: .Hidden, top: first, bottom: last, item: solstice.ListItem { range: "$first:$last" } }) }
+    let extra = [r for r in l.extra if !has_row(rows, r)]
+    for item in l.items {
+        let is_whole = item.top == 1 && item.bottom == MAX_ROW
+        if !is_whole && first_from(rows, item.top) == first_from(rows, item.bottom + 1) { extra.push(item.top) }
+    }
+    extra.sort()
+    extra.dedup()
+    rows.append_cloned(extra)
+    rows.sort()
+    l.extra = extra
+    l.rows = rows
+    l.place_items()
+}
+
+/// Puts an item with no passage in a span of rows that was asked for on the first of its rows there. Comes after `finish`.
+fn SheetLists.ask(mut l: SheetLists, spans: Vec<(u64, u64)>) {
+    for (first, last) in joined_spans(spans.clone()) {
+        for i in 0..l.items.len() {
+            let from = std.num.max(first, l.items[i].top)
+            let to = std.num.min(last, l.items[i].bottom)
+            if from > to || first_from(l.rows, from) < first_from(l.rows, to + 1) { continue }
+            l.list_once(from, i)
+            l.extra.push(from)
+        }
+    }
+    l.extra.sort()
+    l.extra.dedup()
+}
+
+priv fn SheetLists.list_once(mut l: SheetLists, row: u64, item: u64) {
+    let others = l.once.remove(row) ?? []
+    others.push(item)
+    l.once.insert(row, others)
+}
+
+/// Puts each item on its rows. One that would take too long is only put on the first of them.
+priv fn SheetLists.place_items(mut l: SheetLists) {
+    let count = l.rows.len()
+    if count == 0 || l.items.is_empty() { return }
+    l.nodes = Vec.filled(2 * count, [])
+    let steps: u64 = 0
+    for i in 0..l.items.len() {
+        let from = first_from(l.rows, l.items[i].top)
+        let to = first_from(l.rows, l.items[i].bottom + 1)
+        let own = (to - from) * (1 + (l.items[i].item.name.len() + l.items[i].item.value.len()) / 64)
+        if to - from > 1 && steps + own > MAX_ITEM_STEPS {
+            l.list_once(l.rows[from], i)
+            l.is_short = true
+            continue
+        }
+        steps += own
+        from += count
+        to += count
+        while from < to {
+            if from % 2 == 1 {
+                l.nodes[from].push(i)
+                from += 1
+            }
+            if to % 2 == 1 {
+                to -= 1
+                l.nodes[to].push(i)
+            }
+            from /= 2
+            to /= 2
+        }
+    }
+}
+
+priv fn SheetLists.list_blocks(l: SheetLists, items: Vec<(solstice.ListKind, solstice.ListItem)>) -> Vec<solstice.Block> {
+    let out: Vec<solstice.Block> = []
+    for kind in solstice.LIST_KINDS {
+        let own = [i.1.clone() for i in items if i.0 == kind]
+        if !own.is_empty() { out.push(solstice.Block { body: .List { kind, on: l.on.clone(), items: own } }) }
+    }
+    out
+}
+
+/// The blocks under the line of the sheet. What belongs to whole columns is here when no row has a passage.
+fn SheetLists.sheet_blocks(l: SheetLists) -> Vec<solstice.Block> {
+    let out = l.page_text.clone()
+    if l.rows.is_empty() { out.append_move(l.list_blocks([(i.kind, i.item.clone()) for i in l.items])) }
+    out.append_move(l.on_sheet.clone())
+    out
+}
+
+/// The blocks under a row with a passage. `items` are those that its cells give.
+fn SheetLists.row_blocks(mut l: SheetLists, row: u64, move items: Vec<(solstice.ListKind, solstice.ListItem)>) -> Vec<solstice.Block> {
+    let found = l.once.remove(row) ?? []
+    let node = if l.nodes.is_empty() || !has_row(l.rows, row) { 0 } else { l.rows.len() + first_from(l.rows, row) }
+    while node > 0 {
+        found.append_cloned(l.nodes[node])
+        node /= 2
+    }
+    found.sort()
+    for i in found { items.push((l.items[i].kind, l.items[i].item.clone())) }
+    // An extra row has all the hidden rows from it on in one item.
+    if has_row(l.hidden, row) && !has_row(l.extra, row) { items.push((.Hidden, solstice.ListItem { range: "$row:$row" })) }
+    let out = l.list_blocks(items)
+    out.append_move(l.beside.remove(row) ?? [])
+    out
+}
+
+/// The next row above `before` that has a passage only for what belongs to it.
+fn SheetLists.next_extra(mut l: SheetLists, before: u64) -> Option<u64> {
+    let row = l.extra.get_cloned(l.extras_given)?
+    if row >= before { return .None }
+    l.extras_given += 1
+    .Some(row)
+}
 
 /// Whether a row or column is hidden. A height or width of zero hides it too.
-priv fn is_hidden(tag: solstice.Tag, size: str) -> bool { is_true(tag.attr(.None, "hidden")) || (std.num.parse_f64(tag.attr(.None, size).trim()) ?? 1.0) == 0.0 }
+fn is_hidden(tag: solstice.Tag, size: str) -> bool { is_true(tag.attr(.None, "hidden")) || (std.num.parse_f64(tag.attr(.None, size).trim()) ?? 1.0) == 0.0 }
 
-/// Why a row says less than the sheet shows, or "".
-fn row_reason(tag: solstice.Tag) -> str { if is_hidden(tag, "ht") { HIDDEN_ROW } else { "" } }
-
-/// The elements of a worksheet or the workbook that these lists are about, or None for any other.
+/// The elements of a worksheet, a table or the workbook that these lists are about, or None for any other.
 fn list_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
+    if parent.space is .Excel14 && tag.space is .Excel14 {
+        return match parent.local {
+            "conditionalFormattings" if tag.local == "conditionalFormatting" => .Some(.Named(CONDITIONAL)),
+            "dataValidations" if tag.local == "dataValidation" => .Some(.Named(VALIDATION)),
+            "sparklineGroups" if tag.local == "sparklineGroup" => .Some(.Named(SPARKLINES)),
+            _ => .None,
+        }
+    }
     if !(parent.space is .Excel) { return .None }
     if parent.local == "ext" {
         if !(tag.space is .Excel14) { return .None }
         return match tag.local {
-            "conditionalFormattings" => .Some(.Named(CONDITIONAL)),
-            "dataValidations" => .Some(.Named(VALIDATION)),
-            "sparklineGroups" => .Some(.Named(SPARKLINES)),
+            "conditionalFormattings" | "dataValidations" | "sparklineGroups" => .Some(.Enter),
             _ => .None,
         }
     }
@@ -56,14 +310,25 @@ fn list_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
             _ => .None,
         },
         "workbook" if tag.local == "definedNames" => .Some(.Enter),
-        "definedNames" if tag.local == "definedName" => .Some(.Named(DEFINED_NAME)),
-        "cols" if tag.local == "col" => .Some(if is_hidden(tag, "width") { .Named(HIDDEN_COLUMN) } else { .NoContent {} }),
-        "mergeCells" if tag.local == "mergeCell" => .Some(.Named(MERGED)),
-        "hyperlinks" if tag.local == "hyperlink" => .Some(.Named(LINK)),
+        "definedNames" if tag.local == "definedName" => .Some(.Read),
+        "cols" if tag.local == "col" => .Some(if is_hidden(tag, "width") { .Read } else { .NoContent {} }),
+        "mergeCells" if tag.local == "mergeCell" => .Some(.Read),
+        "hyperlinks" if tag.local == "hyperlink" => .Some(.Read),
         "dataValidations" if tag.local == "dataValidation" => .Some(.Named(VALIDATION)),
         "autoFilter" if tag.local == "filterColumn" => .Some(.Named(FILTER)),
         "headerFooter" => match tag.local {
-            "oddHeader" | "oddFooter" | "evenHeader" | "evenFooter" | "firstHeader" | "firstFooter" => .Some(.NoContent(PAGE_TEXT)),
+            "oddHeader" | "oddFooter" | "evenHeader" | "evenFooter" | "firstHeader" | "firstFooter" => .Some(.Read),
+            _ => .None,
+        },
+        "table" => match tag.local {
+            "autoFilter" | "tableColumns" => .Some(.Enter),
+            "sortState" | "tableStyleInfo" => .Some(.NoContent {}),
+            _ => .None,
+        },
+        "tableColumns" if tag.local == "tableColumn" => .Some(.Read),
+        "tableColumn" => match tag.local {
+            "calculatedColumnFormula" | "totalsRowFormula" => .Some(.Named(TABLE_FORMULA)),
+            "xmlColumnPr" | "extLst" => .Some(.NoContent {}),
             _ => .None,
         },
         "oleObjects" if tag.local == "oleObject" => .Some(.Named(EMBEDDED)),

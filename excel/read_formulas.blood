@@ -15,7 +15,7 @@ struct FoundFormula { origin: Origin = .Nowhere, within: Option<solstice.CellRan
 /// `find` needs the rows in the order in which `learn` got them, and all of them learned first.
 struct SheetFormulas { priv last_row: u64 = 0, priv shared: Vec<SharedFormula> = [], priv numbers: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv master_areas: OpenAreas = OpenAreas {}, priv ranges: Vec<solstice.CellRange> = [], priv range_areas: OpenAreas = OpenAreas {} }
 
-priv fn stored_text(f: StoredFormula) -> str {
+fn stored_text(f: StoredFormula) -> str {
     let text = decoded(f.text).trim()
     if text.starts_with("=") { text[1..].clone() } else { text.clone() }
 }

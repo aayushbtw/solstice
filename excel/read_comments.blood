@@ -1,0 +1,226 @@
+namespace solstice.excel
+
+const MENTION: str = "Solstice prints the name in a mention, not the account behind it."
+const TWIN_PERSON: str = "The file has another person with the same id."
+const TWIN_COMMENT: str = "The sheet has another comment with the same id."
+const BAD_COMMENT_CELL: str = "The cell of this comment is not valid, so Solstice prints it for the whole sheet."
+const UNUSED_PERSON: str = "Solstice prints no comment of this person."
+const SHARED_PART: str = "More than one sheet has this part. Solstice prints it at the first of them."
+const UNLISTED_COMMENTS: str = "Solstice reads only the comments of worksheets that the workbook lists."
+
+struct Person { name: str, part: u64, element: str, is_used: bool = false }
+
+/// What the sheets share for their comments and drawings. `parts` has the first part behind each name, as `solstice.same_name` gives it.
+/// `pictures` are the parts that print as pictures, with a `/` in front of such a name.
+/// `roots` has the root of each XML part by its index.
+/// `read` are the tables, comments and drawings of the sheets so far, and `shared` those that a later sheet has too.
+/// `repeated` are the worksheets that the workbook lists more than once, and `targets` the relationships of those that were read.
+struct SideParts { priv parts: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv people: std.BTreeMap<str, Person> = std.BTreeMap.new(), pictures: std.BTreeSet<str> = std.BTreeSet.new(), priv roots: std.BTreeMap<u64, solstice.Root> = std.BTreeMap.new(), priv repeated: std.BTreeSet<u64> = std.BTreeSet.new(), priv targets: std.BTreeMap<u64, std.BTreeMap<str, str>> = std.BTreeMap.new(), priv read: std.BTreeSet<u64> = std.BTreeSet.new(), priv shared: std.BTreeSet<u64> = std.BTreeSet.new() }
+
+/// `leave` gets what was left out of each list of persons and the index of its part.
+fn SideParts.read(file: solstice.Opened, book: Book, leave: (mut Walker, u64) -> ()) -> SideParts fails { solstice.Fault } {
+    let out = SideParts {}
+    for i in 0..file.package.len() { solstice.powerpoint.add_first(mut out.parts, solstice.same_name(file.package.name(i)), i) }
+    let sheets: std.BTreeSet<u64> = std.BTreeSet.new()
+    for sheet in book.sheets {
+        if sheet.part != "" && sheet.index is .Some(index) && !sheets.insert(index) { out.repeated.insert(index) }
+    }
+    for root in file.roots {
+        out.roots.insert(root.index, root.clone())
+        if !(root.space is .ThreadedComments) || root.local != "personList" { continue }
+        let w = Walker.open(file.package, root.index)?
+        while w.next()? {
+            let tag = w.reader.tag().to_owned()
+            let element = name_of(tag)
+            let id = tag.attr(.None, "id").to_owned()
+            if out.people.contains(id) { w.leave(element, 0, TWIN_PERSON) } else { out.people.insert(id, Person { name: tag.attr(.None, "displayName").to_owned(), part: root.index, element }) }
+            w.pass()?
+        }
+        leave(mut w, root.index)
+    }
+    out
+}
+
+/// `Package.find` without a search through all the names.
+fn SideParts.find(s: SideParts, package: solstice.Package, name: str) -> Option<u64> {
+    if package.archive.find(name) is .Some(i) { return .Some(i) }
+    s.parts.get_cloned(solstice.same_name(name))
+}
+
+fn SideParts.has_root(s: SideParts, index: u64, space: solstice.Space, local: str) -> bool { s.roots.get_view(index) is .Some(root) && root.space == space && root.local == local }
+
+/// Whether no sheet before had this part. `sheet` is the index of the worksheet that links to it.
+fn SideParts.open_once(mut s: SideParts, index: u64, sheet: u64) -> bool {
+    let is_new = s.read.insert(index)
+    if !is_new || s.repeated.contains(sheet) { let _ = s.shared.insert(index) }
+    is_new
+}
+
+/// Keeps the relationships of a worksheet that the workbook lists again.
+fn SideParts.keep(mut s: SideParts, sheet: u64, move targets: std.BTreeMap<str, str>) { if s.repeated.contains(sheet) { s.targets.insert(sheet, targets) } }
+
+/// The relationships that `keep` got for this worksheet.
+fn SideParts.kept(mut s: SideParts, sheet: u64) -> Option<std.BTreeMap<str, str>> { s.targets.remove(sheet) }
+
+fn SideParts.name_left(s: SideParts, mut survey: solstice.Survey, package: solstice.Package) {
+    for index in s.shared.to_vec_cloned() { survey.name(package.name(index), "", 0, SHARED_PART) }
+    for (_, person) in s.people.entries_cloned() {
+        if !person.is_used { survey.name(package.name(person.part), person.element, 0, UNUSED_PERSON) }
+    }
+}
+
+priv fn SideParts.author(mut s: SideParts, id: str) -> Option<str> {
+    let person = s.people.remove(id)?
+    person.is_used = true
+    let name = person.name.clone()
+    s.people.insert(id.clone(), person)
+    .Some(name)
+}
+
+/// The elements of comments, threaded comments and persons, or None for any other.
+fn comment_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
+    if parent.space is .Excel && tag.space is .Excel {
+        return match parent.local {
+            "comments" if tag.local == "authors" || tag.local == "commentList" => .Some(.Enter),
+            "authors" if tag.local == "author" => .Some(.Read),
+            "commentList" if tag.local == "comment" => .Some(.Read),
+            "comment" if tag.local == "text" => .Some(.Read),
+            "comment" if tag.local == "commentPr" => .Some(.NoContent {}),
+            _ => .None,
+        }
+    }
+    if !(parent.space is .ThreadedComments) { return .None }
+    if !(tag.space is .ThreadedComments) { return .Some(.Named(UNREAD_ELEMENT)) }
+    match parent.local {
+        "ThreadedComments" if tag.local == "threadedComment" => .Some(.Read),
+        "personList" if tag.local == "person" => .Some(.Read),
+        "threadedComment" if tag.local == "text" || tag.local == "extLst" => .Some(.Read),
+        "threadedComment" if tag.local == "mentions" => .Some(.Enter),
+        "mentions" if tag.local == "mention" => .Some(.Named(MENTION)),
+        _ => .Some(if tag.local == "extLst" { .NoContent {} } else { .Named(UNREAD_ELEMENT) }),
+    }
+}
+
+/// Counts text that many items can repeat, so that a small file cannot fill the memory.
+fn count_repeated(mut total: u64, bytes: u64, part: str) fails { solstice.Fault } {
+    total += bytes
+    if total > solstice.powerpoint.MAX_NAME_BYTES { fail solstice.Fault { kind: .TooLarge, part: part.clone(), why: "The names and addresses that this part repeats take more than ${solstice.powerpoint.MAX_NAME_BYTES} bytes." } }
+}
+
+fn SheetLists.repeat(mut l: SheetLists, bytes: u64, part: str) fails { solstice.Fault } { count_repeated(mut l.repeated, bytes, part)? }
+
+/// The place of a cell, or of the sheet without one.
+fn SheetLists.place(mut l: SheetLists, cell: Option<Cell>, part: str) -> Option<solstice.Place> fails { solstice.Fault } {
+    let on = l.on.clone()?
+    if on.section is .Named(name) { l.repeat(name.len(), part)? }
+    .Some(if cell is .Some(c) { solstice.Place { spot: .Grid(.Area(c.area())), ..on } } else { on })
+}
+
+/// Keeps blocks for the row of a cell, or for the sheet without one.
+fn SheetLists.hang(mut l: SheetLists, cell: Option<Cell>, move blocks: Vec<solstice.Block>) {
+    let .Some(c) = cell else {
+        l.on_sheet.append_move(blocks)
+        return
+    }
+    let all = l.beside.remove(c.row) ?? []
+    all.append_move(blocks)
+    l.beside.insert(c.row, all)
+    l.extra.push(c.row)
+}
+
+/// `parent` is the id of the comment that it is a reply to, or "".
+priv struct Remark { cell: Option<Cell>, parent: str = "", reply: solstice.Reply, is_resolved: bool = false }
+
+priv fn Walker.comment_cell(mut w: Walker, tag: solstice.Tag) -> Option<Cell> {
+    if parse_area(tag.attr(.None, "ref").to_owned()) is .Some(area) && (Cell { row: area.top, col: area.left }).fits() { return .Some(Cell { row: area.top, col: area.left }) }
+    w.leave(name_of(tag), 0, BAD_COMMENT_CELL)
+    .None
+}
+
+priv fn SheetLists.add_comment(mut l: SheetLists, move r: Remark, move replies: Vec<solstice.Reply>, part: str) fails { solstice.Fault } {
+    l.comments += 1
+    l.replies += replies.len()
+    let on = l.place(r.cell, part)?
+    let solstice.Reply { author, date, text } = r.reply
+    l.hang(r.cell, [solstice.Block { is_searched: false, body: .Comment { on, author, date, text, replies, is_resolved: r.is_resolved } }])
+}
+
+/// The checksum of the text of a comment says nothing.
+priv fn Walker.comment_extensions(mut w: Walker) fails { solstice.Fault } {
+    let depth = w.reader.depth()
+    while true {
+        if !w.child()? {
+            if w.reader.depth() <= depth { return }
+            continue
+        }
+        match w.reader.tag().local.clone() {
+            "ext" => {},
+            "checksum" => { let _ = w.reader.skip_element()? },
+            "hyperlink" => w.skip(solstice.powerpoint.COMMENT_LINK_REASON)?,
+            _ => w.skip(UNREAD_ELEMENT)?,
+        }
+    }
+}
+
+/// Reads the threaded comments of a sheet, which are a flat list.
+fn SheetLists.read_threads(mut l: SheetLists, mut w: Walker, mut side: SideParts) fails { solstice.Fault } {
+    let part = w.reader.part.clone()
+    let remarks: Vec<Remark> = []
+    let first: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    while w.next()? {
+        let tag = w.reader.tag().to_owned()
+        let element = name_of(tag)
+        let author = ""
+        if side.author(tag.attr(.None, "personId").to_owned()) is .Some(name) { author = name } else { w.leave(element, 0, solstice.powerpoint.NO_AUTHOR_REASON) }
+        l.repeat(author.len(), part)?
+        let id = tag.attr(.None, "id").to_owned()
+        if id != "" && first.contains(id) { w.leave(element, 0, TWIN_COMMENT) } else if id != "" { first.insert(id, remarks.len()) }
+        let text = ""
+        let depth = w.reader.depth()
+        while w.next_in(depth)? {
+            if w.reader.tag().local == "text" { text.push(w.text()?) } else { w.comment_extensions()? }
+        }
+        let cell = w.comment_cell(tag)
+        remarks.push(Remark { cell, parent: tag.attr(.None, "parentId").to_owned(), reply: solstice.Reply { author, date: tag.attr(.None, "dT").to_owned(), text }, is_resolved: is_true(tag.attr(.None, "done")) })
+    }
+    let tops = solstice.powerpoint.tops_of([if r.parent == "" { .None } else { first.get_cloned(r.parent) } for r in remarks])
+    let replies: Vec<Vec<solstice.Reply>> = Vec.filled(remarks.len(), [])
+    for i in 0..tops.len() {
+        if tops[i] != i { replies[tops[i]].push(remarks[i].reply.clone()) }
+    }
+    for i in 0..tops.len() {
+        if tops[i] != i { continue }
+        if remarks[i].cell is .Some(cell) { l.threads.insert(cell) }
+        l.add_comment(remarks[i].clone(), std.mem.take(mut replies[i]), part)?
+    }
+}
+
+/// Reads the notes of a sheet, which Excel calls comments in the file. For older programs, a sheet stores each thread again as a note.
+fn SheetLists.read_notes(mut l: SheetLists, mut w: Walker) fails { solstice.Fault } {
+    let part = w.reader.part.clone()
+    let authors: Vec<Person> = []
+    while w.next()? {
+        let tag = w.reader.tag().to_owned()
+        let element = name_of(tag)
+        if tag.local == "author" {
+            authors.push(Person { name: decoded(w.text()?), part: 0, element })
+            continue
+        }
+        let text = ""
+        let depth = w.reader.depth()
+        while w.next_in(depth)? { text.push(w.runs()?) }
+        let cell = w.comment_cell(tag)
+        let author = ""
+        let number = number_of(tag, "authorId") ?? std.u64.MAX
+        if number < authors.len() {
+            authors[number].is_used = true
+            if authors[number].name.starts_with("tc=") && cell is .Some(c) && l.threads.contains(c) { continue }
+            l.repeat(authors[number].name.len(), part)?
+            author = authors[number].name.clone()
+        } else { w.leave(element, 0, solstice.powerpoint.NO_AUTHOR_REASON) }
+        l.add_comment(Remark { cell, reply: solstice.Reply { author, text } }, [], part)?
+    }
+    for author in authors {
+        if !author.is_used { w.leave(author.element, 0, solstice.powerpoint.UNUSED_AUTHOR_REASON) }
+    }
+}

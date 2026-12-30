@@ -1,0 +1,172 @@
+namespace solstice
+
+/// The cells of a `ListItem`, such as `A1:B2`, `5:9` or `C:D`. Without `rows` or `columns` it has all of them.
+@derive(Copy)
+priv struct ListRange { rows: Option<(u64, u64)> = .None, columns: Option<(u64, u64)> = .None }
+
+/// The items of one kind. `latest` has the last one with the same columns, name and value, or the same range when its rows do not join.
+/// `around` is the size of the list without its items.
+priv struct RowList { kind: ListKind, items: Vec<ListItem> = [], latest: std.BTreeMap<ListItem, u64> = std.BTreeMap.new(), around: TextSize = TextSize {}, size: TextSize = TextSize {} }
+
+/// `before` is what `latest` had, and `range` the one before the item grew.
+priv enum ListChange { Add { list: u64, key: ListItem, before: Option<u64> }, Grow { list: u64, item: u64, range: str } }
+
+/// The lists of the printed rows of one sheet. `changes` are those since the last `mark`.
+struct RowLists { priv is_json: bool, priv on: Option<Place> = .None, priv lists: Vec<RowList> = [], priv changes: Vec<ListChange> = [] }
+
+priv fn parse_range(text: str) -> Option<ListRange> {
+    if parse_cells(text) is .Some(cells) { return .Some(ListRange { rows: .Some((cells.top(), cells.bottom())), columns: if cells is .Area(area) { .Some((area.left, area.right)) } else { .None } }) }
+    let ends = text.split(":")
+    if ends.len() != 2 { return .None }
+    let .Some(.Area(area)) = parse_cells("${ends[0]}1:${ends[1]}1") else { return .None }
+    .Some(ListRange { columns: .Some((area.left, area.right)) })
+}
+
+priv fn ListRange.name(r: ListRange) -> str {
+    if r.rows is .Some(rows) && r.columns is .Some(columns) { return solstice.excel.Area { top: rows.0, left: columns.0, bottom: rows.1, right: columns.1 }.name() }
+    if r.rows is .Some(rows) { return "${rows.0}:${rows.1}" }
+    if r.columns is .Some(columns) { "${column_name(columns.0)}:${column_name(columns.1)}" } else { "" }
+}
+
+priv fn meets_columns(own: (u64, u64), columns: (u64, u64)) -> bool { own.0 <= columns.1 && columns.0 <= own.1 }
+
+/// The part of an item in these columns. Only number formats are clipped.
+priv fn ListItem.within(i: ListItem, kind: ListKind, columns: (u64, u64)) -> Option<ListItem> {
+    let .Some(range) = parse_range(i.range) else { return .Some(i.clone()) }
+    let .Some(own) = range.columns else { return .Some(i.clone()) }
+    if !meets_columns(own, columns) { return .None }
+    if !(kind is .NumberFormats) { return .Some(i.clone()) }
+    .Some(ListItem { range: ListRange { columns: .Some((std.num.max(own.0, columns.0), std.num.min(own.1, columns.1))), ..range }.name(), ..i.clone() })
+}
+
+priv fn place_columns(p: Place) -> Option<(u64, u64)> { if cells_of(p) is .Some(cells) && cells is .Area(area) { .Some((area.left, area.right)) } else { .None } }
+
+/// The blocks after a sheet row that belong to these columns. One without a place goes with the one before it.
+priv fn blocks_within(after: Vec<Block>, columns: (u64, u64)) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let is_kept = true
+    for b in after {
+        if b.body is .List { kind, on, items } {
+            let kept: Vec<ListItem> = []
+            for item in items {
+                if item.within(kind, columns) is .Some(part) { kept.push(part) }
+            }
+            if !kept.is_empty() { out.push(Block { body: .List { kind, on: on.clone(), items: kept }, ..b.clone() }) }
+            continue
+        }
+        if own_place(b) is .Some(on) { is_kept = if place_columns(on) is .Some(own) { meets_columns(own, columns) } else { true } }
+        if is_kept { out.push(b.clone()) }
+    }
+    out
+}
+
+/// The columns that have to be shown to see the cells of a sheet row and all that belongs to it. They ascend from `first`.
+priv fn columns_needed(p: Passage, first: u64) -> Vec<u64> {
+    let out = columns_of(p.block)
+    for b in p.after {
+        if b.body is .List { kind, items, .. } {
+            for item in items {
+                if parse_range(item.range) is .Some(range) && range.columns is .Some(own) {
+                    out.push(std.num.max(own.0, first))
+                    if kind is .NumberFormats { out.push(std.num.max(own.1, first)) }
+                }
+            }
+        } else if own_place(b) is .Some(on) && place_columns(on) is .Some(own) { out.push(std.num.max(own.0, first)) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn RowLists.item_text(l: RowLists, item: ListItem) -> str { if l.is_json { with_codes(item_json(item)) } else { item.print() } }
+
+/// What the list adds to the output, with its line end or the comma before it.
+priv fn RowLists.list_text(l: RowLists, kind: ListKind, items: Vec<ListItem>) -> str {
+    let block = Block { body: .List { kind, on: l.on.clone(), items: items.clone() } }
+    if l.is_json { ",\n${Passage { block }.json()}" } else { "${block_line(block)}\n" }
+}
+
+priv fn RowLists.index_of(mut l: RowLists, kind: ListKind) -> u64 {
+    for i in 0..l.lists.len() {
+        if l.lists[i].kind == kind { return i }
+    }
+    l.lists.push(RowList { kind })
+    l.lists.len() - 1
+}
+
+priv fn RowLists.grow(mut l: RowLists, list: u64, item: u64, range: str) {
+    let old = l.lists[list].items[item].range.clone()
+    l.lists[list].size.take(old)
+    l.lists[list].size.add(range)
+    l.lists[list].items[item].range = range.clone()
+}
+
+/// An item that is there already is not added again. Number formats and hidden rows grow when the next row has the same.
+fn RowLists.add(mut l: RowLists, sheet: Option<Place>, kind: ListKind, item: ListItem) {
+    l.on = sheet.clone()
+    let list = l.index_of(kind)
+    let range: Option<ListRange> = if kind is .NumberFormats | .Hidden { parse_range(item.range) } else { .None }
+    let key = item.clone()
+    if range is .Some(own) && own.rows is .Some(_) { key.range = ListRange { rows: .None, ..own }.name() }
+    let before = l.lists[list].latest.get_cloned(key)
+    if before is .Some(at) {
+        let .Some(own) = range else { return }
+        let .Some(rows) = own.rows else { return }
+        let last = if parse_range(l.lists[list].items[at].range) is .Some(found) { found.rows ?? rows } else { rows }
+        if last.0 <= rows.0 && rows.1 <= last.1 { return }
+        if last.1 + 1 == rows.0 {
+            l.changes.push(.Grow { list, item: at, range: l.lists[list].items[at].range.clone() })
+            l.grow(list, at, ListRange { rows: .Some((last.0, rows.1)), ..own }.name())
+            return
+        }
+    }
+    let text = l.item_text(item)
+    if l.lists[list].items.is_empty() {
+        let around = TextSize {}
+        around.add(l.list_text(kind, [item.clone()]))
+        around.take(text)
+        l.lists[list].around = around
+    }
+    l.lists[list].size.add(text)
+    l.lists[list].latest.insert(key.clone(), l.lists[list].items.len())
+    l.lists[list].items.push(item.clone())
+    l.changes.push(.Add { list, key, before })
+}
+
+fn RowLists.is_empty(l: RowLists) -> bool { l.lists.all({ list => list.items.is_empty() }) }
+
+fn RowLists.size(l: RowLists) -> TextSize {
+    let all = TextSize {}
+    for list in l.lists {
+        if list.items.is_empty() { continue }
+        let between = 2 * (list.items.len() - 1)
+        all.characters += list.around.characters + list.size.characters + between
+        all.bytes += list.around.bytes + list.size.bytes + between
+    }
+    all
+}
+
+fn RowLists.mark(mut l: RowLists) { l.changes.clear() }
+
+/// Drops all that was added after the last `mark`.
+fn RowLists.back(mut l: RowLists) {
+    while (try l.changes.pop()).ok() is .Some(change) {
+        match change {
+            .Grow { list, item, range } => l.grow(list, item, range),
+            .Add { list, key, before } => {
+                if (try l.lists[list].items.pop()).ok() is .Some(item) { l.lists[list].size.take(l.item_text(item)) }
+                if before is .Some(at) { l.lists[list].latest.insert(key, at) } else { let _ = l.lists[list].latest.remove(key) }
+            },
+        }
+    }
+}
+
+fn RowLists.blocks(l: RowLists) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for kind in LIST_KINDS {
+        for list in l.lists {
+            if list.kind == kind && !list.items.is_empty() { out.push(Block { body: .List { kind, on: l.on.clone(), items: list.items.clone() } }) }
+        }
+    }
+    out
+}

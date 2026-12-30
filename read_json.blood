@@ -127,6 +127,7 @@ priv fn reply_json(r: Reply) -> str {
 
 priv fn item_json(i: ListItem) -> str {
     let f = JsonFields {}
+    f.text("name", i.name)
     f.text("range", i.range)
     f.text("value", i.value)
     f.object()
@@ -290,7 +291,7 @@ priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
             f.text("text", text)
         },
         .List { on, items, .. } => {
-            f.text("on", on.name())
+            f.on(on)
             f.list("items", [item_json(i) for i in items])
         },
         .ColumnsLeftOut { on, only } => {

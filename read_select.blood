@@ -46,6 +46,28 @@ pub fn Choice.new(places: Vec<Places>, in_workbook: bool, only: Vec<Places>, fro
     Choice { only: only.clone(), from: from.clone(), places: places.clone(), in_workbook, sheets, is_started: from is .None, was_printed: is_all }
 }
 
+/// The spans of rows that were asked for in each sheet, by its name. A sheet without any was asked for as a whole or not at all.
+fn Choice.rows_asked(c: Choice) -> std.BTreeMap<str, Vec<(u64, u64)>> {
+    let out: std.BTreeMap<str, Vec<(u64, u64)>> = std.BTreeMap.new()
+    let whole: Vec<str> = []
+    let places = [o.first.clone() for o in c.only]
+    if places.is_empty() && c.from is .Some(from) { places.push(Place { section: from.section.clone(), spot: .Whole }) }
+    for p in places {
+        let .Named(name) = p.section else { continue }
+        let start: Option<Cells> = if c.from is .Some(from) && from.section == p.section { cells_of(from) } else { .None }
+        let cells = cells_of(p)
+        if start is .None && cells is .None { whole.push(name.clone()) }
+        let first = std.num.max(if start is .Some(s) { s.top() } else { 1 }, if cells is .Some(own) { own.top() } else { 1 })
+        let last = if cells is .Some(own) { own.bottom() } else { solstice.excel.MAX_ROW }
+        if first > last { continue }
+        let spans = out.remove(name) ?? []
+        spans.push((first, last))
+        out.insert(name.clone(), spans)
+    }
+    for name in whole { let _ = out.remove(name) }
+    out
+}
+
 fn Cells.top(c: Cells) -> u64 {
     match c {
         .Area(area) => area.top,
@@ -87,8 +109,8 @@ fn own_place(b: Block) -> Option<Place> {
     match b.body {
         .Slide { number, .. } => .Some(Place { section: .Slide(number), spot: .Whole }),
         .SlideNotes(on) => .Some(Place { section: if on.section is .Slide(number) { .Notes(number) } else { on.section.clone() }, spot: .Whole }),
-        .List { on, .. } | .ColumnsLeftOut { on, .. } => .Some(on.clone()),
-        .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
+        .ColumnsLeftOut { on, .. } => .Some(on.clone()),
+        .List { on, .. } | .Note { on, .. } | .Comment { on, .. } | .Change { on, .. } | .TextBox(on) | .Picture { on, .. } | .Chart { on, .. } | .Diagram { on, .. } | .Equation { on, .. } => on.clone(),
         .Paragraph(_) | .Table { .. } | .Sheet { .. } | .Row(_) | .Header { .. } | .Footer { .. } => .None,
     }
 }
@@ -252,7 +274,7 @@ pub fn Choice.look(mut c: Choice, p: Passage) -> Pick {
         let asked = Places { first: from.clone(), last: from.clone() }
         c.is_started = c.is_reached(from) || blocks.any({ b => b.at is .Some(at) && asked.covers(at) })
     }
-    let .Some(place) = own else { return Pick { is_printed: c.was_printed } }
+    let .Some(place) = own else { return Pick { is_printed: if p.block.body is .List { .. } { c.prints_the_rest() } else { c.was_printed } } }
     if !c.is_started { cut = .None }
     if c.only.is_empty() {
         c.was_printed = c.is_started

@@ -244,7 +244,12 @@ pub enum ChangeLink { None, JoinedWith { at: Place }, MovedTo { at: Place }, Mov
 @derive(Copy, Eq)
 pub enum ListKind { NumberFormats, Merged, Hidden, Names, Tables, Links }
 
-pub struct ListItem { pub range: str, pub value: str = "" }
+/// The order in which the lists of a sheet print.
+const LIST_KINDS: [ListKind; 6] = [.NumberFormats, .Merged, .Hidden, .Names, .Tables, .Links]
+
+/// `name` is what a defined name or a table is called. One that is no range of cells has "" as its `range`.
+@derive(Eq, Ord)
+pub struct ListItem { pub range: str, pub name: str = "", pub value: str = "" }
 
 pub enum Body {
     Paragraph { paragraph: Paragraph }
@@ -271,7 +276,8 @@ pub enum Body {
     /// Its items follow as list items.
     Diagram { on: Option<Place> = .None, part: str }
     Equation { on: Option<Place> = .None, part: str, text: str }
-    List { kind: ListKind, on: Place, items: Vec<ListItem> }
+    /// Without `on` it belongs to the workbook.
+    List { kind: ListKind, on: Option<Place> = .None, items: Vec<ListItem> }
     /// Cells of the row `on` that did not fit. `only` is the place that shows them.
     ColumnsLeftOut { on: Place, only: Place }
 }

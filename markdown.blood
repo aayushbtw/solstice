@@ -368,6 +368,8 @@ priv fn as_item(text: str) -> str {
 
 priv fn item_text(text: str) -> str { comment_text(as_item(text)) }
 
+fn ListItem.print(i: ListItem) -> str { std.text.join([item_text(part) for part in [i.name.clone(), i.range.clone(), i.value.clone()] if part != ""], " ") }
+
 priv fn odd_characters(text: str) -> Vec<str> {
     let names = [("\u{A0}", "no-break spaces"), ("\u{2011}", "no-break hyphens"), ("\u{AD}", "soft hyphens")]
     let found = [n.1.clone() for n in names if text.contains(n.0)]
@@ -557,6 +559,8 @@ priv fn Markdown.row(mut m: Markdown, at: Option<Place>, cells: RowCells) {
             if grid_row(at) is .Some(number) { m.formulas.add(number, list) }
         },
     }
+    // A sheet row without cells is only there for what belongs to it.
+    if m.table.is_sheet && texts.is_empty() { return }
     let line: Vec<str> = if m.table.is_sheet { [row_number(at)] } else { [] }
     let used: u64 = 0
     for column in m.table.columns {
@@ -767,7 +771,7 @@ priv fn block_line(b: Block) -> str {
         .Chart { on, kind, title, part, .. } => comment_line(commas([on_thing("chart", on), kind.clone(), if title == "" { "" } else { in_quotes(title) }, from_part(part)])),
         .Diagram { on, part } => comment_line(commas([on_thing("diagram", on), from_part(part)])),
         .Equation { on, text, .. } => with_comment(printed_tokens(text_tokens(text), Setting { starts_line: true }), [on_thing("equation", on), std.text.join(odd_characters(text), ", ")]),
-        .List { kind, items, .. } => comment_line("${list_name(kind)}: ${std.text.join([if item.value == "" { as_item(item.range) } else { "${as_item(item.range)} ${as_item(item.value)}" } for item in items], "; ")}"),
+        .List { kind, items, .. } => "<!-- ${list_name(kind)}: ${std.text.join([item.print() for item in items], "; ")} -->",
         .ColumnsLeftOut { on, only } => {
             let .Some(.Area(area)) = cells_of(only) else { return "" }
             let (are, them) = if area.left == area.right { ("is", "it") } else { ("are", "them") }

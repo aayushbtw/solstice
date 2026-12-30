@@ -1,0 +1,233 @@
+namespace solstice.excel
+
+const HIDDEN_SHAPE: str = "Solstice does not say yet which shapes are hidden."
+const SHAPE_ALT: str = "Solstice does not read the alt text of shapes yet."
+const PICTURE_TITLE: str = "Solstice prints the description of this picture, not its title."
+const LINKED_TOO: str = "Solstice prints the picture in the file, not the address that it is linked to."
+const SHAPE_LINK: str = "Solstice does not read links on shapes and their text in Excel files yet."
+const CELL_TEXT: str = "Solstice prints the stored text of this shape, not the cell that it comes from."
+const SHAPE_LIST: str = "Solstice prints the text of shapes without their bullets and numbers."
+const SHAPE_EQUATION: str = "Solstice does not read equations in Excel files yet."
+const CHART: str = "Solstice does not read charts in Excel files yet."
+const DIAGRAM: str = "Solstice does not read diagrams in Excel files yet."
+const SLICER: str = "Solstice does not read slicers and timelines."
+const INK: str = "Solstice does not read ink."
+const UNLISTED_DRAWING: str = "Solstice reads only the drawings of worksheets that the workbook lists."
+const VML_DRAWING: str = "Solstice does not read VML drawings. It reads the text of notes from another part."
+
+/// Marks the shape of a form control or an embedded object. Excel always hides that shape and shows the object itself.
+const OBJECT_SHAPE: str = "{63B3BB69-23CF-44E3-9099-C40C66FF867C}"
+
+/// The elements of a drawing part, or None for any other. An element is `Read` only where one of the functions below reads it.
+fn drawing_role(parent: solstice.Tag, tag: solstice.Tag) -> Option<ElementRole> {
+    if !(parent.space is .SheetDrawing | .Drawing) { return .None }
+    let name = tag.local.clone()
+    let is_text = tag.space is .Drawing
+    if parent.local == "graphicData" { return .Some(.Read) }
+    if parent.local == "p" && tag.space is .Drawing14 | .Math { return .Some(.Named(SHAPE_EQUATION)) }
+    if name == "contentPart" { return .Some(.Named(INK)) }
+    if parent.local == "ext" { return .Some(.Named(UNREAD_ELEMENT)) }
+    if !(tag.space is .SheetDrawing | .Drawing) { return .Some(.Named(UNREAD_ELEMENT)) }
+    if is_text && name == "extLst" { return .Some(.Enter) }
+    let is_link = name == "hlinkClick" || name == "hlinkMouseOver" || name == "hlinkHover"
+    .Some(match parent.local {
+        "wsDr" if name == "twoCellAnchor" || name == "oneCellAnchor" || name == "absoluteAnchor" => .Read,
+        "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" | "grpSp" => match name {
+            "from" | "to" | "pic" | "sp" | "cxnSp" => .Read,
+            "grpSp" | "graphicFrame" | "nvGrpSpPr" | "grpSpPr" => .Enter,
+            "pos" | "ext" | "clientData" => .NoContent {},
+            _ => .Named(UNREAD_ELEMENT),
+        },
+        "nvPicPr" | "nvSpPr" | "nvCxnSpPr" | "nvGrpSpPr" | "nvGraphicFramePr" => if name == "cNvPr" { .Read } else { .NoContent {} },
+        "pic" | "sp" | "cxnSp" => match name {
+            "nvPicPr" | "nvSpPr" | "nvCxnSpPr" | "blipFill" | "spPr" | "txBody" => .Enter,
+            "style" => .NoContent {},
+            _ => .Named(UNREAD_ELEMENT),
+        },
+        "graphicFrame" => if name == "nvGraphicFramePr" || name == "graphic" { .Enter } else { .NoContent {} },
+        "graphic" if name == "graphicData" => .Enter,
+        "blipFill" if name == "blip" => if parent.space is .SheetDrawing { .Read } else { .Named(solstice.powerpoint.FILL_REASON) },
+        "spPr" | "grpSpPr" if name == "blipFill" => .Enter,
+        "txBody" if name == "p" => .Read,
+        "p" | "r" | "fld" => match name {
+            "r" | "pPr" => .Enter,
+            "t" | "br" | "fld" | "rPr" => .Read,
+            "endParaRPr" => .NoContent {},
+            _ => .Named(UNREAD_ELEMENT),
+        },
+        "pPr" if name == "buChar" || name == "buAutoNum" || name == "buBlip" => .Named(SHAPE_LIST),
+        "rPr" | "cNvPr" if is_link => .Named(SHAPE_LINK),
+        "extLst" if name == "ext" && tag.attr(.None, "uri") == OBJECT_SHAPE => .Read,
+        "extLst" if name == "ext" => if solstice.powerpoint.is_empty_extension(tag.attr(.None, "uri")) { .NoContent {} } else { .Enter },
+        "blipFill" | "blip" | "spPr" | "grpSpPr" | "txBody" | "pPr" | "rPr" | "br" => .NoContent {},
+        _ => .Named(UNREAD_ELEMENT),
+    })
+}
+
+priv fn SideParts.targets(s: SideParts, package: solstice.Package, part: str) -> std.BTreeMap<str, solstice.powerpoint.Target> fails { solstice.Fault } {
+    let out: std.BTreeMap<str, solstice.powerpoint.Target> = std.BTreeMap.new()
+    let .Some(index) = s.find(package, solstice.rels_of(part)) else { return out }
+    let folder = solstice.folder_of(part)
+    for tag in package.link_tags(index)? {
+        let to = solstice.powerpoint.Target { to: tag.attr(.None, "Target").to_owned(), is_outside: true }
+        if solstice.linked(tag, folder) is .Some(target) {
+            let found = s.find(package, target)
+            to = solstice.powerpoint.Target { to: target, part: if found is .Some(i) { package.name(i) } else { "" } }
+        }
+        out.insert(tag.attr(.None, "Id").to_owned(), to)
+    }
+    out
+}
+
+/// Each picture and each shape with text belongs to the cell under its top left corner.
+fn SheetLists.read_drawing(mut l: SheetLists, mut w: Walker, package: solstice.Package, mut side: SideParts) fails { solstice.Fault } {
+    let targets = side.targets(package, w.reader.part)?
+    while w.next()? {
+        let at: Option<Cell> = .None
+        let depth = w.reader.depth()
+        while w.next_in(depth)? {
+            if !(w.reader.tag().space is .SheetDrawing) {
+                w.read_graphic()?
+                continue
+            }
+            match w.reader.tag().local.clone() {
+                "from" => at = w.corner()?,
+                "to" => { let _ = w.corner()? },
+                "pic" => l.read_picture(mut w, at, targets, mut side)?,
+                "cNvPr" => { let _ = w.shape_name(false)? },
+                _ => l.read_shape(mut w, at)?,
+            }
+        }
+    }
+}
+
+/// Reads what stands in the frame of a chart, a diagram or a slicer. All of these are only named yet.
+priv fn Walker.read_graphic(mut w: Walker) fails { solstice.Fault } {
+    let reason = match solstice.powerpoint.address_of_space(w.reader) {
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram" | "http://purl.oclc.org/ooxml/drawingml/diagram" => DIAGRAM,
+        _ => if w.reader.tag().space is .Chart { CHART } else if w.reader.tag().space is .SlicerDrawing { SLICER } else { UNREAD_ELEMENT },
+    }
+    w.skip(reason)?
+}
+
+/// Reads a corner of an anchor, such as `xdr:from`. None when it is no cell of a sheet.
+priv fn Walker.corner(mut w: Walker) -> Option<Cell> fails { solstice.Fault } {
+    let row: Option<u64> = .None
+    let col: Option<u64> = .None
+    while w.child()? {
+        let name = w.reader.tag().local.clone()
+        let text = w.text()?
+        let number = (try std.num.parse_u64(text.trim())).ok()
+        if name == "row" { row = number } else if name == "col" { col = number }
+    }
+    let (r, c) = (row?, col?)
+    if r < MAX_ROW && c < MAX_COLUMN { .Some(Cell { row: r + 1, col: c + 1 }) } else { .None }
+}
+
+/// Reads an `xdr:cNvPr` and gives its alt text, which is named when it is not that of a picture.
+priv fn Walker.shape_name(mut w: Walker, is_picture: bool) -> str fails { solstice.Fault } {
+    let tag = w.reader.tag().to_owned()
+    let element = name_of(tag)
+    let title = tag.attr(.None, "title").to_owned()
+    let alt = tag.attr(.None, "descr").to_owned()
+    if alt.trim() == "" { alt = title.clone() }
+    if alt.trim() == "" { alt = "" }
+    if !is_picture && alt != "" { w.leave(element, std.text.char_count(alt), SHAPE_ALT) }
+    if is_picture && title.trim() != "" && title != alt { w.leave(element, std.text.char_count(title), PICTURE_TITLE) }
+    let is_object = false
+    let depth = w.reader.depth()
+    while w.next_in(depth)? {
+        is_object = true
+        let _ = w.reader.skip_element()?
+    }
+    if is_true(tag.attr(.None, "hidden")) && !is_object { w.leave(element, 0, HIDDEN_SHAPE) }
+    alt
+}
+
+/// Reads the `a:blip` of a picture. Gives its part or its address, and why the file does not have it, or "".
+priv fn Walker.picture_file(mut w: Walker, targets: std.BTreeMap<str, solstice.powerpoint.Target>, mut side: SideParts) -> (str, str) fails { solstice.Fault } {
+    let tag = w.reader.tag().to_owned()
+    w.pass()?
+    let nowhere = solstice.powerpoint.Target { to: "" }
+    let link = tag.attr(.DocumentRelationships, "link").to_owned()
+    let target = targets.get_cloned(tag.attr(.DocumentRelationships, "embed").to_owned()) ?? nowhere.clone()
+    if link != "" && target.part == "" { target = targets.get_cloned(link) ?? nowhere } else if link != "" { w.leave(name_of(tag), 0, LINKED_TOO) }
+    if target.part != "" {
+        side.pictures.insert("/${solstice.same_name(target.part)}")
+        return (target.part, "")
+    }
+    if target.to.len() > solstice.word.MAX_LINK_BYTES { return ("", solstice.word.LONG_REASON) }
+    let why = if target.is_outside && target.to != "" { "" } else { solstice.powerpoint.NO_PICTURE_REASON }
+    (target.to, why)
+}
+
+priv fn SheetLists.read_picture(mut l: SheetLists, mut w: Walker, at: Option<Cell>, targets: std.BTreeMap<str, solstice.powerpoint.Target>, mut side: SideParts) fails { solstice.Fault } {
+    let element = name_of(w.reader.tag())
+    let alt = ""
+    let file = ("", solstice.powerpoint.NO_PICTURE_REASON.clone())
+    let depth = w.reader.depth()
+    while w.next_in(depth)? {
+        match w.reader.tag().local.clone() {
+            "cNvPr" => alt = w.shape_name(true)?,
+            "blip" => file = w.picture_file(targets, mut side)?,
+            _ => w.skip(UNREAD_ELEMENT)?,
+        }
+    }
+    let (part, why) = file
+    if why != "" { w.leave(element, 0, why) }
+    if alt == "" && part == "" { return }
+    l.repeat(part.len(), w.reader.part)?
+    let on = l.place(at, w.reader.part)?
+    l.hang(at, [solstice.Block { is_searched: false, body: .Picture { on, alt, part } }])
+}
+
+/// Reads a shape or a connector. One without text prints nothing.
+priv fn SheetLists.read_shape(mut l: SheetLists, mut w: Walker, at: Option<Cell>) fails { solstice.Fault } {
+    let tag = w.reader.tag().to_owned()
+    let blocks: Vec<solstice.Block> = []
+    let depth = w.reader.depth()
+    while w.next_in(depth)? {
+        if w.reader.tag().local == "cNvPr" {
+            let _ = w.shape_name(false)?
+            continue
+        }
+        let content = w.words()?
+        if content.all({ item => if item is .Text(text) { text.trim() == "" } else { false } }) { continue }
+        if blocks.is_empty() { blocks.push(solstice.Block { is_searched: false, body: .TextBox(l.place(at, w.reader.part)?) }) }
+        blocks.push(solstice.Block { at: l.place(at, w.reader.part)?, is_searched: false, body: .Paragraph(solstice.Paragraph { content }) })
+    }
+    if blocks.is_empty() { return }
+    if tag.attr(.None, "textlink") != "" { w.leave(name_of(tag), 0, CELL_TEXT) }
+    l.hang(at, blocks)
+}
+
+/// The text of the open `a:p` or `a:fld`.
+priv fn Walker.words(mut w: Walker) -> Vec<solstice.Inline> fails { solstice.Fault } {
+    let out: Vec<solstice.Inline> = []
+    let words = ""
+    let depth = w.reader.depth()
+    while w.next_in(depth)? {
+        let tag = w.reader.tag().to_owned()
+        match tag.local {
+            "t" => words.push(w.text()?),
+            "br" => {
+                w.pass()?
+                words.push("\n")
+            },
+            "fld" => {
+                if words != "" { out.push(.Text(std.mem.take(mut words))) }
+                let code = tag.attr(.None, "type")
+                out.push(.Field { code: if code == "" { "fld" } else { code.to_owned() }, inside: w.words()? })
+            },
+            _ => {
+                let strike = tag.attr(.None, "strike")
+                let raised = tag.attr(.None, "baseline")
+                if strike != "" && strike != "noStrike" { w.leave(name_of(tag), 0, STRUCK) }
+                if raised != "" && raised != "0" && raised != "0%" { w.leave(name_of(tag), 0, RAISED) }
+                w.pass()?
+            },
+        }
+    }
+    if words != "" { out.push(.Text(words)) }
+    out
+}

@@ -1,0 +1,103 @@
+namespace solstice.excel
+
+/// Excel allows 255 characters. Every row can repeat the code, so a longer one could fill the memory.
+const MAX_FORMAT_BYTES: u64 = 1_024
+const LONG_FORMAT: str = "Solstice does not print a number format of more than 1,024 bytes."
+const FIRST_OWN_FORMAT: u64 = 164
+
+/// The code that the English version of Excel shows for a format without a code in the file.
+priv fn built_in_code(id: u64) -> str {
+    match id {
+        0 => "",
+        1 => "0",
+        2 => "0.00",
+        3 => "#,##0",
+        4 => "#,##0.00",
+        5 => "$$#,##0_);($$#,##0)",
+        6 => "$$#,##0_);[Red]($$#,##0)",
+        7 => "$$#,##0.00_);($$#,##0.00)",
+        8 => "$$#,##0.00_);[Red]($$#,##0.00)",
+        9 => "0%",
+        10 => "0.00%",
+        11 => "0.00E+00",
+        12 => "# ?/?",
+        13 => "# ??/??",
+        14 => "m/d/yyyy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        18 => "h:mm AM/PM",
+        19 => "h:mm:ss AM/PM",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        22 => "m/d/yyyy h:mm",
+        37 => "#,##0_);(#,##0)",
+        38 => "#,##0_);[Red](#,##0)",
+        39 => "#,##0.00_);(#,##0.00)",
+        40 => "#,##0.00_);[Red](#,##0.00)",
+        41 => "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
+        42 => "_($$* #,##0_);_($$* (#,##0);_($$* \"-\"_);_(@_)",
+        43 => "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)",
+        44 => "_($$* #,##0.00_);_($$* (#,##0.00);_($$* \"-\"??_);_(@_)",
+        45 => "mm:ss",
+        46 => "[h]:mm:ss",
+        47 => "mm:ss.0",
+        48 => "##0.0E+0",
+        49 => "@",
+        _ => if id < FIRST_OWN_FORMAT { "built-in $id" } else { "unknown $id" },
+    }
+}
+
+/// The code of a number format, or "" for General.
+fn Styles.code(s: Styles, id: u64) -> str {
+    let .Some(code) = s.codes.get_view(id) else { return built_in_code(id) }
+    if std.text.eq_ignore_ascii_case(code, "General") { "" } else { code.to_owned() }
+}
+
+/// The code of each cell format, as its place in `codes`. The formats of a file can share one long code.
+struct FormatCodes { codes: Vec<str> = [], of_style: Vec<u64> = [] }
+
+fn FormatCodes.read(styles: Styles) -> FormatCodes {
+    let out = FormatCodes {}
+    let known: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for el in styles.formats {
+        let id = number_of(el.tag, "numFmtId") ?? 0
+        let place = known.get_cloned(id) ?? out.codes.len()
+        if place == out.codes.len() {
+            known.insert(id, place)
+            out.codes.push(styles.code(id))
+        }
+        out.of_style.push(place)
+    }
+    out
+}
+
+fn FormatCodes.is_long(f: FormatCodes, style: u64) -> bool { style < f.of_style.len() && f.codes[f.of_style[style]].len() > MAX_FORMAT_BYTES }
+
+/// The code to print for a cell format, or "" when there is none.
+fn FormatCodes.code(f: FormatCodes, style: u64) -> str { if style >= f.of_style.len() || f.is_long(style) { "" } else { f.codes[f.of_style[style]].clone() } }
+
+/// The number formats in a row. `counts` says for each of its cells whether it shows a number.
+/// Other cells with the same format can stand between two that count.
+fn FormatCodes.runs(f: FormatCodes, row: StoredRow, counts: Vec<bool>) -> Vec<solstice.ListItem> {
+    let out: Vec<solstice.ListItem> = []
+    let run: Option<Area> = .None
+    let code = ""
+    let end: u64 = 0
+    for i in 0..=row.cells.len() {
+        let own = if i < row.cells.len() { f.code(row.cells[i].style) } else { "" }
+        if run is .Some(area) && i < row.cells.len() && own == code && row.cells[i].at.col == end + 1 {
+            end += 1
+            if counts[i] { run = .Some(area.with(row.cells[i].at)) }
+            continue
+        }
+        if run is .Some(area) { out.push(solstice.ListItem { range: area.name(), value: code.clone() }) }
+        run = .None
+        if i < row.cells.len() && counts[i] && own != "" {
+            run = .Some(row.cells[i].at.area())
+            end = row.cells[i].at.col
+            code = own
+        }
+    }
+    out
+}

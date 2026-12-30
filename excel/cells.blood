@@ -17,7 +17,8 @@ enum ElementRole { Read, Enter, NoContent { reason: str = UNREAD_ELEMENT }, Name
 /// An element that was not read with all that it holds, or a row or cell with a place that is not right.
 struct Leftover { element: str, characters: u64, reason: str }
 
-struct Walker { reader: solstice.Reader, left: Vec<Leftover> = [], row: u64 = 0 }
+/// `next_row` gives `lists` what is not a row.
+struct Walker { reader: solstice.Reader, left: Vec<Leftover> = [], row: u64 = 0, lists: SheetLists = SheetLists {} }
 
 @derive(Copy)
 enum Step { Read, Enter, Skipped }
@@ -33,18 +34,18 @@ fn Walker.drain(mut w: Walker, mut survey: solstice.Survey, part: str) {
     w.left.clear()
 }
 
-priv fn name_of(tag: solstice.Tag) -> str { solstice.qualified(tag.prefix, tag.local) }
+fn name_of(tag: solstice.Tag) -> str { solstice.qualified(tag.prefix, tag.local) }
 
-priv fn Walker.leave(mut w: Walker, element: str, characters: u64, reason: str) { w.left.push(Leftover { element: element.clone(), characters, reason: reason.clone() }) }
+fn Walker.leave(mut w: Walker, element: str, characters: u64, reason: str) { w.left.push(Leftover { element: element.clone(), characters, reason: reason.clone() }) }
 
-priv fn Walker.skip(mut w: Walker, reason: str) fails { solstice.Fault } {
+fn Walker.skip(mut w: Walker, reason: str) fails { solstice.Fault } {
     let element = name_of(w.reader.tag())
     let characters = w.reader.skip_element()?
     w.leave(element, characters, reason)
 }
 
 /// Goes to the next child of the open element, or to the end of that element. Then it returns false.
-priv fn Walker.child(mut w: Walker) -> bool fails { solstice.Fault } {
+fn Walker.child(mut w: Walker) -> bool fails { solstice.Fault } {
     let characters: u64 = 0
     let has_words = false
     let is_open = false
@@ -66,7 +67,7 @@ priv fn Walker.child(mut w: Walker) -> bool fails { solstice.Fault } {
 }
 
 /// The text of the element that just opened, up to its end.
-priv fn Walker.text(mut w: Walker) -> str fails { solstice.Fault } {
+fn Walker.text(mut w: Walker) -> str fails { solstice.Fault } {
     let out = ""
     while true {
         match w.reader.next()? {
@@ -112,11 +113,11 @@ priv fn extension_role(tag: solstice.Tag) -> ElementRole {
     if known.contains(tag.local) { .NoContent {} } else { .Named(UNREAD_ELEMENT) }
 }
 
-/// `parent` is the element around `tag`, without the `mc:AlternateContent` between them.
+/// `parent` is the `holder` of `tag`.
 priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
     if parent.space is .Excel {
         match parent.local {
-            "si" | "is" | "r" | "rPr" => return text_role(parent, tag),
+            "si" | "is" | "text" | "r" | "rPr" => return text_role(parent, tag),
             "sheetData" => return if tag.named(.Excel, "row") { .Read } else { .Named(UNREAD_ELEMENT) },
             "ext" => if list_role(parent, tag) is .Some(role) { return role } else { return extension_role(tag) },
             _ => {},
@@ -124,6 +125,8 @@ priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
     }
     if tag.space is .Compatibility && (tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback") { return .Enter }
     if list_role(parent, tag) is .Some(role) { return role }
+    if comment_role(parent, tag) is .Some(role) { return role }
+    if drawing_role(parent, tag) is .Some(role) { return role }
     if !(parent.space is .Excel) { return .Named(UNREAD_ELEMENT) }
     match parent.local {
         "workbook" => if tag.named(.Excel, "calcPr") { calculation_role(tag) } else { book_role(tag) },
@@ -138,14 +141,19 @@ priv fn role_of(parent: solstice.Tag, tag: solstice.Tag) -> ElementRole {
     }
 }
 
-priv fn Walker.role(w: Walker) -> ElementRole {
+/// The element around the current one, without the `mc:AlternateContent` between them.
+fn Walker.holder(w: Walker) -> Option<view solstice.Tag> {
     let up: u64 = 1
     while w.reader.parent(up) is .Some(tag) && tag.space is .Compatibility { up += 1 }
-    if w.reader.parent(up) is .Some(parent) { role_of(parent, w.reader.tag()) } else { .Named(UNREAD_ELEMENT) }
+    w.reader.parent(up)
+}
+
+priv fn Walker.role(w: Walker) -> ElementRole {
+    if w.holder() is .Some(parent) { role_of(parent, w.reader.tag()) } else { .Named(UNREAD_ELEMENT) }
 }
 
 /// Decides about the element that just opened. At `Skipped` the reader is at its end.
-priv fn Walker.visit(mut w: Walker) -> Step fails { solstice.Fault } {
+fn Walker.visit(mut w: Walker) -> Step fails { solstice.Fault } {
     let role = w.role()
     if w.reader.repeats() && role is .Read | .Named(_) { role = .Named(COPY) }
     match role {
@@ -162,13 +170,22 @@ priv fn Walker.visit(mut w: Walker) -> Step fails { solstice.Fault } {
 }
 
 /// Goes to the next element that the caller must read up to its end. False at the end of the part.
-fn Walker.next(mut w: Walker) -> bool fails { solstice.Fault } {
+fn Walker.next(mut w: Walker) -> bool fails { solstice.Fault } { w.next_in(1)? }
+
+/// The same inside the element that opened at `depth`.
+fn Walker.next_in(mut w: Walker, depth: u64) -> bool fails { solstice.Fault } {
     while true {
         if w.child()? {
             if w.visit()? is .Read { return true }
-        } else if w.reader.depth() <= 1 { return false }
+        } else if w.reader.depth() <= depth { return false }
     }
     false
+}
+
+/// Goes to the end of the element that just opened. Its attributes say all that a caller needs, so it names any content that the roles do not know.
+fn Walker.pass(mut w: Walker) fails { solstice.Fault } {
+    let depth = w.reader.depth()
+    while w.next_in(depth)? { w.skip(UNREAD_ELEMENT)? }
 }
 
 /// The text of the open `si` or `is` with all its runs.
@@ -265,6 +282,10 @@ priv fn Walker.place(mut w: Walker, row: u64, move found: Vec<(str, StoredCell)>
 /// The next row of a worksheet, also when it has no cells.
 fn Walker.next_row(mut w: Walker) -> Option<StoredRow> fails { solstice.Fault } {
     while w.next()? {
+        if !w.reader.tag().named(.Excel, "row") {
+            w.read_listed()?
+            continue
+        }
         let tag = w.reader.tag().to_owned()
         let found: Vec<(str, StoredCell)> = []
         while w.child()? {
