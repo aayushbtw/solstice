@@ -386,23 +386,24 @@ priv fn code_names(all: Vec<str>) -> str {
     if names.is_empty() { "" } else { " To show the name of the language, put it in a paragraph block${if shown is .Some(json) { ": $json" } else { " before the code" }}." }
 }
 
+/// Code in a quote that has no end yet: the marks before the line that opens it, and the length of its backticks.
+@derive(Copy)
+priv struct OpenCode { marks: u64, len: u64 }
+
 /// The lines of a quote without their marks. Lines of code lose only as many as the line that opens the code has, because `> ` can be part of it.
-priv fn unquoted_lines(text: str, started: bool, alone: bool) -> str {
+/// `open` is the code that the text before it has open. It holds the code that is open after it.
+priv fn unquoted_lines(text: str, started: bool, alone: bool, mut open: Option<OpenCode>) -> str {
     let lines: Vec<str> = []
     let is_start = started
-    let depth: Option<u64> = .None
-    let fence: u64 = 0
     for line in text.split("\n") {
+        let limit = if open is .Some(code) { code.marks } else { line.len() }
         let marks: u64 = 0
-        while is_start && marks < (depth ?? line.len()) && line[2 * marks..].starts_with("> ") { marks += 1 }
+        while is_start && marks < limit && line[2 * marks..].starts_with("> ") { marks += 1 }
         let words: str = line[2 * marks..].clone()
-        if is_start && marks < (depth ?? line.len()) && words.trim() == ">" { words = "" }
-        let open = words.trim()
-        let len = if open.starts_with("```") { run_length(open, 0) } else { 0 }
-        if depth is .Some(_) { if len >= fence && len == open.len() { depth = .None } } else if is_start && len > 0 && !open[len..].contains("`") {
-            depth = .Some(marks)
-            fence = len
-        }
+        if is_start && marks < limit && words.trim() == ">" { words = "" }
+        let fence = words.trim()
+        let len = if fence.starts_with("```") { run_length(fence, 0) } else { 0 }
+        if open is .Some(code) { if len >= code.len && len == fence.len() { open = .None } } else if is_start && len > 0 && !fence[len..].contains("`") { open = .Some(OpenCode { marks, len }) }
         is_start = true
         if !alone || has_words(words) { lines.push(words) }
     }
@@ -945,7 +946,8 @@ priv fn add_quoted(mut parts: Vec<Part>, p: Chunk, text: str, mut lost: Vec<Lost
 }
 
 priv fn add_quote(mut parts: Vec<Part>, p: Chunk, mut words: Vec<str>, mut lost: Vec<Lost>) {
-    let text = unquoted_lines(std.text.join(words, "\n"), true, false)
+    let open: Option<OpenCode> = .None
+    let text = unquoted_lines(std.text.join(words, "\n"), true, false, mut open)
     let from: u64 = 0
     for m in fences(text) {
         add_quoted(mut parts, p, text[from..m.from], mut lost)
@@ -1064,7 +1066,7 @@ priv fn rewritten(d: solstice.Description, p: Chunk, rule: TextRule) -> Option<s
 // `is_item` is true for a string that is a whole item of a list, so that a fix may write several items in its place.
 // `before` and `beyond` hold the text around it, in a place that takes page fields.
 // `is_joined` is true when it got a space at its start, because it would print as one word with the text before it.
-priv struct Spot { piece: Chunk, line: Line, alone: bool, last: bool, after: Vec<Rank>, is_item: bool = false, before: str = "", beyond: str = "", is_joined: bool = false }
+priv struct Spot { piece: Chunk, line: Line, alone: bool, last: bool, after: Vec<Rank>, is_item: bool = false, before: str = "", beyond: str = "", is_joined: bool = false, open: Option<OpenCode> = .None }
 
 /// The code blocks in it, in a place that refuses them.
 priv fn Spot.code(s: Spot, rule: TextRule) -> Vec<Mark> { if rule.refuses_code() { [m for m in fences(s.piece.span.text) if m.from > 0 || s.line.start] } else { [] } }
@@ -1176,11 +1178,12 @@ priv fn Spot.fix_mark(s: Spot, d: solstice.Description, m: Mark, more: u64, rule
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
     let has_blocks = !code.is_empty() || rule.line_marks && (has_bullets(p.span.text, s.line.start) || has_quotes(p.span.text, s.line.start) || !marked_levels(p.span.text, s.line.start, mut ranks).is_empty())
-    let unquoted = if rule.quote { unquoted_lines(p.span.text, s.line.start, false) } else { "" }
+    let open = s.open
+    let unquoted = if rule.quote { unquoted_lines(p.span.text, s.line.start, s.alone && !p.span.text.contains("```"), mut open) } else { p.span.text.clone() }
     let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
     let fix: Option<str> = if !is_short { .None } else if rule.item { s.fix_item(d, rule) } else if s.alone && (rule.splits || !code.is_empty()) { rewritten(d, p, rule) } else if s.alone && rule.quote && !fences(unquoted).is_empty() { rewritten(d, Chunk { span: Span { text: unquoted.clone(), ..p.span.clone() }, ..p.clone() }, rule) } else if has_blocks { .None } else {
         let lost: Vec<Lost> = []
-        let new = corrected(p, if rule.quote { unquoted_lines(p.span.text, s.line.start, s.alone) } else { p.span.text }, rule, s.line, mut lost)
+        let new = corrected(p, unquoted, rule, s.line, mut lost)
         if rule.fields { new = with_typed_fields(new, s.before, s.beyond, rule) }
         let rest = what_else(d, new, lost, true)
         s.fitting(new, rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json.$rest" } else { "Write this in its place: $json.$rest" } })
@@ -1854,15 +1857,15 @@ priv fn refuse_joined(mut d: solstice.Description, before: str, p: Chunk, is_lis
     d.mistake(p.at, .BadText, "${d.subject(p.at)} has no space between it and the text before it, so they would print as one word.", "Write ${if parted is .Some(json) { "this in its place: $json" } else { "a space at its start" }}. If the two are one word, write them as one text${if whole is .Some(json) { ": $json" } else { "" }}.$items")
 }
 
-/// The strings of a text with code. Those without a space or a line break between them are lines.
-priv fn as_lines(pieces: Vec<Chunk>) -> str {
-    let out = ""
-    for p in pieces {
-        let next = p.span.text
-        if out != "" && !out.ends_with("\n") && !next.starts_with("\n") && (!out.ends_with(" ") || next.starts_with("```")) { out.push("\n") }
-        out.push(next)
+/// Whether a string goes on in the line of backticks that ends the one before it.
+priv fn cuts_fence(pieces: Vec<Chunk>) -> bool {
+    for i in 1..pieces.len() {
+        let text = pieces[i - 1].span.text.clone()
+        let from = std.bytes.rfind_byte(text, '\n').map({ move at => at + 1 }) ?? 0
+        while text[from..].starts_with("> ") { from += 2 }
+        if text[from..].trim_start().starts_with("```") && !pieces[i].span.text.starts_with("\n") { return true }
     }
-    out
+    false
 }
 
 priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut levels: Vec<u64>, mut ranks: Vec<Rank>) -> Vec<Inline> {
@@ -1887,20 +1890,22 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     if pieces.any({ p => p.has_words() }) {
         let line = Line { first: rule.item }
         // Code can run over several strings, so they are one text.
-        let joined = if rule.refuses_code() && kind is .Array && pieces.len() > 1 && pieces.all({ p => p.plain }) && pieces.any({ p => p.span.text.contains("```") }) { as_lines(pieces) } else { "" }
-        let has_code = !fences(unquoted_lines(joined, true, false)).is_empty()
-        if has_code { pieces = [Chunk { span: Span { text: joined }, ..pieces[0].clone() }] }
+        let start: Option<OpenCode> = .None
+        let has_code = rule.refuses_code() && kind is .Array && pieces.len() > 1 && pieces.all({ p => p.plain }) && pieces.any({ p => p.span.text.contains("```") }) && !cuts_fence(pieces) && !fences(unquoted_lines(whole_text(pieces), true, false, mut start)).is_empty()
+        if has_code { pieces = [Chunk { span: Span { text: whole_text(pieces) }, ..pieces[0].clone() }] }
         let is_one_string = has_code || rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
         if is_one_string { pieces[0].at = v }
         let is_alone = is_one_string || !(kind is .Array | .Object)
         let has_fields = rule.fields && d.raw(v).len() <= 4 * MAX_FIXED
         let are_plain = rule.item && d.is_item(v) && pieces.all({ p => p.plain })
+        let open: Option<OpenCode> = .None
         for i in 0..pieces.len() {
-            let spot = Spot { piece: pieces[i].clone(), line, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v), before: if has_fields { whole_text([p.clone() for p in pieces[..i]]) } else { "" }, beyond: if has_fields { whole_text([p.clone() for p in pieces[i + 1..]]) } else { "" } }
+            let spot = Spot { piece: pieces[i].clone(), line, open, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v), before: if has_fields { whole_text([p.clone() for p in pieces[..i]]) } else { "" }, beyond: if has_fields { whole_text([p.clone() for p in pieces[i + 1..]]) } else { "" } }
             if i > 0 && pieces[i - 1].plain && pieces[i].plain && joins(pieces[i - 1].span.text, pieces[i].span.text) {
                 spot.is_joined = true
                 spot.piece.span.text = " ${pieces[i].span.text}"
             }
+            if rule.quote { unquoted_lines(pieces[i].span.text, line.start, false, mut open) }
             let found = flaws(spot.piece.span.text, spot.piece.plain, rule, mut line, spot.last)
             if spot.is_joined && found.is_empty() { refuse_joined(mut d, pieces[i - 1].span.text, pieces[i], are_plain) }
             // The fix for the marks of an item or a quote takes its empty lines out too.

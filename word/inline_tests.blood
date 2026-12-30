@@ -969,8 +969,9 @@ test "links and footnotes are read as written" {
 }
 
 test "quoted code keeps the marks that belong to it" {
-    std.r#test.assert_eq_str("a redirect", unquoted_lines("> ```\n> sort names.txt \\\n> > sorted.txt\n>\n> ```\n> > gate", true, false), "```\nsort names.txt \\\n> sorted.txt\n\n```\ngate")
-    std.r#test.assert_eq_str("two marks", unquoted_lines("> > ```\n> > north\n> > > wall\n> > ```", true, false), "```\nnorth\n> wall\n```")
+    let open: Option<OpenCode> = .None
+    std.r#test.assert_eq_str("a redirect", unquoted_lines("> ```\n> sort names.txt \\\n> > sorted.txt\n>\n> ```\n> > gate", true, false, mut open), "```\nsort names.txt \\\n> sorted.txt\n\n```\ngate")
+    std.r#test.assert_eq_str("two marks", unquoted_lines("> > ```\n> > north\n> > > wall\n> > ```", true, false, mut open), "```\nnorth\n> wall\n```")
 }
 
 test "code that runs over several strings is one block" {
@@ -978,4 +979,16 @@ test "code that runs over several strings is one block" {
     read_without_images(mut d)
     std.r#test.assert_eq("mistakes", d.mistakes().len(), 1)
     std.r#test.assert_eq("one block", d.mistakes()[0].fix.contains("{\"type\": \"code\", \"text\": \"sort names.txt\\n> sorted.txt\"}"), true)
+}
+
+test "a wrong item beside quoted code does not change the code" {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"quote\", \"text\": [\"> ```\\n\", \"> sort names.txt\\n\", \"> > sorted.txt\\n\", \"> ```\\n\", 5]}]}")?
+    read_without_images(mut d)
+    std.r#test.assert_eq("the redirect stays", d.mistakes().any({ m => m.at == "content[0].text[2]" && m.fix.contains("> sorted.txt\\n") }), true)
+}
+
+test "backticks inside a sentence that runs over several strings are text" {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"paragraph\", \"text\": [\"Open the code with \", \"```\", \" and close it with \", \"```\", \".\"]}]}")?
+    read_without_images(mut d)
+    std.r#test.assert_eq("mistakes", d.mistakes().len(), 0)
 }
