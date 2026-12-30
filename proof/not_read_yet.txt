@@ -5,24 +5,6 @@
 w:tblCaption #109
 w:tblDescription #109
 
-# Notes, comments, headers and footers
-w:footnote #54
-w:endnote #54
-w:comment #54
-w:footnoteReference #54
-w:endnoteReference #54
-w:commentReference #54
-w:annotationRef #54
-w:commentRangeStart #54
-w:commentRangeEnd #54
-w:headerReference #54
-w:footerReference #54
-part:footnotes #54
-part:endnotes #54
-part:comments #54
-part:header #54
-part:footer #54
-
 # Tracked changes
 w:ins #55
 w:del #55

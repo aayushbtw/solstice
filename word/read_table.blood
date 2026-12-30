@@ -6,7 +6,8 @@ const ALT_REASON: str = "Solstice does not print the title and description of a 
 @derive(Copy, Eq)
 enum Merge { None, First, Next }
 
-struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [] }
+/// `first` and `last` are the paragraphs in it, also those that are not read.
+struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [], first: u64, last: u64 = 0 }
 
 /// `after` belongs to its paragraphs.
 struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], after: Vec<solstice.Block> = [] }
@@ -79,7 +80,7 @@ fn Grid.join_down(mut g: Grid, row: Vec<Joined>) {
 
 fn Grid.merged(g: Grid) -> Vec<solstice.excel.Area> { [a for a in g.areas if a.top < a.bottom || a.left < a.right] }
 
-/// Counts an address or a field name each time that it stands around a text.
+/// Counts an address, a field name or the place of a note each time that it is there.
 priv fn bytes_in(content: Vec<solstice.Inline>) -> u64 {
     let sum: u64 = 0
     for item in content {
@@ -87,6 +88,7 @@ priv fn bytes_in(content: Vec<solstice.Inline>) -> u64 {
             .Text(text) => sum += text.len(),
             .Link { to, inside } => sum += to.len() + bytes_in(inside),
             .Field { code, inside } => sum += code.len() + bytes_in(inside),
+            .NoteMark { at, .. } => sum += at.name().len(),
             _ => {},
         }
     }
@@ -97,7 +99,7 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
     if !s.reader.tag().named(.Word, "tbl") || s.draft.number > 0 || s.draft.in_ruby { return s.leave_out(PLACE_REASON)? }
     let number = s.tables
     let depth = s.reader.depth()
-    let is_inner = s.table_bytes is .Some(_)
+    let is_inner = s.held_bytes is .Some(_)
     s.count_bytes(if is_inner { 64 } else { 0 })?
     let grid = Grid {}
     let rows: std.VecDeque<solstice.Passage> = std.VecDeque.new()
@@ -117,12 +119,15 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
         let starts = grid.add(row)
         let cells: Vec<(u64, Vec<solstice.Block>)> = []
         for i in 0..starts.len() {
+            let area = solstice.excel.Area { top: grid.rows, left: starts[i], bottom: grid.rows, right: starts[i] }
+            s.index.notes.set_cell(s.notes.part, row.cells[i].first, row.cells[i].last, s.table_place(number, .Some(.Area(area))))
             if !row.cells[i].blocks.all({ b => is_blank(b) }) { cells.push((starts[i], std.mem.take(mut row.cells[i].blocks))) }
         }
+        if !is_inner { row.after.append_move(s.index.take(s.notes.part, s.paragraphs)) }
         let at = s.table_place(number, .Some(.Rows { first: grid.rows, last: grid.rows }))
         rows.push_back(solstice.Passage { block: solstice.Block { at: .Some(at), body: .Row { cells: .Blocks { cells } } }, after: std.mem.take(mut row.after) })
     }
-    if is_inner { s.count_bytes(2 * grid.rows * grid.columns)? } else { s.table_bytes = .None }
+    if is_inner { s.count_bytes(2 * grid.rows * grid.columns)? } else { s.held_bytes = .None }
     let body: solstice.Body = .Table { rows: grid.rows, columns: grid.columns, merged: grid.merged() }
     rows.push_front(solstice.Passage { block: solstice.Block { at: .Some(s.table_place(number, .None)), body } })
     if s.queue.is_empty() {
@@ -134,13 +139,14 @@ fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
 
 fn ReadStory.table_place(s: ReadStory, number: u64, cells: Option<solstice.Cells>) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Table { number, cells } } }
 
-/// A file can repeat a long address in every cell, and inner tables print inside one passage, so the limit of the whole output comes too late.
+/// A file can repeat a long address or the long name of its part in every cell, and inner tables print inside one passage, so the limit of the whole output comes too late.
 fn ReadStory.count_bytes(mut s: ReadStory, bytes: u64) fails { solstice.Fault } {
-    let sum = (s.table_bytes ?? 0) + bytes
+    let sum = (s.held_bytes ?? 0) + bytes + if s.section is .Named(name) { name.len() } else { 0 }
     if sum > MAX_TABLE_BYTES {
-        fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "One table takes more than $MAX_TABLE_BYTES bytes with its texts, links and inner tables. Solstice stopped at t${s.tables}." }
+        let why = if s.notes.kind is .Some(_) { "The notes or comments take more than $MAX_TABLE_BYTES bytes with their texts and links. Solstice stopped at p${s.paragraphs}." } else { "One table takes more than $MAX_TABLE_BYTES bytes with its texts, links and inner tables. Solstice stopped at t${s.tables}." }
+        fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why }
     }
-    s.table_bytes = .Some(sum)
+    s.held_bytes = .Some(sum)
 }
 
 fn ReadStory.is_in(s: ReadStory, local: str) -> bool { stands_in(s.reader, [local.clone()]) }
@@ -186,7 +192,7 @@ fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
 }
 
 fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> ReadCell fails { solstice.Fault } {
-    let cell = ReadCell {}
+    let cell = ReadCell { first: s.paragraphs + 1 }
     let outer = std.mem.replace(mut s.queue, std.VecDeque.new())
     let is_outer_covered = s.is_covered
     let depth = s.reader.depth()
@@ -200,7 +206,6 @@ fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> Read
             s.read_property()?
         } else if tag.named(.Word, "p") {
             s.read_paragraph()?
-            if s.queue.back() is .Some(last) && last.block.body is .Paragraph(p) { s.count_bytes(p.label.len() + bytes_in(p.content))? }
         } else if !(tag.named(.Word, "tcPr") && s.is_in("tc")) {
             let _ = s.enter(meaning_of(tag))?
         }
@@ -211,5 +216,6 @@ fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> Read
         cell.blocks.push(passage.block)
         after.append_move(passage.after)
     }
+    cell.last = s.paragraphs
     cell
 }

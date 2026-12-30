@@ -51,5 +51,5 @@ fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
 fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
 fn ReadStory.close_run(mut s: ReadStory) {
-    if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(HIDDEN_REASON) }
+    if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(if s.in_comment() { solstice.powerpoint.COMMENT_LOOK_REASON } else { HIDDEN_REASON }) }
 }

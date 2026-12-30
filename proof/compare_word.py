@@ -10,11 +10,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 from output import OF_ENTRY, NotCompared, Piece, block_faults, misfits
 from package import Budget, Name, Names, Package, Refused, attributes_of
 from word import (
-    ALWAYS, CODE, DATA_PARTS, DRAWING_PREFIXES, FITS, NO_CONTENT_PARTS, OTHER_KINDS, PART_KINDS, REMARKS, SET_ASIDE_PARTS, SPECIAL, STANDARD, STORIES, Cell, Contents, Deleted,
+    ALWAYS, CODE, DATA_PARTS, DRAWING_PREFIXES, FITS, MARKS, NO_CONTENT_PARTS, OTHER_KINDS, PART_KINDS, REMARKS, SET_ASIDE_PARTS, SPECIAL, STANDARD, STORIES, Cell, Contents, Deleted,
     Equation, Group, Holder, Link, Paragraph, Part, Picture, Reading, RowChange, Spot, Story, Table, Walk, bare, first_reading, letters, link_of, matches,
 )
 
 PLACE = re.compile(r"(?:(.+)\.)?([pt])([1-9][0-9]{0,8})(?:!([A-Z]{0,8})([1-9][0-9]{0,8}))?")
+QUOTED = re.compile(r"(#?)'((?:[^']|'')+)'(?=\.[pt][1-9])")
 MAX_FINDINGS = 200
 
 
@@ -31,6 +32,16 @@ class Place(NamedTuple):
 
 def short(text: str) -> str:
     return json.dumps(text if len(text) <= 60 else text[:60] + "...", ensure_ascii=False)
+
+
+def unquoted(value: Any, name: str = "at") -> Any:
+    """A block, or a place, with the bare names of parts: `'hdr1'.p1` is `hdr1.p1`."""
+    if isinstance(value, dict):
+        return {key: unquoted(item, key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [unquoted(item, name) for item in value]
+    found = QUOTED.match(value) if isinstance(value, str) and name in ("at", "on", "notes", "to") else None
+    return found.group(1) + found.group(2).replace("''", "'") + value[found.end():] if found and bool(found.group(1)) == (name == "to") else value
 
 
 def differ(file_text: str, output_text: str) -> str:
@@ -118,6 +129,8 @@ class Comparison:
         self.said_sections: Counter = Counter()
         self.orders: Dict[Tuple[str, int, int, int], int] = {}
         self.section = ""
+        self.note_line: Optional[Dict[str, Any]] = None
+        """The block with the mark of a note that holds only tables. The first of them has to follow."""
         self.hosts: Set[int] = set()
 
     def find_fault(self, place: str, message: str) -> None:
@@ -183,7 +196,7 @@ class Comparison:
 
     def find(self, text: str) -> Optional[Place]:
         """The paragraph or table with this place, or None when the file does not have it."""
-        found = PLACE.fullmatch(text)
+        found = PLACE.fullmatch(unquoted(text))
         story = self.stories.get((found.group(1) + "." if found.group(1) else "") if found else "?")
         if not found or not story:
             return None
@@ -204,7 +217,7 @@ class Comparison:
             for name in ("file", "places", "holds", "not_checked"):
                 if piece.report.get(name) != self.report.get(name):
                     self.find_fault(name, "it is not the same in every piece of the output")
-            blocks = piece.blocks()
+            blocks = map(unquoted, piece.blocks())
             for block in self.without_repeats(blocks) if number else blocks:
                 self.add_block(block, None)
 
@@ -241,7 +254,24 @@ class Comparison:
             self.find_fault(place, "the file has no such place")
         if kind in ("chart", "diagram"):
             raise NotCompared(f"the proof cannot compare a block of the type {kind} yet")
-        BLOCKS[kind](self, block, cell)
+        line, self.note_line = self.note_line, None
+        if kind in ("footnote", "endnote") and "at" not in block:
+            self.note_line = block
+        else:
+            BLOCKS[kind](self, block, cell)
+        self.check_note_line(line, block)
+
+    def check_note_line(self, line: Optional[Dict[str, Any]], block: Dict[str, Any]) -> None:
+        """A note without a paragraph of its own has a block with its mark, right before its first table."""
+        found = self.find(block.get("at", "")) if block.get("type") == "table" else None
+        table = found.spot if found and isinstance(found.spot, Table) else None
+        holder = table.holder if table and table.holder and table.holder.table is table and table.holder.kind != "comment" and table.holder.has_only_tables() else None
+        if holder and table and not line:
+            self.find_fault(table.place(), f"the {holder.kind} holds only tables, and no block with its mark comes before them")
+        elif line and (not holder or line["type"] != holder.kind or not line.get("mark") or line.get("text")):
+            self.find_fault(line.get("on") or "blocks", f"a {line['type']} block without a place has to have a mark and no text, and to stand before the first table of a note that holds only tables")
+        elif line and holder and table:
+            self.check_note(holder, line, table.place(), True)
 
     def is_in_place(self, spot: Spot, cell: Optional[Cell]) -> bool:
         """What belongs in a cell is in that cell. A text box may follow its table."""
@@ -297,21 +327,20 @@ class Comparison:
         if kind is not None and kind not in FITS[story.kind] or story.kind == "comments":
             self.find_fault(place, f"a paragraph of {story.part} is printed as {kind}")
         if kind in ("footnote", "endnote"):
-            self.check_note(paragraph, block)
+            if paragraph.holder:
+                self.check_note(paragraph.holder, block, place, paragraph.holder.paragraphs[0] is paragraph)
         for fault in [*self.text_faults(paragraph, block), *self.belonging_faults(paragraph, block)]:
             self.find_fault(place, fault)
 
-    def check_note(self, paragraph: Paragraph, block: Dict[str, Any]) -> None:
-        """A note is on the paragraph that refers to it."""
-        holder = paragraph.holder
-        if not holder:
-            return
-        homes = self.contents.references.get((holder.kind, holder.id), [])
+    def check_note(self, holder: Holder, block: Dict[str, Any], place: str, is_first: bool) -> None:
+        """A note is on the paragraph that refers to it. A mark refers to the first note with its id."""
+        key = holder.kind, holder.id
+        homes = self.contents.references.get(key, []) if self.contents.notes.get(key) is holder else []
         on = block.get("on", "")
         if on and not self.is_around(on, homes):
-            self.find_fault(block["at"], f"the {holder.kind} is on {on}, the file has it on {', '.join(home.place() for home in homes[:3]) or 'no paragraph'}")
-        elif not on and homes and holder.paragraphs[0] is paragraph:
-            self.find_fault(block["at"], f"the {holder.kind} does not say that it is on {homes[0].place()}")
+            self.find_fault(place, f"the {holder.kind} is on {on}, the file has it on {', '.join(home.place() for home in homes[:3]) or 'no paragraph'}")
+        elif not on and homes and is_first:
+            self.find_fault(place, f"the {holder.kind} does not say that it is on {homes[0].place()}")
 
     def is_around(self, on: str, homes: Sequence[Spot]) -> bool:
         self.budget.work(len(homes))
@@ -347,7 +376,7 @@ class Comparison:
             place = note.paragraphs[0].place() if note and note.paragraphs else ""
             if place and at < len(said) and said[at] == place:
                 at += 1
-            elif place and is_required and note and not note.is_excused:
+            elif place and is_required and note and not (note.is_excused or note.is_special):
                 faults.append(f"it does not list the {key[0]} {place} in its place")
         return faults + [f"it lists the note {place}, which is not there in the file" for place in said[at:]]
 
@@ -623,6 +652,8 @@ class Comparison:
         for kind, count in self.said_sections.items():
             if count > sum(story.kind == kind for story in self.contents.stories.values()):
                 self.find_fault(kind, f"the output has {count} `{kind}` blocks, which is more than the file has")
+        if self.note_line:
+            self.check_note_line(self.note_line, {})
         self.check_places()
         self.check_holds()
         self.account()
@@ -800,7 +831,7 @@ class Comparison:
             if element.usual == "w15:commentEx":
                 attributes = attributes_of(names, raw)
                 self.budget.keep(300)
-                parents[attributes.get("w15:paraId", "")] = attributes.get("w15:paraIdParent", "")
+                parents[attributes.get("w15:paraId", "").casefold()] = attributes.get("w15:paraIdParent", "").casefold()
 
         for part, walk in self.walks.items():
             if walk.root == "w15:commentsEx":
@@ -809,6 +840,7 @@ class Comparison:
 
     def index_comments(self) -> None:
         self.parents = self.read_parents()
+        self.known_comments = {comment.id for comment in self.contents.comments}
         self.comment_ids = {comment.last_id for comment in self.contents.comments if comment.last_id}
         self.by_text: Dict[str, List[Tuple[Holder, List[Part]]]] = {}
         for comment in self.contents.comments:
@@ -854,18 +886,17 @@ class Comparison:
         may_lack_equations = any(paragraph.names_equation for paragraph in comment.paragraphs)
         if not matches(parts, text, self.budget) and not (may_lack_equations and matches(parts, text, self.budget, has_equations=False)):
             faults.append(f"the text is different: {differ(first_reading(parts), text)}")
-        thread = self.thread_of(comment)
         if parent:
-            if not comment.last_id or thread != self.thread_of(parent):
+            if not comment.last_id or self.thread_of(comment) != self.thread_of(parent):
                 faults.append("the file does not have it as a reply to this comment")
             return faults
-        if thread != comment.last_id and thread in self.comment_ids:
+        if self.is_reply(comment):
             faults.append("it is a reply, and the output has it as a comment of its own")
         found = self.contents.ranges.get(comment.id)
         homes = found.places if found else []
         if homes and not self.is_around(on, homes) or on and not homes:
             faults.append(f"the output has it on {on or 'no paragraph'}, the file on {homes[0].place() if homes else 'no paragraph'}")
-        return faults + self.about_faults(comment, bare(said.get("about", "")))
+        return faults + self.about_faults(comment, bare(said.get("about", "")), bool(said.get("about_cut")))
 
     def thread_of(self, comment: Holder) -> str:
         name, seen = comment.last_id, set()
@@ -875,15 +906,19 @@ class Comparison:
             name = self.parents[name]
         return name
 
-    def about_faults(self, comment: Holder, about: str) -> List[str]:
-        """`about` is a part of the words that the comment is on."""
+    def is_reply(self, comment: Holder) -> bool:
+        thread = self.thread_of(comment)
+        return thread != comment.last_id and thread in self.comment_ids
+
+    def about_faults(self, comment: Holder, about: str, is_cut: bool) -> List[str]:
+        """`about` is the words that the comment is on, or their start when it is cut."""
         found = self.contents.ranges.get(comment.id)
         end = max(found.end, found.reference) if found and found.end < 0 else found.end if found else 0
         words = found.flow.stream[found.start:end] if found and found.flow and end >= found.start else []
         self.budget.work(1 + len(words) + sum(map(len, words)) // 4)
         plain = bare("".join(word for word in words if type(word) is str))
         ways = (plain, bare("".join(word for word in words if not isinstance(word, Deleted))), bare("".join(words)))
-        if about and not any(about in way for way in ways) or plain and not about:
+        if about and not any(way.startswith(about) if is_cut else about == way for way in ways) or plain and not about:
             return [f"the output says it is about {short(about)}, the file has {short(plain or ways[2])}"]
         return []
 
@@ -905,11 +940,13 @@ class Comparison:
             self.find_fault("places", f"the output does not list p1:p{len(main)}")
 
     def check_holds(self) -> None:
+        replies = sum(map(self.is_reply, self.contents.comments))
         notes = {kind: [note for note in self.contents.notes.values() if note.kind == kind] for kind in ("footnote", "endnote")}
         tables = [table for story in self.contents.stories.values() for table in story.tables]
         counts = {
             "tables": {len(tables), sum(not table.is_skipped for table in tables), sum(not (table.is_skipped or table.cell) for table in tables)},
-            "comments": {len(self.contents.comments), sum(not self.parents.get(comment.last_id) for comment in self.contents.comments)},
+            "comments": {len(self.contents.comments) - replies},
+            "replies": {replies},
             **{kind + "s": {len(known), sum(not note.is_special for note in known), sum(note.is_normal for note in known)} for kind, known in notes.items()},
         }
         for name, allowed in counts.items():
@@ -921,11 +958,26 @@ class Comparison:
         """All that is not printed is named, with the right numbers, and only what may be named is."""
         for part, walk in self.walks.items():
             self.lose_codes(walk)
+            for name in walk.marks:
+                if name not in walk.named and min(self.lost_marks(walk, name)):
+                    self.find_fault(part, f"a {name} refers to a note that the file does not have, and it is not named")
         for entry in self.entries:
             if "element" in entry:
                 self.check_entry(entry)
         for part in self.package.entries:
             self.check_part(part, self.walks.get(part))
+
+    def lost_marks(self, walk: Walk, name: str) -> Set[int]:
+        """How many marks refer to nothing that can be printed, with and without the marks that are not printed themselves."""
+        kind = name[2:].replace("Reference", "")
+        lost = [kinds for number, kinds in walk.marks.get(name, []) if not self.has_note(kind, number)]
+        return {sum(all(may or not is_so for may, is_so in zip(allowed, kinds)) for kinds in lost) for allowed in itertools.product((True, False), repeat=3)}
+
+    def has_note(self, kind: str, number: str) -> bool:
+        if kind == "comment":
+            return number in self.known_comments
+        note = self.contents.notes.get((kind, number))
+        return bool(note and note.is_normal and note.paragraphs)
 
     def lose_codes(self, walk: Walk) -> None:
         for field in walk.fields:
@@ -938,10 +990,10 @@ class Comparison:
         name = walk.renamed.get(name, name) if walk else name
         said = entry.get("count", 0), entry.get("characters", 0)
         ways = walk.tallies[name].ways() if walk and name in walk.tallies else set()
-        if walk and name in ("w:footnote", "w:endnote") and name in self.unread:
-            ways |= walk.stray_ways("normal " + name[2:])
-        elif walk and name in ("w:footnote", "w:endnote"):
+        if walk and name in ("w:footnote", "w:endnote"):
             ways = walk.stray_ways(name[2:])
+        elif walk and name in MARKS:
+            ways = {(count, 0) for count in self.lost_marks(walk, name) if count}
         elif walk and name == "w:t":
             ways = set().union(*walk.text_ways())
         elif walk and name in ("mc:Fallback", "mc:Choice", "mc:AlternateContent") and ways:

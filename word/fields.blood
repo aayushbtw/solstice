@@ -25,7 +25,7 @@ struct Field {
 
 fn Field.is_code(f: Field, at: u64) -> bool { if f.separate is .Some(s) { at < s } else { true } }
 
-/// The fields and bookmarks of one part. A later text can ask only for a later place.
+/// The fields and bookmarks of one part. A later text can ask only for a later place. `Index.add` takes the bookmarks out.
 struct FieldMap {
     fields: Vec<Field> = []
     bookmarks: std.BTreeMap<str, u64> = std.BTreeMap.new()
@@ -36,7 +36,7 @@ struct FieldMap {
     numbers_lists: bool = false
 }
 
-/// The part, or one text box or note, which starts at the offset `at`.
+/// The part, or one text box, note or comment, which starts at the offset `at`.
 struct FieldScope { at: u64 = 0, depth: u64 = 0, open: Vec<u64> = [], paragraphs: Vec<u64> = [] }
 
 struct FieldScan { map: FieldMap = FieldMap {}, scopes: Vec<FieldScope> = [FieldScope {}], simple: Vec<u64> = [], deleted: u64 = 0, text: str = "" }
@@ -63,10 +63,16 @@ fn FieldScan.mark(mut s: FieldScan, kind: str, at: u64) {
     }
 }
 
-/// A bookmark between two paragraphs belongs to the next one.
-fn FieldScan.add_bookmark(mut s: FieldScan, name: str) {
+fn FieldScan.is_in_code(s: FieldScan) -> bool { if s.top() is .Some(top) { s.map.fields[top].separate is .None || s.map.fields[top].code_of is .Some(_) } else { false } }
+
+/// The paragraph that a mark here belongs to. One between two paragraphs belongs to the next one.
+fn FieldScan.paragraph_here(s: FieldScan) -> u64 {
     let scope: view FieldScope = s.scopes[s.scopes.len() - 1]
-    let number = if scope.paragraphs.is_empty() { s.map.paragraphs + 1 } else { scope.paragraphs[scope.paragraphs.len() - 1] }
+    if scope.paragraphs.is_empty() { s.map.paragraphs + 1 } else { scope.paragraphs[scope.paragraphs.len() - 1] }
+}
+
+fn FieldScan.add_bookmark(mut s: FieldScan, name: str) {
+    let number = s.paragraph_here()
     let key = std.text.ascii_lower_str(name)
     if !s.map.bookmarks.contains(key) { s.map.bookmarks.insert(key, number) }
 }
@@ -127,18 +133,8 @@ fn FieldScan.close(mut s: FieldScan, r: solstice.Reader) {
     if meaning is .SimpleField { s.simple.truncate(s.simple.len() - 1) }
 }
 
-fn FieldMap.read(part: str, move data: Vec<u8>) -> FieldMap fails { solstice.Fault } {
-    let scan = FieldScan {}
-    let reader = solstice.Reader.new(part, move data)?
-    while true {
-        match reader.next()? {
-            .End => break,
-            .Open => scan.open(reader),
-            .Close => scan.close(reader),
-            .Text { text } => scan.read(reader, text),
-        }
-    }
-    let map = std.mem.replace(mut scan.map, FieldMap {})
+fn FieldScan.finish(mut s: FieldScan) -> FieldMap {
+    let map = std.mem.replace(mut s.map, FieldMap {})
     map.settle()
     map
 }
@@ -246,20 +242,20 @@ fn Wrap.is_whole(w: Wrap) -> bool { w.to != "" && w.is_printed }
 /// An element that is named unless its field or link is printed whole.
 struct Wrapped { wrap: u64, element: str, characters: u64 }
 
-/// The place of a bookmark, such as `#p33`, or "" when the part does not have it.
-fn ReadStory.bookmark_place(s: ReadStory, name: str) -> str {
+/// The place of a bookmark, such as `#p33`, or "" when the file does not have it.
+fn Index.bookmark_place(x: Index, name: str) -> str {
     let key = std.text.ascii_lower_str(name)
-    let number = s.map.bookmarks.get_cloned(key) ?? if key == "_top" { 1 } else { 0 }
-    if number == 0 || s.map.paragraphs == 0 { return "" }
-    "#${s.place(std.num.min(number, s.map.paragraphs)).name()}"
+    let (part, number) = x.bookmarks.get_cloned(key) ?? if key == "_top" && x.paragraphs > 0 { (0, 1) } else { return "" }
+    "#${solstice.Place { section: x.sections[part].clone(), spot: .Paragraph(number) }.name()}"
 }
 
 fn ReadStory.link_wrap(s: ReadStory, at: u64, address: Address) -> Wrap {
     let is_inside = address.file.starts_with("#")
     let file = if is_inside { "" } else { address.file.clone() }
     let spot = if is_inside && address.spot == "" { address.file[1..].clone() } else { address.spot.clone() }
-    let to = if spot == "" { file } else if file == "" { s.bookmark_place(spot) } else { "$file#$spot" }
+    let to = if spot == "" { file } else if file == "" { s.index.bookmark_place(spot) } else { "$file#$spot" }
     if to.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
+    if to != "" && s.in_comment() { return Wrap { at, why: solstice.powerpoint.COMMENT_LINK_REASON } }
     let why = if to != "" { "Solstice printed no text of this link, so its address is missing." } else if spot == "" { "The file does not have the address of this link." } else { "The file does not have the place that this link goes to." }
     Wrap { at, to, why }
 }

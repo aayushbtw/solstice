@@ -423,8 +423,9 @@ priv fn remarks(p: Paragraph, tokens: Vec<Token>) -> Vec<str> {
     parts
 }
 
-priv fn paragraph_line(at: Option<Place>, p: Paragraph, note: str) -> str {
+priv fn paragraph_line(at: Option<Place>, p: Paragraph, note: str, remark: str) -> str {
     let parts: Vec<str> = if at is .Some(place) { [place.name()] } else { [] }
+    if remark != "" { parts.push(remark.clone()) }
     let start = match p.kind {
         _ if note != "" => note.clone(),
         .Plain => "",
@@ -730,10 +731,10 @@ priv fn change_text(kind: ChangeKind, text: str, before: str, is_paragraph_end: 
 
 priv fn block_line(b: Block) -> str {
     match b.body {
-        .Paragraph(paragraph) => paragraph_line(b.at, paragraph, ""),
-        .Note { mark, paragraph, .. } => paragraph_line(b.at, paragraph, "[^${mark.name()}]: "),
-        .Comment { on, author, date, about, text, replies, is_resolved } => {
-            let start = commas([signed(on_place("comment${if on is .Some(_) { " on" } else { "" }}", on), author, date), if about == "" { "" } else { "on ${in_quotes(about)}" }, if is_resolved { "resolved" } else { "" }])
+        .Paragraph(paragraph) => paragraph_line(b.at, paragraph, "", ""),
+        .Note { mark, paragraph, remark, .. } => paragraph_line(b.at, paragraph, "[^${mark.name()}]: ", remark),
+        .Comment { on, author, date, about, is_about_cut, text, replies, is_resolved } => {
+            let start = commas([signed(if on is .Some(_) { on_place("comment on", on) } else { on_place("comment", b.at) }, author, date), if about == "" { "" } else if is_about_cut { "on text that starts with ${in_quotes(about)}" } else { "on ${in_quotes(about)}" }, if is_resolved { "resolved" } else { "" }])
             let lines: Vec<str> = [comment_line(with_text(start, text))]
             for r in replies { lines.push(comment_line(with_text(signed("reply", r.author, r.date), r.text))) }
             std.text.join(lines, "\n")

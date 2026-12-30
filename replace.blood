@@ -334,7 +334,7 @@ fn without_marks(old: str) -> Phrase {
             continue
         } else if note_mark_end(old, i) is .Some(end) {
             p.has_note = true
-            i = end
+            i = if i == 0 && old[end..].starts_with(": ") { end + 2 } else { end }
             continue
         }
         p.text.push(old[i..i + size])

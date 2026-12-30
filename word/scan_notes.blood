@@ -1,0 +1,434 @@
+namespace solstice.word
+
+/// The most characters of the words that a comment is about.
+const MAX_ABOUT: u64 = 200
+
+@derive(Copy, Eq, Ord)
+enum NoteKind { Footnote, Endnote, Comment }
+
+fn note_kind(root: str) -> Option<NoteKind> {
+    match root {
+        "footnotes" => .Some(.Footnote),
+        "endnotes" => .Some(.Endnote),
+        "comments" => .Some(.Comment),
+        _ => .None,
+    }
+}
+
+/// How Word numbers notes, as the file says it. "" stands for a setting that is not there.
+struct NoteNumbers { restart: str = "", start: str = "", format: str = "" }
+
+struct SectionNumbers { footnotes: NoteNumbers = NoteNumbers {}, endnotes: NoteNumbers = NoteNumbers {} }
+
+fn SectionNumbers.set(mut n: SectionNumbers, r: solstice.Reader) {
+    let value = r.tag().attr(.Word, "val").to_owned()
+    if r.inside(1, .Word, "footnotePr") { n.footnotes.set(r.tag().local, value) }
+    if r.inside(1, .Word, "endnotePr") { n.endnotes.set(r.tag().local, value) }
+}
+
+/// A value that is not one word is not a setting, and would make every remark longer.
+fn NoteNumbers.set(mut n: NoteNumbers, local: str, value: str) {
+    if value.len() > 40 || !std.bytes.of_str(value).all({ b => std.text.is_ascii_alnum(b) }) { return }
+    match local {
+        "numRestart" => n.restart = value.clone(),
+        "numStart" => n.start = value.clone(),
+        "numFmt" => n.format = value.clone(),
+        _ => {},
+    }
+}
+
+priv fn given(section: str, file: str, usual: str) -> str { if section != "" { section.clone() } else if file != "" { file.clone() } else { usual.clone() } }
+
+@derive(Eq)
+struct Numbering { restart: str, start: str, format: str }
+
+/// A setting of the section counts before one of the whole file.
+fn numbering_of(section: NoteNumbers, file: NoteNumbers, is_endnote: bool) -> Numbering {
+    Numbering { restart: given(section.restart, file.restart, "continuous"), start: given(section.start, file.start, "1"), format: given(section.format, file.format, if is_endnote { "lowerRoman" } else { "decimal" }) }
+}
+
+/// What changes in the numbers that Word shows after a note with the numbering `before`.
+fn Numbering.remarks(n: Numbering, before: Numbering) -> Vec<str> {
+    let out: Vec<str> = []
+    if n.restart != before.restart {
+        out.push(match n.restart {
+            "eachPage" => "Word restarts the numbers on each page",
+            "eachSect" => "Word restarts the numbers in each section",
+            _ => "Word no longer restarts the numbers",
+        })
+    }
+    if n.start != before.start { out.push("Word starts at ${n.start}") }
+    if n.format != before.format {
+        out.push(match n.format {
+            "decimal" => "Word shows 1, 2, 3",
+            "lowerRoman" => "Word shows i, ii, iii",
+            "upperRoman" => "Word shows I, II, III",
+            "lowerLetter" => "Word shows a, b, c",
+            "upperLetter" => "Word shows A, B, C",
+            "chicago" => "Word shows *, \u{2020}, \u{2021}",
+            _ => "Word shows them as ${n.format}",
+        })
+    }
+    out
+}
+
+/// The words after a place where comments start, as many as `about` needs. Comments that start before the same word share them. `solid` counts the characters of its scope that are not white space, up to the last one that fits.
+struct RangeText { text: str = "", characters: u64 = 0, solid: u64 }
+
+fn RangeText.is_full(t: RangeText) -> bool { t.characters > MAX_ABOUT }
+
+fn RangeText.add(mut t: RangeText, more: str) {
+    for c in more.chars() {
+        if t.is_full() { return }
+        if t.text == "" && std.text.is_whitespace(c) { continue }
+        std.text.push_char(mut t.text, c)
+        t.characters += 1
+        if !t.is_full() && !std.text.is_whitespace(c) { t.solid += 1 }
+    }
+}
+
+/// The offset of a place in the words of a range, and whether words before it do not fit.
+@derive(Copy)
+struct RangeEnd { offset: u64, is_cut: bool }
+
+/// The words up to `end`.
+fn RangeText.about(t: RangeText, end: RangeEnd) -> str {
+    let text = t.text[..end.offset].clone()
+    if !end.is_cut { return text.trim() }
+    let last = text.len() - 1
+    while !std.text.is_char_boundary(text, last) { last -= 1 }
+    let cut = last
+    while cut > 0 && !is_space(text.byte(cut)) { cut -= 1 }
+    // Text without spaces, such as Chinese, is cut inside the last word.
+    text[..if 2 * cut < last { last } else { cut }].trim()
+}
+
+/// A comment range. `scope` is the text box or note that it starts in. It ends at the mark of its end or else at its reference.
+struct CommentRange { id: str, number: u64, order: u64, scope: u64, text: u64, end: Option<RangeEnd> = .None, reference: Option<RangeEnd> = .None }
+
+/// The first mark of a note or comment in a part. `order` counts all marks. `label` is the text of its own mark, which can be a symbol without text. `is_deleted` is whether every mark of it is in deleted text.
+struct Reference { kind: NoteKind, id: str, number: u64, order: u64, section: u64, has_own_mark: bool, label: str = "", is_deleted: bool }
+
+/// A footnote, endnote or comment. `first` and `last` are its paragraphs, and `at` is the offset of its tag.
+struct NoteItem {
+    kind: NoteKind
+    id: str
+    part: u64 = 0
+    at: u64
+    first: u64
+    last: u64 = 0
+    /// The part and the paragraph where the file refers to it.
+    home: Option<(u64, u64)> = .None
+    /// Its home when that is a cell.
+    on: Option<solstice.Place> = .None
+    is_printed: bool = false
+    is_separator: bool = false
+    number: u64 = 0
+    label: str = ""
+    remark: str = ""
+    author: str = ""
+    date: str = ""
+    /// The id of its last paragraph, which replies refer to.
+    paragraph_id: str = ""
+    about: str = ""
+    is_about_cut: bool = false
+    is_reply: bool = false
+    is_resolved: bool = false
+    replies: Vec<u64> = []
+    blocks: std.VecDeque<solstice.Block> = std.VecDeque.new()
+    text: str = ""
+    /// What belongs to its paragraphs.
+    after: Vec<solstice.Block> = []
+}
+
+fn NoteItem.has_paragraphs(i: NoteItem) -> bool { i.last >= i.first }
+
+/// Finds the notes of a part and the marks in it. `growing` are the range texts that still need words, for each open text box or note.
+struct NoteScan {
+    kind: Option<NoteKind> = .None
+    items: Vec<NoteItem> = []
+    in_item: bool = false
+    references: Vec<Reference> = []
+    known: std.BTreeMap<(NoteKind, str), u64> = std.BTreeMap.new()
+    ranges: Vec<CommentRange> = []
+    started: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    texts: Vec<RangeText> = []
+    growing: Vec<Vec<u64>> = [[]]
+    /// The characters that are not white space, for each open text box or note.
+    solid: Vec<u64> = [0]
+    marks: u64 = 0
+    /// The depth of the open reading aid, or 0.
+    reading: u64 = 0
+    /// The reference in this run whose own mark follows.
+    labelled: Option<u64> = .None
+}
+
+/// Whether a comment here can be about the text of the current element.
+priv fn NoteScan.is_read(n: NoteScan, r: solstice.Reader, fields: FieldScan) -> bool { n.reading == 0 && fields.deleted == 0 && !r.repeats() && !fields.is_in_code() }
+
+/// Comes after `fields.open`.
+fn NoteScan.open(mut n: NoteScan, r: solstice.Reader, fields: FieldScan, section: u64) {
+    let tag = r.tag()
+    if r.depth() == 1 && tag.space is .Word { n.kind = note_kind(tag.local) }
+    match meaning_of(tag) {
+        .Scope => {
+            n.growing.push([])
+            n.solid.push(0)
+            if fields.scopes.len() == 2 { n.open_item(r, fields.map.paragraphs + 1) }
+        },
+        .Paragraph => if n.in_item && !r.repeats() { n.items[n.items.len() - 1].paragraph_id = std.text.ascii_lower_str(tag.attr(.Office14, "paraId").to_owned()) },
+        .RubyPart => if tag.local == "rt" && n.reading == 0 { n.reading = r.depth() },
+        .Character => if !r.inside(1, .Word, "tabs") && n.is_read(r, fields) { n.add_text(character_of(tag.local)) },
+        .CommentMark | .NoteMark => n.add_mark(tag, fields, section),
+        _ => {},
+    }
+}
+
+priv fn NoteScan.open_item(mut n: NoteScan, r: solstice.Reader, first: u64) {
+    let tag = r.tag()
+    let .Some(kind) = n.kind else { return }
+    if r.repeats() || note_kind("${tag.local}s") != n.kind { return }
+    let given = tag.attr(.Word, "type")
+    let is_separator = !(kind is .Comment) && given != "" && given != "normal"
+    n.in_item = true
+    n.items.push(NoteItem { kind, id: tag.attr(.Word, "id").to_owned(), at: r.span().start, first, is_separator, author: tag.attr(.Word, "author").to_owned(), date: tag.attr(.Word, "date").to_owned() })
+}
+
+priv fn NoteScan.add_mark(mut n: NoteScan, tag: solstice.Tag, fields: FieldScan, section: u64) {
+    let id = tag.attr(.Word, "id").to_owned()
+    let number = fields.paragraph_here()
+    let scope = fields.scopes[fields.scopes.len() - 1].at
+    n.marks += 1
+    let kind: NoteKind = match tag.local {
+        "commentRangeStart" => {
+            if n.started.contains(id) { return }
+            n.started.insert(id.clone(), n.ranges.len())
+            n.ranges.push(CommentRange { id, number, order: n.marks, scope, text: n.start_text() })
+            return
+        },
+        "commentRangeEnd" => {
+            if n.started.get_cloned(id) is .Some(i) && n.ranges[i].scope == scope && n.ranges[i].end is .None { n.ranges[i].end = .Some(n.end_here(i)) }
+            return
+        },
+        "commentReference" => .Comment,
+        "footnoteReference" => .Footnote,
+        "endnoteReference" => .Endnote,
+        _ => return,
+    }
+    if kind is .Comment && n.started.get_cloned(id) is .Some(i) && n.ranges[i].scope == scope { n.ranges[i].reference = .Some(n.end_here(i)) }
+    let is_deleted = fields.deleted > 0
+    if n.known.get_cloned((kind, id.clone())) is .Some(i) {
+        n.references[i].is_deleted = n.references[i].is_deleted && is_deleted
+        return
+    }
+    let own = tag.attr(.Word, "customMarkFollows")
+    let has_own_mark = own != "" && is_on(own)
+    if has_own_mark { n.labelled = .Some(n.references.len()) }
+    n.known.insert((kind, id.clone()), n.references.len())
+    n.references.push(Reference { kind, id, number, order: n.marks, section, has_own_mark, is_deleted })
+}
+
+/// The range has to be in the open text box or note.
+priv fn NoteScan.end_here(n: NoteScan, range: u64) -> RangeEnd {
+    let text: view RangeText = n.texts[n.ranges[range].text]
+    RangeEnd { offset: text.text.len(), is_cut: n.solid[n.solid.len() - 1] > text.solid }
+}
+
+/// The text for a range that starts here. Only the last one of a text box or note can be empty.
+priv fn NoteScan.start_text(mut n: NoteScan) -> u64 {
+    let open = n.growing.len() - 1
+    let count = n.growing[open].len()
+    if count > 0 && n.texts[n.growing[open][count - 1]].text == "" { return n.growing[open][count - 1] }
+    n.texts.push(RangeText { solid: n.solid[open] })
+    n.growing[open].push(n.texts.len() - 1)
+    n.texts.len() - 1
+}
+
+priv fn NoteScan.add_text(mut n: NoteScan, text: str) {
+    let open = n.growing.len() - 1
+    if n.texts.is_empty() { return }
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { n.solid[open] += 1 }
+    }
+    if text == "" || n.growing[open].is_empty() { return }
+    let still: Vec<u64> = []
+    for i in std.mem.take(mut n.growing[open]) {
+        n.texts[i].add(text)
+        if !n.texts[i].is_full() { still.push(i) }
+    }
+    n.growing[open] = still
+}
+
+/// Comes before `fields.close`, which forgets the text and the paragraph.
+fn NoteScan.close(mut n: NoteScan, r: solstice.Reader, fields: FieldScan) {
+    if n.reading > 0 && r.depth() == n.reading { n.reading = 0 }
+    match meaning_of(r.tag()) {
+        .Scope => {
+            n.growing.truncate(n.growing.len() - 1)
+            n.solid.truncate(n.solid.len() - 1)
+            if n.in_item && fields.scopes.len() == 2 {
+                n.items[n.items.len() - 1].last = fields.map.paragraphs
+                n.in_item = false
+            }
+        },
+        .Paragraph => if n.is_read(r, fields) { n.add_text("\n") },
+        .Run => n.labelled = .None,
+        .Text => if fields.deleted == 0 && !r.repeats() {
+            let text = if r.keeps_space() { fields.text.clone() } else { trimmed(fields.text) }
+            if n.labelled is .Some(i) { n.references[i].label.push(text) }
+            if n.is_read(r, fields) { n.add_text(text) }
+        },
+        _ => {},
+    }
+}
+
+/// Where a part refers to a note or comment.
+@derive(Copy, Eq, Ord)
+struct Home { number: u64, order: u64, item: u64 }
+
+/// What one part refers to, in the order of its paragraphs. The first ones are printed already.
+struct NoteHomes { kind: Option<NoteKind> = .None, notes: Vec<Home> = [], comments: Vec<Home> = [], next_note: u64 = 0, next_comment: u64 = 0 }
+
+priv struct RangeStart { part: u64, number: u64, order: u64, about: str, is_about_cut: bool }
+
+/// The notes and comments of the whole file. `found` has the first one with an id, and `parts` is in the order of the scans.
+struct NoteIndex {
+    items: Vec<NoteItem> = []
+    found: std.BTreeMap<(NoteKind, str), u64> = std.BTreeMap.new()
+    parts: Vec<NoteHomes> = []
+    references: Vec<(u64, Reference)> = []
+    known: std.BTreeMap<(NoteKind, str), u64> = std.BTreeMap.new()
+    starts: std.BTreeMap<str, RangeStart> = std.BTreeMap.new()
+}
+
+/// A mark after the last paragraph belongs to that one.
+fn NoteIndex.add(mut x: NoteIndex, scan: NoteScan, paragraphs: u64) {
+    let part = x.parts.len()
+    x.parts.push(NoteHomes { kind: scan.kind })
+    for item in scan.items {
+        let key = (item.kind, item.id.clone())
+        let can_be_found = item.kind is .Comment || !item.is_separator && item.has_paragraphs()
+        if can_be_found && !x.found.contains(key) { x.found.insert(key, x.items.len()) }
+        x.items.push(NoteItem { part, ..item.clone() })
+    }
+    if paragraphs == 0 { return }
+    for r in scan.references {
+        let key = (r.kind, r.id.clone())
+        if x.known.get_cloned(key) is .Some(i) {
+            x.references[i].1.is_deleted = x.references[i].1.is_deleted && r.is_deleted
+            continue
+        }
+        x.known.insert(key, x.references.len())
+        x.references.push((part, Reference { number: std.num.min(r.number, paragraphs), ..r.clone() }))
+    }
+    for r in scan.ranges {
+        if x.starts.contains(r.id) { continue }
+        let end = r.end ?? r.reference ?? RangeEnd { offset: 0, is_cut: false }
+        let about = scan.texts[r.text].about(end)
+        x.starts.insert(r.id.clone(), RangeStart { part, number: std.num.min(r.number, paragraphs), order: r.order, about, is_about_cut: end.is_cut })
+    }
+}
+
+/// Gives every note its home and its number, and every comment its replies. `sections` and `file` say how Word numbers the notes.
+fn NoteIndex.settle(mut x: NoteIndex, sections: Vec<SectionNumbers>, file: SectionNumbers, threads: std.BTreeMap<str, Thread>) {
+    let counts: Vec<u64> = [0, 0]
+    let plain = Numbering { restart: "continuous", start: "1", format: "decimal" }
+    let before = [plain.clone(), plain]
+    for (part, r) in std.mem.take(mut x.references) {
+        if r.kind is .Comment {
+            let key = r.id.clone()
+            if !x.starts.contains(key) { x.starts.insert(key, RangeStart { part, number: r.number, order: r.order, about: "", is_about_cut: false }) }
+            continue
+        }
+        let .Some(i) = x.found.get_cloned((r.kind, r.id.clone())) else { continue }
+        let kind: u64 = if r.kind is .Endnote { 1 } else { 0 }
+        counts[kind] += 1
+        let remarks: Vec<str> = if r.is_deleted { ["its mark is in deleted text"] } else { [] }
+        if r.has_own_mark {
+            if r.label == "" { remarks.push("Word shows a mark of its own") }
+        } else {
+            let own = if part == 0 && r.section <= sections.len() { sections[r.section - 1].clone() } else { SectionNumbers {} }
+            let now = if kind == 1 { numbering_of(own.endnotes, file.endnotes, true) } else { numbering_of(own.footnotes, file.footnotes, false) }
+            remarks.append_move(now.remarks(before[kind]))
+            before[kind] = now
+        }
+        x.items[i].home = .Some((part, r.number))
+        x.items[i].number = counts[kind]
+        x.items[i].label = r.label.clone()
+        x.items[i].remark = std.text.join(remarks, ", ")
+        x.parts[part].notes.push(Home { number: r.number, order: r.order, item: i })
+    }
+    for item in mut x.items {
+        if item.kind is .Comment || item.is_separator || item.home is .Some(_) { continue }
+        let kind: u64 = if item.kind is .Endnote { 1 } else { 0 }
+        counts[kind] += 1
+        item.number = counts[kind]
+        item.remark = "nothing refers to it"
+    }
+    x.join_threads(threads)
+    for i in 0..x.items.len() {
+        if !(x.items[i].kind is .Comment) || x.items[i].is_reply { continue }
+        let .Some(start) = x.starts.get_view(x.items[i].id) else { continue }
+        x.items[i].home = .Some((start.part, start.number))
+        x.items[i].about = start.about.clone()
+        x.items[i].is_about_cut = start.is_about_cut
+        x.parts[start.part].comments.push(Home { number: start.number, order: start.order, item: i })
+    }
+    for homes in mut x.parts {
+        homes.notes.sort()
+        homes.comments.sort()
+    }
+}
+
+/// What the file says of the comment with a paragraph id. `parent` is the id of the comment that it answers. Ids are hex numbers, so case does not count.
+struct Thread { parent: str, is_resolved: bool }
+
+fn threads_of(file: solstice.Opened) -> std.BTreeMap<str, Thread> fails { solstice.Fault } {
+    let out: std.BTreeMap<str, Thread> = std.BTreeMap.new()
+    for root in file.roots {
+        let part = file.package.name(root.index)
+        if !(root.space is .Word15) || root.local != "commentsEx" || is_building_block("/${solstice.same_name(part)}") { continue }
+        let reader = solstice.Reader.new(part, file.package.read_xml(root.index)?)?
+        while true {
+            let event = reader.next()?
+            if event is .End { break }
+            let tag = reader.tag()
+            if !(event is .Open) || !tag.named(.Word15, "commentEx") || tag.attr(.Word15, "paraId") == "" { continue }
+            let done = tag.attr(.Word15, "done")
+            out.insert(std.text.ascii_lower_str(tag.attr(.Word15, "paraId").to_owned()), Thread { parent: std.text.ascii_lower_str(tag.attr(.Word15, "paraIdParent").to_owned()), is_resolved: done != "" && is_on(done) })
+        }
+    }
+    out
+}
+
+/// Puts each reply under the first comment of its thread. Comments that answer each other in a circle stand on their own.
+priv fn NoteIndex.join_threads(mut x: NoteIndex, threads: std.BTreeMap<str, Thread>) {
+    let owners: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..x.items.len() {
+        let id = x.items[i].paragraph_id.clone()
+        if !(x.items[i].kind is .Comment) || id == "" { continue }
+        if threads.get_view(id) is .Some(thread) { x.items[i].is_resolved = thread.is_resolved }
+        if !owners.contains(id) { owners.insert(id, i) }
+    }
+    let roots: Vec<Option<u64>> = Vec.filled(x.items.len(), .None)
+    // The place of a comment on the path that is followed, from 1.
+    let steps: Vec<u64> = Vec.filled(x.items.len(), 0)
+    for start in 0..x.items.len() {
+        if !(x.items[start].kind is .Comment) { continue }
+        let path: Vec<u64> = []
+        let root = start
+        while roots[root] is .None && steps[root] == 0 {
+            path.push(root)
+            steps[root] = path.len()
+            let parent: Option<u64> = if threads.get_view(x.items[root].paragraph_id) is .Some(thread) { owners.get_cloned(thread.parent) } else { .None }
+            root = parent ?? break
+        }
+        let circle = if !path.is_empty() && roots[root] is .None && root != path[path.len() - 1] { steps[root] - 1 } else { path.len() }
+        root = roots[root] ?? root
+        for i in 0..path.len() { roots[path[i]] = .Some(if i < circle { root } else { path[i] }) }
+        if roots[start] is .Some(first) && first != start {
+            x.items[start].is_reply = true
+            x.items[first].replies.push(start)
+        }
+    }
+}

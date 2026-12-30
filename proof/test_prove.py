@@ -186,7 +186,7 @@ SURVEY = word_file(
             f'<w:comment w:id="{number}" w:author="{author}" w:date="2026-05-02T10:00:00Z"><w:p w14:paraId="{number}A">{r(text)}</w:p></w:comment>'
             for number, author, text in ((0, "Ana", "Who says so?"), (1, "Ben", "I do."))
         )),
-        "word/commentsExtended.xml": f'<w15:commentsEx {SPACES}><w15:commentEx w15:paraId="0A"/><w15:commentEx w15:paraId="1A" w15:paraIdParent="0A"/></w15:commentsEx>',
+        "word/commentsExtended.xml": f'<w15:commentsEx {SPACES}><w15:commentEx w15:paraId="0a"/><w15:commentEx w15:paraId="1A" w15:paraIdParent="0a"/></w15:commentsEx>',
     },
 )
 BLOCKS: List[Block] = [
@@ -393,7 +393,9 @@ class Case(unittest.TestCase):
 
 class Mistakes(Case):
     def test_right_output_is_the_same(self) -> None:
-        self.assert_same(SURVEY, output(BLOCKS, NAMED, holds={"tables": 2, "footnotes": 1, "comments": 1}))
+        self.assert_same(SURVEY, output(BLOCKS, NAMED, holds={"tables": 2, "footnotes": 1, "comments": 1, "replies": 1}))
+        for holds, want in (({"comments": 2}, "counts 2 comments, the file has 1"), ({"replies": 2}, "counts 2 replies, the file has 1")):
+            self.assert_different(SURVEY, output(BLOCKS, NAMED, holds=holds), want)
 
     def test_each_mistake_is_found(self) -> None:
         for name, plant, want in MISTAKES:
@@ -759,10 +761,105 @@ class Words(Case):
         notes = f'<w:footnote w:type="separator" w:id="0">{p(r("abc"))}</w:footnote><w:footnote w:id="7">{p(r("lonely"))}</w:footnote>'
         files = word_file(p(r("a")), (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", notes)})
         one = para("p1", "a")
-        self.assert_same(files, output([one, {"at": "footnotes.p1", "type": "footnote", "text": "abc"}, {"at": "footnotes.p2", "type": "footnote", "text": "lonely"}]))
-        self.assert_same(files, output([one], [named("w:footnote", 2, 9, "word/footnotes.xml")]))
-        self.assert_different(files, output([one]), 'footnotes.p1: the paragraph is missing: "abc"')
-        self.assert_different(files, output([one], [named("w:footnote", 1, 6, "word/footnotes.xml")]), "names 1 w:footnote with 6 characters")
+        line, lonely = named("w:footnote", 1, 3, "word/footnotes.xml"), {"at": "footnotes.p2", "type": "footnote", "mark": "1", "remark": "nothing refers to it", "text": "lonely"}
+        self.assert_same(files, output([one, {"at": "footnotes.p1", "type": "footnote", "text": "abc"}, lonely]))
+        self.assert_same(files, output([one, lonely], [line]))
+        self.assert_different(files, output([one, lonely]), 'footnotes.p1: the paragraph is missing: "abc"')
+        self.assert_different(files, output([one], [line]), 'footnotes.p2: the paragraph is missing: "lonely"')
+        self.assert_different(files, output([one, lonely], [named("w:footnote", 2, 9, "word/footnotes.xml")]), "names 2 w:footnote with 9 characters")
+
+    def test_break_in_a_field_code(self) -> None:
+        def mark(kind: str) -> str:
+            return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+        code = '<w:r><w:instrText>PAGE</w:instrText><w:br/></w:r>'
+        files = word_file(p(mark("begin") + code + mark("separate") + r("3") + mark("end") + "<w:r><w:br/></w:r>" + r("a")))
+        block = para("p1", "3\na", fields=[{"code": "PAGE", "text": "3"}])
+        self.assert_same(files, output([block]))
+        self.assert_same(files, output([block], [named("w:br", 1)]))
+        self.assert_different(files, output([block], [named("w:br", 2)]), "not_checked names w:br, which `read` must read")
+
+    def test_marks_that_refer_to_nothing(self) -> None:
+        def mark(kind: str, number: int) -> str:
+            return f'<w:r><w:{kind}Reference w:id="{number}"/></w:r>'
+        notes = f'<w:footnote w:type="separator" w:id="0">{p()}</w:footnote><w:footnote w:id="1">{p(r("one"))}</w:footnote>'
+        body = p(r("a") + mark("footnote", 0) + mark("footnote", 1) + mark("footnote", 2) + mark("comment", 3) + changed("del", "Ben", mark("footnote", 4)))
+        files = word_file(body, (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", notes)})
+        blocks = [para("p1", "a", notes=["footnotes.p2"]), {"at": "footnotes.p2", "type": "footnote", "on": "p1", "text": "one"}, told("p1", "deletion", "Ben")]
+        comment = named("w:commentReference", 1)
+        for count in (2, 3):
+            self.assert_same(files, output(blocks, [named("w:footnoteReference", count), comment]))
+        self.assert_different(files, output(blocks, [named("w:footnoteReference", 1), comment]), "names 1 w:footnoteReference with 0 characters, the file has 2")
+        self.assert_different(files, output(blocks, [named("w:footnoteReference", 4), comment]), "names 4 w:footnoteReference")
+        self.assert_different(files, output(blocks, [comment]), "word/document.xml: a w:footnoteReference refers to a note that the file does not have")
+        self.assert_different(files, output(blocks, [named("w:footnoteReference", 2)]), "word/document.xml: a w:commentReference refers to a note")
+
+    def test_places_in_quotes(self) -> None:
+        body = p(r("a")) + '<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>'
+        note = '<w:r><w:footnoteReference w:id="1"/></w:r>'
+        files = word_file(body, (("rId1", "header", "hdr1.xml"), ("rId2", "footnotes", "fn2.xml")), {
+            "word/hdr1.xml": root("hdr", p('<w:bookmarkStart w:id="5" w:name="top"/>' + r("b") + note) + p(f'<w:hyperlink w:anchor="top">{r("up")}</w:hyperlink>')),
+            "word/fn2.xml": root("footnotes", f'<w:footnote w:id="1">{p(r("one"))}</w:footnote>'),
+        })
+        def blocks(header: str, notes: str) -> List[Block]:
+            return [
+                para("p1", "a"), {"type": "header", "pages": "all pages"}, para(f"{header}.p1", "b", notes=[f"{notes}.p1"]), {"at": f"{notes}.p1", "type": "footnote", "on": f"{header}.p1", "text": "one"},
+                para(f"{header}.p2", "up", links=[{"text": "up", "to": f"#{header}.p1"}]),
+            ]
+        self.assert_same(files, output(blocks("hdr1", "fn2")))
+        self.assert_same(files, output(blocks("'hdr1'", "'fn2'")))
+        self.assert_different(files, output(blocks("'hdr2'", "'fn2'")), "the file has no such paragraph")
+
+    def test_note_that_holds_only_a_table(self) -> None:
+        low = tbl(1, tr(tc(p(r("low")))))
+        reference = '<w:r><w:footnoteReference w:id="1"/></w:r>'
+        def survey(note: str) -> Files:
+            return word_file(p(r("a") + reference), (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", f'<w:footnote w:id="1">{note}</w:footnote>')})
+        one, rows = para("p1", "a", notes=["footnotes.p1"]), [table("footnotes.t1", 1), {"at": "footnotes.t1!1", "cells": {"A": [inner("footnotes.p1", "low")]}}]
+        line = {"type": "footnote", "on": "p1", "mark": "1"}
+        self.assert_same(survey(low), output([one, line, *rows]))
+        wrong = "a footnote block without a place has to have a mark and no text"
+        for blocks, want in (
+            ([one, *rows], "footnotes.t1: the footnote holds only tables, and no block with its mark comes before them"), ([one, *rows, line], wrong), ([line, one, *rows], wrong), ([one, line, line, *rows], wrong),
+            ([one, {**line, "text": "low"}, *rows], wrong), ([one, {"type": "footnote", "on": "p1"}, *rows], wrong), ([one, {**line, "type": "endnote"}, *rows], "a endnote block without a place"),
+            ([one, {**line, "on": "p2"}, *rows], "footnotes.t1: the footnote is on p2"), ([one, {"type": "footnote", "mark": "1"}, *rows], "footnotes.t1: the footnote does not say that it is on p1"),
+        ):
+            self.assert_different(survey(low), output(blocks), want)
+        self.assert_different(survey(low + p()), output([one, line, *rows]), wrong)
+
+    def test_text_beside_the_notes(self) -> None:
+        for kind in ("footnote", "endnote", "comment"):
+            part = f"word/{kind}s.xml"
+            files = word_file(p(r("a")), (("rId1", kind + "s", kind + "s.xml"),), {part: root(kind + "s", p(r("tide")) + tbl(1, tr(tc(p(r("low")))), tr(tc(p(r("high"))))))})
+            loose = [named("w:p", 1, 4, part), named("w:tbl", 1, 7, part)]
+            self.assert_same(files, output([para("p1", "a")], loose))
+            self.assert_different(files, output([para("p1", "a")], [named("w:p", 1, 3, part), loose[1]]), "not_checked names w:p, which `read` must read")
+            if kind != "comment":
+                self.assert_different(files, output([para("p1", "a")], loose[1:]), f'{kind}s.p1: the paragraph is missing: "tide"')
+        body = word_file(p(r("a")) + p(r("tide")))
+        self.assert_different(body, output([para("p1", "a")], [named("w:p", 1, 4)]), 'p2: the paragraph is missing: "tide"')
+
+    def test_marks_in_odd_places(self) -> None:
+        def mark(number: int) -> str:
+            return f'<w:r><w:footnoteReference w:id="{number}"/></w:r>'
+        copies = f"<mc:AlternateContent><mc:Choice Requires=\"wps\">{r('in')}</mc:Choice><mc:Fallback>{r('in')}{mark(1)}</mc:Fallback></mc:AlternateContent>"
+        ids = (1, 2, 3, 3)
+        notes = "".join(f'<w:footnote w:id="{number}">{p(r("n"))}</w:footnote>' for number in ids)
+        files = word_file(p(copies) + mark(2) + p(r("a")) + mark(3), (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", notes)})
+        def blocks(*homes: str) -> List[Block]:
+            return [para("p1", "in"), para("p2", "a"), *({"at": f"footnotes.p{place}", "type": "footnote", **({"on": on} if on else {}), "text": "n"} for place, on in enumerate(homes, 1))]
+        self.assert_same(files, output(blocks("p1", "p2", "p2", "")))
+        self.assert_different(files, output(blocks("p2", "p2", "p2", "")), "footnotes.p1: the footnote is on p2, the file has it on p1")
+        self.assert_different(files, output(blocks("p1", "", "p2", "")), "footnotes.p2: the footnote does not say that it is on p2")
+        self.assert_different(files, output(blocks("p1", "p2", "p2", "p2")), "footnotes.p4: the footnote is on p2, the file has it on no paragraph")
+
+    def test_about_that_is_cut(self) -> None:
+        body = p('<w:commentRangeStart w:id="1"/>' + r("low tide") + '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>')
+        files = word_file(body, (("rId1", "comments", "comments.xml"),), {"word/comments.xml": root("comments", f'<w:comment w:id="1" w:author="Ana">{p(r("why"))}</w:comment>')})
+        comment = {"type": "comment", "on": "p1", "author": "Ana", "text": "why"}
+        self.assert_same(files, output([para("p1", "low tide"), {**comment, "about": "low tide"}]))
+        self.assert_same(files, output([para("p1", "low tide"), {**comment, "about": "low", "about_cut": True}]))
+        self.assert_different(files, output([para("p1", "low tide"), {**comment, "about": "low"}]), 'the output says it is about "low"')
+        self.assert_different(files, output([para("p1", "low tide"), {**comment, "about": "tide", "about_cut": True}]), 'the output says it is about "tide"')
 
     def test_columns_and_merged_cells(self) -> None:
         wide = "<w:tr><w:trPr><w:gridBefore w:val=\"1\"/></w:trPr>" + tc(p(r("a")), "<w:hMerge w:val=\"restart\"/>") + tc(p(), "<w:hMerge/>") + "</w:tr>"
@@ -891,9 +988,9 @@ class Words(Case):
     def test_notes_that_are_only_named(self) -> None:
         notes = f'<w:footnote w:type="separator" w:id="0">{p()}</w:footnote><w:footnote w:id="7">{p(r("tide"))}</w:footnote>'
         files = word_file(p(r("a") + '<w:r><w:footnoteReference w:id="7"/></w:r>'), (("rId1", "footnotes", "footnotes.xml"),), {"word/footnotes.xml": root("footnotes", notes)})
-        for entry, line in ((named("w:footnote", 1, 4, "word/footnotes.xml"), "w:footnote #54"), ({"part": "word/footnotes.xml", "characters": 4, "reason": "R"}, "part:footnotes #54")):
-            self.assert_same(files, output([para("p1", "a")], [entry]), line)
-            self.assert_different(files, output([para("p1", "a")], [entry]), "p1: it does not list the footnote footnotes.p2" if "element" in entry else "A line `part:footnotes")
+        entry = {"part": "word/footnotes.xml", "characters": 4, "reason": "Invented."}
+        self.assert_same(files, output([para("p1", "a")], [entry]), "part:footnotes #54")
+        self.assert_different(files, output([para("p1", "a")], [entry]), "A line `part:footnotes")
 
     def test_list_in_the_repository_is_right(self) -> None:
         self.assertIn("part:chart", prove.read_list(prove.LIST))

@@ -464,6 +464,7 @@ test "the reason is about the text that earlier edits left, and each edit gets o
 
 test "a phrase in a note is named with the part of the note" {
     let notes = solstice.part("word/small.xml", "<w:footnotes $W><w:footnote>${p("<w:r><w:footnoteRef/></w:r>${r("red\u{A0}gate")}")}</w:footnote></w:footnotes>")
-    let e = edit_parts([solstice.part("word/document.xml", "$HEAD${p(r("in"))}$TAIL"), notes, solstice.links("word/_rels/document.xml.rels", solstice.link("e", "footnotes", "small.xml"))], [("red gate", "x")])?
-    assert e.out is .None && ["${q.kind} ${q.part}" for q in e.report.problems] == ["not_found word/small.xml"]
+    let e = edit_parts([solstice.part("word/document.xml", "$HEAD${p(r("in"))}$TAIL"), notes, solstice.links("word/_rels/document.xml.rels", solstice.link("e", "footnotes", "small.xml"))], [("red gate", "x"), ("[^1]: red\u{A0}gate", "x")])?
+    assert e.out is .None && ["${q.kind} ${q.part}" for q in e.report.problems] == ["not_found word/small.xml", "not_found word/small.xml"]
+    std.r#test.assert_eq_str("the start of a note from read", e.report.problems[1].message, "The file has \"red\u{A0}gate\" without the note mark that read adds.")
 }

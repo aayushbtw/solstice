@@ -282,7 +282,7 @@ test "each kind of content that is not read yet is named with its reason" {
     for (body, element, words) in [
         ("<w:tr/>", "w:tr", "in this place"),
         (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:p", "does not define the list"),
-        (run("<w:endnoteReference/>"), "w:endnoteReference", "footnotes and endnotes"), (run("<w:footnoteRef/>"), "w:footnoteRef", "footnotes and endnotes"), (run("<w:commentReference/>"), "w:commentReference", "comments"), ("<w:commentRangeStart/>", "w:commentRangeStart", "comments"),
+        (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the comment"),
         ("<w:ins>${p("")}</w:ins>", "w:ins", "tracked changes"), (p("<w:moveTo/>"), "w:moveTo", "tracked changes"), (p("<w:moveFrom/>"), "w:moveFrom", "tracked changes"), (p("<w14:conflictDel/>"), "w14:conflictDel", "tracked changes"),
         (p("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"), "w:del", "tracked changes"), (look("<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"), "w:rPrChange", "tracked changes"), ("<w:sectPr><w:sectPrChange/></w:sectPr>", "w:sectPrChange", "tracked changes"),
         (look("<w:vanish/>"), "w:vanish", "hidden"), (look("<w:specVanish/>"), "w:specVanish", "hidden"), (look("<w:strike/>"), "w:strike", "struck through"), (look("<w:dstrike w:val=\"1\"/>"), "w:dstrike", "struck through"),
@@ -356,6 +356,7 @@ priv fn stretches_of(content: Vec<solstice.Inline>, mut out: Vec<str>) {
 
 test "edit finds every text that read gives between two marks" {
     let files: Vec<solstice.testdata.File> = [solstice.testdata.File { path: "full", data: word_file(full_body(), [])? }]
+    files.push(solstice.testdata.File { path: "notes", data: noted(p("${r("low")}${to_foot("1")}${r("tide")}"), [("footnotes", footnote("1", p("${r("one")}${to_foot("1")}${r("more")}")))])? })
     for file in solstice.testdata.files()? {
         if file.path.ends_with(".docx") { files.push(file.clone()) }
     }
@@ -363,14 +364,20 @@ test "edit finds every text that read gives between two marks" {
     for file in files {
         let read = read_file(file.data) catch { solstice.Fault { .. } => continue }
         let opened = solstice.open(file.data)?
-        let story = EditStory.read(opened.main, opened.package.read_xml(opened.roots[0].index)?)?
+        let stories = [EditStory.read(opened.package.name(i), opened.package.read_xml(i)?)? for i in edited_parts(opened)?]
         for b in read.blocks {
             if !b.is_searched { continue }
-            let .Paragraph(paragraph) = b.body else { continue }
+            let paragraph = match b.body {
+                .Paragraph(inner) => inner.clone(),
+                .Note { paragraph, .. } => paragraph.clone(),
+                _ => continue,
+            }
+            let section = if b.at is .Some(at) { at.section.clone() } else { solstice.Section.Main }
+            let part = if section is .Main { 0u64 } else { stories.find_index({ s => section_of(s.part) == section }) ?? stories.len() }
             let texts: Vec<str> = []
             stretches_of(paragraph.content, mut texts)
             for text in texts {
-                std.r#test.assert_msg(story.replace(text, text).0 > 0, "${file.path}: $text")
+                std.r#test.assert_msg(stories[part].replace(text, text).0 > 0, "${file.path}: $text")
                 count += 1
             }
         }

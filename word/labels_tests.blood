@@ -183,6 +183,53 @@ test "a LISTNUM field makes every number of the document uncertain" {
     }
 }
 
+/// The label of each paragraph and note after its place, as in `labels_in`, for a document with one header and one footer.
+priv fn places_and_labels(body: str, parts: Vec<(str, str)>) -> str fails { zip.Error, solstice.Fault } {
+    let file = solstice.open(noted("$body${p("${to_foot("1")}${to_foot("2")}${to_end("1")}${to_comment("1")}")}${sect("default=header1 default=footer1")}", parts)?)?
+    let blocks = Blocks.new(file)?
+    let out: Vec<str> = []
+    while blocks.next(file)? is .Some(passage) {
+        let all: Vec<solstice.Block> = [passage.block.clone()]
+        all.append_move(passage.after.clone())
+        for b in all {
+            let paragraph = match b.body { .Paragraph(paragraph) => paragraph, .Note { paragraph, .. } => paragraph, _ => continue }
+            let place = if b.at is .Some(at) { at.name() } else { "" }
+            out.push("$place ${if paragraph.label != "" { paragraph.label } else if paragraph.kind is .ListItem(_) { "*" } else { "-" }}")
+        }
+    }
+    std.text.join(out, " ")
+}
+
+test "each part counts its lists on its own" {
+    let one = levels("decimal:%1. lowerLetter:%2)")
+    let numbering = "${definition(0, "<w:nsid w:val=\"0A\"/>$one")}${definition(1, "<w:nsid w:val=\"0A\"/>$one")}${num(1, 0, "")}${num(2, 0, starts_at(0, "5", ""))}${num(3, 1, "")}"
+    let items = paragraphs("1/0 1/1 2/0 1/0")
+    let body = "p1 1. p2 a) p3 5. p4 6. p5 -"
+    std.r#test.assert_eq_str("only the body", places_and_labels(items, [("numbering", numbering.clone())])?, body)
+    let field = p("<w:fldSimple w:instr=\" LISTNUM\"/>")
+    let same = "header1.p1 1. header1.p2 a) header1.p3 5. header1.p4 6."
+    let cases: Vec<(str, Vec<(str, str)>, str)> = [
+        ("a list goes on from note to note", [
+            ("footnotes", "${footnote("1", paragraphs("1/0 2/0"))}${footnote("2", paragraphs("1/0 1/1"))}"), ("endnotes", endnote("1", items)), ("comments", "<w:comment w:id=\"1\">$items</w:comment>"),
+            ("header1", items.clone()), ("footer1", paragraphs("3/0 3/0")),
+        ], "$body footnotes.p1 1. footnotes.p2 5. footnotes.p3 6. footnotes.p4 a) endnotes.p1 1. endnotes.p2 a) endnotes.p3 5. endnotes.p4 6. $same footer1.p1 1. footer1.p2 2."),
+        ("uncertain notes", [("footnotes", footnote("1", paragraphs("h2/0 1/0"))), ("endnotes", endnote("1", paragraphs("1/0 3/0"))), ("header1", items.clone())], "$body footnotes.p1 * footnotes.p2 * endnotes.p1 1. endnotes.p2 * $same"),
+        ("a field in a note", [("footnotes", footnote("1", "${paragraphs("1/0")}$field")), ("header1", items.clone())], "$body footnotes.p1 * footnotes.p2 - $same"),
+        ("a field in a header", [("footnotes", footnote("1", items)), ("header1", "${paragraphs("1/0")}$field"), ("footer1", paragraphs("1/0"))], "$body footnotes.p1 1. footnotes.p2 a) footnotes.p3 5. footnotes.p4 6. header1.p1 * header1.p2 - footer1.p1 1."),
+    ]
+    for (label, parts, want) in cases {
+        let all = parts.clone()
+        all.push(("numbering", numbering.clone()))
+        std.r#test.assert_eq_str(label, places_and_labels(items, all)?, want)
+    }
+}
+
+test "the mark that the author typed comes before the label of a list" {
+    let own = "<w:r><w:footnoteReference w:customMarkFollows=\"1\" w:id=\"1\"/><w:t>*</w:t></w:r>"
+    let parts: Vec<(str, str)> = [("footnotes", footnote("1", paragraphs("1/0 1/0"))), ("numbering", "${definition(0, levels("decimal:%1."))}${num(1, 0, "")}")]
+    assert_notes(parts, [(p(own), "[^1]* <!-- p1 -->\n[^1]: a <!-- footnotes.p1, label \"*\" -->\n[^1]: a <!-- footnotes.p2, label \"2.\" -->\n")])?
+}
+
 test "a very long chain of styles gives no level" {
     let styles = numbered_style("S0", "", "numId=1")
     for i in 1..33 { styles.push(numbered_style("S$i", "S${i - 1}", "")) }

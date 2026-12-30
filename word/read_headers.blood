@@ -1,0 +1,218 @@
+namespace solstice.word
+
+const BLOCK_REASON: str = "Solstice does not read building blocks."
+
+/// Which pages of a section a header or footer is for. `Main` is odd pages, or all pages when even pages have none of their own.
+@derive(Copy, Eq)
+enum Pages { Main, First, Even }
+
+/// A w:headerReference or w:footerReference in the section `section`, which counts from 1.
+struct PageReference { section: u64, is_footer: bool, pages: Pages, id: str }
+
+/// The sections of the main part, from its w:sectPr elements. `title_pages` is whether the first page of each section has headers of its own, and `numbers` how its notes are numbered.
+struct PageSections {
+    title_pages: Vec<bool> = []
+    numbers: Vec<SectionNumbers> = []
+    references: Vec<PageReference> = []
+    /// Whether a section is still without its w:sectPr.
+    is_open: bool = true
+    /// The depth of the open w:sectPr, and of the tracked change that is skipped, or 0.
+    depth: u64 = 0
+    changed: u64 = 0
+}
+
+/// The caller leaves out what stands in text boxes.
+fn PageSections.open(mut s: PageSections, r: solstice.Reader) {
+    let tag = r.tag()
+    if s.changed > 0 || r.repeats() || !(tag.space is .Word) { return }
+    if meaning_of(tag) is .Change { s.changed = r.depth() }
+    if tag.local == "p" { s.is_open = true }
+    if tag.local == "sectPr" && s.depth == 0 {
+        s.depth = r.depth()
+        s.end_section()
+    }
+    if s.depth == 0 { return }
+    match tag.local {
+        "titlePg" => s.title_pages[s.title_pages.len() - 1] = is_on(tag.attr(.Word, "val")),
+        "headerReference" | "footerReference" => s.add_reference(tag),
+        _ => s.numbers[s.numbers.len() - 1].set(r),
+    }
+}
+
+/// The section that is read, from 1. A paragraph with a w:sectPr is the last one of its section.
+fn PageSections.number(s: PageSections) -> u64 { s.title_pages.len() + if s.is_open { 1 } else { 0 } }
+
+fn PageSections.close(mut s: PageSections, r: solstice.Reader) {
+    if r.depth() == s.changed { s.changed = 0 }
+    if r.depth() == s.depth { s.depth = 0 }
+}
+
+fn PageSections.end_section(mut s: PageSections) {
+    s.title_pages.push(false)
+    s.numbers.push(SectionNumbers {})
+    s.is_open = false
+}
+
+/// The first reference of a kind counts.
+fn PageSections.add_reference(mut s: PageSections, tag: solstice.Tag) {
+    let given = tag.attr(.Word, "type")
+    let pages: Pages = if given == "first" { .First } else if given == "even" { .Even } else { .Main }
+    let new = PageReference { section: s.title_pages.len(), is_footer: tag.local == "footerReference", pages, id: tag.attr(.DocumentRelationships, "id").to_owned() }
+    let i = s.references.len()
+    while i > 0 && s.references[i - 1].section == new.section {
+        i -= 1
+        if s.references[i].is_footer == new.is_footer && s.references[i].pages == new.pages { return }
+    }
+    s.references.push(new)
+}
+
+/// The same pages of several sections. `sections` are ranges, from the first to the last.
+struct PageUse { pages: str, sections: Vec<(u64, u64)> }
+
+/// A header or footer. `asked` is where it would be if every section had headers of their own for first and even pages.
+struct PagePart { root: solstice.Root, shown: Vec<PageUse> = [], asked: Vec<PageUse> = [] }
+
+priv fn add_use(mut uses: Vec<PageUse>, pages: str, section: u64) {
+    if pages == "" { return }
+    let i = uses.find_index({ u => u.pages == pages }) ?? uses.len()
+    if i == uses.len() { uses.push(PageUse { pages: pages.clone(), sections: [] }) }
+    let last = uses[i].sections.len()
+    if last > 0 && uses[i].sections[last - 1].1 + 1 >= section { uses[i].sections[last - 1].1 = section } else { uses[i].sections.push((section, section)) }
+}
+
+/// The parts for the headers of a section, or for its footers.
+@derive(Copy)
+struct Slots { main: Option<u64> = .None, first: Option<u64> = .None, even: Option<u64> = .None }
+
+fn Slots.set(mut s: Slots, pages: Pages, part: u64) {
+    match pages {
+        .Main => s.main = .Some(part),
+        .First => s.first = .Some(part),
+        .Even => s.even = .Some(part),
+    }
+}
+
+/// The pages of one section that show `part`, or "" when none does.
+priv fn Slots.pages(s: Slots, part: u64, has_first: bool, has_even: bool) -> str {
+    let is_first = has_first && s.first == .Some(part)
+    let is_even = has_even && s.even == .Some(part)
+    if s.main != .Some(part) { return if is_first && is_even { "first page and even pages" } else if is_first { "first page" } else if is_even { "even pages" } else { "" } }
+    let all = if has_even && !is_even { "odd pages" } else { "all pages" }
+    if !has_first || is_first && all == "all pages" { return all }
+    if is_first { "first page and $all" } else { "$all but the first" }
+}
+
+fn Slots.each(s: Slots, use_part: u64 -> ()) {
+    let seen: Vec<u64> = []
+    for slot in [s.main, s.first, s.even] {
+        if slot is .Some(part) && !seen.contains(part) {
+            seen.push(part)
+            use_part(part)
+        }
+    }
+}
+
+priv fn sections_text(ranges: Vec<(u64, u64)>) -> str {
+    let items: Vec<str> = []
+    for (first, last) in ranges {
+        if last > first + 1 {
+            items.push("$first to $last")
+            continue
+        }
+        for number in first..=last { items.push("$number") }
+    }
+    let end = items.len() - 1
+    if end == 0 { return if ranges[0].0 == ranges[0].1 { "section ${items[0]}" } else { "sections ${items[0]}" } }
+    "sections ${std.text.join(items.slice(0, end), ", ")} and ${items[end]}"
+}
+
+priv fn pages_text(uses: Vec<PageUse>, count: u64) -> str {
+    if uses.is_empty() { return "no section" }
+    let parts: Vec<str> = []
+    for u in uses {
+        let is_everywhere = u.sections[0] == (1, count)
+        parts.push(if count == 1 || is_everywhere && !u.pages.contains("first") { u.pages.clone() } else if is_everywhere { "${u.pages} of each section" } else { "${u.pages} of ${sections_text(u.sections)}" })
+    }
+    std.text.join(parts, " and ")
+}
+
+struct PageHeader { index: u64, body: solstice.Body }
+
+fn PagePart.header(p: PagePart, count: u64) -> PageHeader {
+    let is_shown = !p.shown.is_empty()
+    let pages = pages_text(if is_shown { p.shown } else { p.asked }, count)
+    PageHeader { index: p.root.index, body: if p.root.local == "hdr" { .Header { pages, is_shown } } else { .Footer { pages, is_shown } } }
+}
+
+/// `name` is the name of a part with a `/` in front and in lower case.
+fn is_building_block(name: str) -> bool { name.contains("/glossary/") }
+
+fn is_page_part(root: solstice.Root) -> bool { root.space is .Word && (root.local == "hdr" || root.local == "ftr") }
+
+struct PageSettings { has_even_pages: bool = false, numbers: SectionNumbers = SectionNumbers {} }
+
+fn PageSettings.read(file: solstice.Opened) -> PageSettings fails { solstice.Fault } {
+    let out = PageSettings {}
+    let .Some(name) = file.package.related(file.main, "settings")? else { return out }
+    let .Some(i) = file.package.find(name) else { return out }
+    if !file.roots.any({ root => root.index == i && root.space is .Word && root.local == "settings" }) { return out }
+    let reader = solstice.Reader.new(name, file.package.read_xml(i)?)?
+    while true {
+        let event = reader.next()?
+        if event is .End { break }
+        if !(event is .Open) || !(reader.tag().space is .Word) { continue }
+        if reader.tag().local == "evenAndOddHeaders" { out.has_even_pages = is_on(reader.tag().attr(.Word, "val")) }
+        out.numbers.set(reader)
+    }
+    out
+}
+
+/// The parts of the references by their relationship ids, as places in `parts`.
+priv fn targets_of(file: solstice.Opened, references: Vec<PageReference>, parts: Vec<PagePart>) -> std.BTreeMap<str, u64> fails { solstice.Fault } {
+    let ids: std.BTreeSet<str> = std.BTreeSet.new()
+    for r in references { ids.insert(r.id.clone()) }
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..parts.len() { places.insert(parts[i].root.index, i) }
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for link in file.package.relationships(file.main)? {
+        if ids.contains(link.id) && file.package.find(link.target) is .Some(index) && places.get_cloned(index) is .Some(part) { out.insert(link.id.clone(), part) }
+    }
+    out
+}
+
+/// All headers and footers outside of building blocks. Those that a section refers to come first, in the order of the sections.
+fn headers_of(file: solstice.Opened, s: PageSections, has_even: bool) -> Vec<PageHeader> fails { solstice.Fault } {
+    let parts = [PagePart { root: root.clone() } for root in file.roots if is_page_part(root) && !is_building_block("/${solstice.same_name(file.package.name(root.index))}")]
+    if parts.is_empty() { return [] }
+    let targets = targets_of(file, s.references, parts)?
+    let count = s.title_pages.len()
+    let used: Vec<bool> = Vec.filled(parts.len(), false)
+    let order: Vec<u64> = []
+    let from: u64 = 0
+    // A section without a reference of its own takes the one of the section before.
+    let slots = [Slots {}, Slots {}]
+    for section in 1..=count {
+        let own = [Slots {}, Slots {}]
+        while from < s.references.len() && s.references[from].section == section {
+            let r: view PageReference = s.references[from]
+            let kind: u64 = if r.is_footer { 1 } else { 0 }
+            if targets.get_cloned(r.id) is .Some(part) {
+                slots[kind].set(r.pages, part)
+                own[kind].set(r.pages, part)
+            }
+            from += 1
+        }
+        for kind in 0..2 {
+            own[kind].each() { part =>
+                if !used[part] { order.push(part) }
+                used[part] = true
+                add_use(mut parts[part].asked, own[kind].pages(part, true, true), section)
+            }
+            slots[kind].each() { part => add_use(mut parts[part].shown, slots[kind].pages(part, s.title_pages[section - 1], has_even), section) }
+        }
+    }
+    for i in 0..parts.len() {
+        if !used[i] { order.push(i) }
+    }
+    [parts[i].header(count) for i in order]
+}

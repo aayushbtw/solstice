@@ -59,7 +59,7 @@ pub struct OutputPiece {
     priv bytes: u64 = 0
     priv lines: Vec<TableLine> = []
     priv reserved: u64 = 0
-    /// Headers, footers and text boxes that wait for the next passage with a place.
+    /// Headers, footers, text boxes and the marks of notes that wait for the next passage with a place.
     priv held: Vec<Passage> = []
     priv open: Option<Opener> = .None
     priv saved: Saved = Saved {}
@@ -246,7 +246,7 @@ pub fn OutputPiece.add(mut s: OutputPiece, move p: Passage, move pick: Pick) fai
         s.open = .Some(Opener { block: p.block.clone(), after: p.after.clone(), pick })
         return
     }
-    if p.block.at is .None && p.block.body is .Header { .. } | .Footer { .. } | .TextBox(_) || own is .None && !s.held.is_empty() {
+    if p.block.at is .None && p.block.body is .Header { .. } | .Footer { .. } | .TextBox(_) | .Note { .. } || own is .None && !s.held.is_empty() {
         s.held.push(p)
         return
     }

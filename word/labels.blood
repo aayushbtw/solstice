@@ -34,7 +34,7 @@ struct List { named: u64 = std.u64.MAX, definition: Option<u64> = .None, overrid
 /// What stands in front of a paragraph. `Mark` is a bullet.
 enum Label { Nothing, Mark, Text { text: str }, Refused { reason: str } }
 
-/// The lists of the file and their numbers so far. An id that the file gives twice has no place.
+/// The lists of the file and their numbers so far, which each story counts on its own. An id that the file gives twice has no place.
 struct Labels {
     definitions: Vec<Definition> = []
     definition_ids: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
@@ -42,6 +42,9 @@ struct Labels {
     list_ids: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
     /// The definitions in use by their w:nsid.
     by_nsid: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// The definitions and lists that this story has numbers for.
+    counted: Vec<(u64, u64)> = []
+    has_list_fields: bool = false
 }
 
 /// How the part with this root element is read, or None when it holds no labels.
@@ -84,7 +87,7 @@ priv fn List.override_at(mut l: List, at: u64) -> u64 {
     l.overrides.len() - 1
 }
 
-fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> Labels fails { solstice.Fault } {
+fn Labels.new(file: solstice.Opened, styles: Styles) -> Labels fails { solstice.Fault } {
     let out = Labels {}
     let .Some(name) = file.package.related(file.main, "numbering")? else { return out }
     let .Some(index) = file.package.find(name) else { return out }
@@ -135,10 +138,21 @@ fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> L
             _ => {},
         }
     }
-    // A LISTNUM field takes a number out of a list that it does not always name.
-    if has_list_fields { for d in mut out.definitions { d.is_mixed = true } }
     for i in 0..out.lists.len() { out.lists[i].definition = out.definition_of(out.lists[i].named, styles) }
     out
+}
+
+/// Forgets the numbers of the story before.
+fn Labels.start_story(mut l: Labels, has_list_fields: bool) {
+    for (at, list) in std.mem.take(mut l.counted) {
+        l.definitions[at].counts = []
+        l.definitions[at].starts = []
+        l.definitions[at].is_mixed = false
+        l.lists[list].used = []
+        l.lists[list].is_open = false
+    }
+    l.by_nsid = std.BTreeMap.new()
+    l.has_list_fields = has_list_fields
 }
 
 priv fn Labels.definition_of(l: Labels, named: u64, styles: Styles) -> Option<u64> {
@@ -177,23 +191,27 @@ priv fn Definition.forget(mut d: Definition, from: u64) {
     }
 }
 
-/// Notes that a list uses its definition. Word may count two definitions as one when they have the same w:nsid, or when a style leads from one to the other.
-priv fn Labels.enter(mut l: Labels, at: u64, named: u64) {
+/// Notes that a list uses its definition, whose place it returns. Word may count two definitions as one when they have the same w:nsid, or when a style leads from one to the other.
+priv fn Labels.enter(mut l: Labels, list: u64) -> u64 {
+    let at = l.lists[list].definition ?? 0
+    let named = l.lists[list].named
+    if l.lists[list].used.is_empty() && !l.lists[list].is_open { l.counted.push((at, list)) }
     if !l.definitions[at].counts.is_empty() {
         if l.definitions[at].named != named { l.definitions[at].is_mixed = true }
-        return
+        return at
     }
     l.definitions[at].counts = Vec.filled(LEVELS, .Absent)
     l.definitions[at].starts = Vec.filled(LEVELS, .Absent)
     l.definitions[at].named = named
     let nsid = l.definitions[at].nsid.clone()
-    if nsid == "" { return }
+    if nsid == "" { return at }
     if l.by_nsid.get_cloned(nsid) is .Some(other) {
         l.definitions[at].is_mixed = true
         l.definitions[other].is_mixed = true
-        return
+        return at
     }
     l.by_nsid.insert(nsid, at)
+    at
 }
 
 /// The number that comes next, apart from a start that the list sets for its first paragraph.
@@ -249,8 +267,7 @@ priv fn Labels.count(mut l: Labels, list: u64, at: u64, level: u64) {
 
 /// Counts a paragraph and returns its label. One that `is_open` may show no number, or count none.
 priv fn Labels.add(mut l: Labels, list: u64, level: u64, is_open: bool) -> Label {
-    let at = l.lists[list].definition ?? 0
-    l.enter(at, l.lists[list].named)
+    let at = l.enter(list)
     if is_open {
         l.definitions[at].forget(level)
         l.lists[list].is_open = true
@@ -258,15 +275,15 @@ priv fn Labels.add(mut l: Labels, list: u64, level: u64, is_open: bool) -> Label
         l.count(list, at, level)
         if !l.lists[list].used.contains(level) { l.lists[list].used.push(level) }
     }
-    if l.definitions[at].is_mixed { l.definitions[at].forget(0) }
+    // A LISTNUM field takes a number out of a list that it does not always name.
+    if l.has_list_fields || l.definitions[at].is_mixed { l.definitions[at].forget(0) }
     let label = l.lists[list].label(l.definitions[at], level)
     if is_open && label is .Text { .. } { .Refused(NUMBER_REASON) } else { label }
 }
 
 /// Notes a paragraph whose level is not certain.
 priv fn Labels.lose(mut l: Labels, list: u64) {
-    let at = l.lists[list].definition ?? 0
-    l.enter(at, l.lists[list].named)
+    let at = l.enter(list)
     l.definitions[at].forget(0)
     l.lists[list].is_open = true
 }
@@ -365,6 +382,10 @@ fn ReadStory.label_paragraph(mut s: ReadStory) {
     let style = s.styles.numbering(s.draft.style)
     let num = s.draft.num ?? style.num
     if num == 0 { return }
+    if s.in_comment() {
+        s.draft.list_level = .Some(0)
+        return
+    }
     let .Some(list) = s.labels.find(num) else { return s.name_here(UNDEFINED_REASON) }
     let levels: Vec<u64> = []
     for i in style.chain { if levels.is_empty() { levels = s.labels.levels_of(list, s.styles.styles[i].id) } }

@@ -190,6 +190,8 @@ test "only text that would be a mark gets a backslash" {
     for (text, want) in [("# a", "# # a <!-- p1 -->"), ("1. a", "# 1. a <!-- p1 -->"), ("<!--", "# \\<!-- <!-- p1 -->")] { check_line(line_of(Paragraph { kind: .Heading(1), ..words(text) }), want) }
     for (text, want) in [("- a", "- \\- a <!-- p1 -->"), ("", "- <!-- p1 -->")] { check_line(line_of(Paragraph { kind: .ListItem(1), ..words(text) }), want) }
     check_line(markdown_of([alone(Block { body: .Note { mark: Mark { is_endnote: true, number: 2 }, paragraph: words("# a") } })]), "[^e2]: \\# a\n")
+    check_line(markdown_of([alone(block_at("footnotes.p1", .Note { mark: Mark { number: 2 }, paragraph: Paragraph { label: "*", ..words("a") }, remark: "nothing refers to it" }))]), "[^2]: a <!-- footnotes.p1, nothing refers to it, label \"*\" -->\n")
+    check_line(markdown_of([alone(block_at("comments.p1", .Comment { author: "Ana", about: "tide", is_about_cut: true, text: "a" }))]), "<!-- comment comments.p1 by Ana, on text that starts with \"tide\": a -->\n")
 }
 
 test "HTML of the file does not work as HTML" {

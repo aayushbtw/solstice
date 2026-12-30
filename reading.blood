@@ -245,9 +245,10 @@ pub struct ListItem { pub range: str, pub value: str = "" }
 
 pub enum Body {
     Paragraph { paragraph: Paragraph }
-    /// A note with several paragraphs is several blocks with the same mark.
-    Note { mark: Mark, on: Option<Place> = .None, paragraph: Paragraph }
-    Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
+    /// A note with several paragraphs is several blocks with the same mark. `remark` says what is special about the note, such as how its program numbers it.
+    Note { mark: Mark, on: Option<Place> = .None, paragraph: Paragraph, remark: str = "" }
+    /// `is_about_cut` is whether `about` has only the first of the words.
+    Comment { on: Option<Place> = .None, author: str = "", date: str = "", about: str = "", is_about_cut: bool = false, text: str, replies: Vec<Reply> = [], is_resolved: bool = false }
     /// `is_paragraph_end` is a change of the mark that ends the paragraph, whatever `text` holds.
     Change { on: Option<Place> = .None, kind: ChangeKind, author: str = "", date: str = "", text: str = "", before: str = "", is_paragraph_end: bool = false }
     /// Its rows follow as blocks. `shown` is the first and the last row that follow when some are left out, and `shown_columns` the same for columns.
