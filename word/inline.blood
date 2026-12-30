@@ -1906,7 +1906,7 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         let are_plain = rule.item && d.is_item(v) && pieces.all({ p => p.plain })
         // An item that cannot be read hides whether code starts a line, so the marks of the quote wait for the next build.
         let waits = rule.quote && is_misread && pieces.any({ p => p.span.text.contains("```") })
-        let shared: Option<u64> = if rule.quote { shared_marks(whole_text(pieces)) } else { .None }
+        let shared: Option<u64> = if rule.quote { shared_marks(std.text.join([p.span.text.clone() for p in pieces], "")) } else { .None }
         for i in 0..pieces.len() {
             let spot = Spot { piece: pieces[i].clone(), line, shared, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v), before: if has_fields { whole_text([p.clone() for p in pieces[..i]]) } else { "" }, beyond: if has_fields { whole_text([p.clone() for p in pieces[i + 1..]]) } else { "" } }
             if i > 0 && pieces[i - 1].plain && pieces[i].plain && joins(pieces[i - 1].span.text, pieces[i].span.text) {

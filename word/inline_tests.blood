@@ -1003,3 +1003,9 @@ test "quoted code that opens in the middle of a line keeps its marks" {
         std.r#test.assert_eq_str(text, std.text.join([m.fix.clone() for m in d.mistakes() if m.fix.contains("sorted.txt") && !m.fix.contains("> sorted.txt")], "\n"), "")
     }
 }
+
+test "the marks of quoted code stay when the backticks around it are already spans" {
+    let d = solstice.Description.parse("$BEFORE{\"type\": \"quote\", \"text\": [{\"text\": \"```\\n\"}, \"> sort names.txt\\n\", \"> > sorted.txt\\n\", {\"text\": \"```\"}]}]}")?
+    read_without_images(mut d)
+    std.r#test.assert_eq("the redirect stays", d.mistakes().any({ m => m.at == "content[0].text[2]" && m.fix.contains("> sorted.txt") && !m.fix.contains("place: \"sorted.txt") }), true)
+}
