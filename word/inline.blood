@@ -533,11 +533,6 @@ priv fn is_spaced(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && c <
 
 priv fn is_free(before: std.text.Char) -> bool { std.text.is_whitespace(before) || is_one_of(before, "([{<\"'“‘„‚«‹「『（【《〈［｛") }
 
-/// Whether a quote mark between these two characters opens. Chinese and Japanese put no space before it.
-priv fn starts_quote(before: std.text.Char, next: std.text.Char) -> bool {
-    std.text.is_whitespace(before) || is_one_of(before, "([{<-–—") || std.text.is_alphabetic(before) && !is_spaced(before) && std.text.is_alphanumeric(next)
-}
-
 /// Whether each `quote` in `words` opens or closes a part inside them.
 priv fn has_quote_pairs(words: str, quote: std.text.Char) -> bool {
     let count: u64 = 0
@@ -547,7 +542,7 @@ priv fn has_quote_pairs(words: str, quote: std.text.Char) -> bool {
         let end = at + std.text.decode_char(words, at).len
         let is_apostrophe = is_one_of(quote, "'’") && std.text.is_alphanumeric(before) && std.text.is_alphanumeric(char_at(words, end))
         if c == quote && !is_apostrophe {
-            if count == 0 && !starts_quote(before, char_at(words, end)) { return false }
+            if count == 0 && !std.text.is_whitespace(before) && !is_one_of(before, "([{<-–—") { return false }
             count += 1
         }
         before = c
@@ -575,14 +570,29 @@ priv fn closes_part(words: str) -> bool {
     is_one_of(last, ")]}") || QUOTE_PAIRS.any({ p => words.ends_with(p.1) && if p.0 == p.1 { has_quote_pairs(words, last) } else { words.contains(p.0) } })
 }
 
-/// Whether the quote mark at the end of `words` closes a quote that starts inside them, as in `Press "Start"`.
-priv fn ends_quote(words: str) -> bool {
+/// Whether the quote mark at the end of `words` can close a quote that starts inside them, as in `Press »Start«`.
+priv fn can_end_quote(words: str) -> bool {
     QUOTE_PAIRS.any({ p =>
-        if !words.ends_with(p.1) { false } else if p.0 == p.1 { has_quote_pairs(words, char_at(p.0, 0)) } else {
+        if p.0 == p.1 || !words.ends_with(p.1) { false } else {
             let parts = words.split(p.0)
-            parts.len() > 1 && starts_quote(char_before(parts[0], parts[0].len()), char_at(parts[1], 0)) && parts.len() == words.split(p.1).len() && !leaves_part(words, p.0, p.1)
+            parts.len() > 1 && !is_spaced(char_before(parts[0], parts[0].len())) && std.text.is_alphanumeric(char_at(parts[1], 0))
         }
     })
+}
+
+/// Whether `words`, which stand between two of the same `quote`, hold whole parts such as `.md", "`: the first one closes and the last one opens.
+priv fn holds_parts(words: str, quote: std.text.Char) -> bool {
+    let sides: Vec<(std.text.Char, std.text.Char)> = []
+    let before: std.text.Char = ' '
+    let at: u64 = 0
+    for c in words.chars() {
+        at += std.text.decode_char(words, at).len
+        let next = char_at(words, at)
+        if c == quote && !(is_one_of(quote, "'’") && std.text.is_alphanumeric(before) && std.text.is_alphanumeric(next)) { sides.push((before, next)) }
+        before = c
+    }
+    if sides.is_empty() || sides.len() % 2 != 0 { return false }
+    !std.text.is_whitespace(sides[0].0) && !std.text.is_alphanumeric(sides[0].1) && !std.text.is_alphanumeric(sides[sides.len() - 1].0)
 }
 
 priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
@@ -598,11 +608,12 @@ priv fn opens_bold(text: str, open: u64, from: u64) -> bool {
 priv fn opens_part(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {
     let words: view str = text[from..at]
     let last = char_before(text, at)
-    if !QUOTE_PAIRS.any({ p => words.ends_with(p.0) }) || !opens_bold(text, at, after) || ends_quote(words) { return false }
+    if !QUOTE_PAIRS.any({ p => words.ends_with(p.0) }) || !opens_bold(text, at, after) { return false }
     let inner: view str = words[..words.floor_char_boundary(words.len() - 1)]
     let end = char_before(inner, inner.len())
-    let is_first = last < 0x80 && (std.text.is_whitespace(end) || is_one_of(end, "([{<"))
-    is_first || QUOTE_PAIRS.any({ p => words.ends_with(p.0) && text[..open].ends_with(p.0) && leaves_part(inner, p.0, p.1) })
+    if last < 0x80 && (std.text.is_whitespace(end) || is_one_of(end, "([{<")) && !closes_part(words) { return true }
+    // When the quotes do not settle it, `is_unclear` shows both readings.
+    QUOTE_PAIRS.any({ p => words.ends_with(p.0) && text[..open].ends_with(p.0) && if p.0 == p.1 { holds_parts(words, last) } else { leaves_part(inner, p.0, p.1) && !can_end_quote(words) } })
 }
 
 priv fn is_bold(text: str, open: u64, from: u64, at: u64, after: u64) -> bool {

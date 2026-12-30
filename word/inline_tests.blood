@@ -870,17 +870,17 @@ test "stars are bold in all common places" {
 
 test "stars that can be bold or part of the text are told apart, or the fix shows both" {
     let bold: Vec<str> = [
-        "\"**Keep clear of the door marked \"Exit\"**.\"", "\"**Press \"Start\"**!\" he said.", "'**The valve is marked 'Main'**.'", "他写道：\"**请按\"确定\"**按钮\"。",
+        "\"**Keep clear of the door marked \"Exit\"**.\"", "\"**Press \"Start\"**!\" he said.", "'**The valve is marked 'Main'**.'",
         "The **north** wall", "**North** wall", "The wall is **wet**.", "**Note:** the gate is shut", "**Wet!** Then dry", "(**wet**)", "(see **Gate 3**)", "[**wet**]", "“**Wet!**”, he said", "\"**wet**\"", "'**wet**', '**dry**'",
         "“**wet**” and “**dry**”", "He said “it is **wet.”** Then", "He said \"it is **wet.\"** Then", "**(wet)**, dry", "**“Wet”**/dry", "**wet**/**dry**/**cold**", "**1) Scope** and **a) Rest**", "**12%** of all", "**wet**, **dry** and **cold**",
         "请**注意**安全", "**注意：**请关闭", "結果は**>90%**です", "「**注意**」", "**Wand**farbe", "***wet***", "a — **wet** — b", "wet—**dry**—cold", "**f(x)** and **g(y)**", "Costs **2*3** euros",
     ]
     let either: Vec<str> = [
-        "”**Read “A” and “B”**.”", "»**Press «Start»**.«", "«**Press »Start«**.»", "f(**a,**b)", "f(**a,**{'b': 1})", "{**a,**b}", "**.ts,**.js", "(**a) and (b**c)", "“**a” and “b**c”", "Pass **kwargs or x**y", "f(**kw) or x**y", "src/**components/**", "src/**my parts/**", "src/**components/**index", "**/ship**/", "**/test**/*.js",
+        "”**Read “A” and “B”**.”", "他写道：\"**请按\"确定\"**按钮\"。", "他写道：\"**标牌上写着：\"请勿入内\"**。\"", "'**The dogs' bowl is 'Main'**.'", "\"**Size 6\" marked \"Main\"**.\"", "忽略\"**/日志\"和\"**.txt\"。", "»**Press «Start»**.«", "«**Press »Start«**.»", "f(**a,**b)", "f(**a,**{'b': 1})", "{**a,**b}", "**.ts,**.js", "(**a) and (b**c)", "“**a” and “b**c”", "Pass **kwargs or x**y", "f(**kw) or x**y", "src/**components/**", "src/**my parts/**", "src/**components/**index", "**/ship**/", "**/test**/*.js",
         "**src/**components", "**src/**/x", "src/**test**/x.js", "**test**/*.js", "src/*/**test**", "ls **\"my dir\"**/*.txt", "12%**/8%**", "5€**–6€**", "**Note:**The gate is shut", "**Wet.**[1]", "« Le mur est **humide »**—dit-il",
     ]
     let neither: Vec<str> = [
-        "“**.md”, “**.txt”", "“**.md”,“**.txt”", "”**.md”, ”**.txt”", "„**.md“, „**.txt“", "『**.md』, 『**.txt』", "»**.md«, »**.txt«", "\"**.md\",\"**.txt\"", "'**-x', '**-y'", "‘**.md’ or ‘**.txt’", "[**.md], [**.txt]", "(**.md) (**.txt)", "src/**/a, test/**/b", "a/**/b/**/c", "**/src/**", "**/a/**/b",
+        "“**.md”, “**.txt”", "“**.md”,“**.txt”", "”**.md”, ”**.txt”", "„**.md“, „**.txt“", "\"**.md\", \"dist\", \"**.txt\"", "『**.md』, 『**.txt』", "»**.md«, »**.txt«", "\"**.md\",\"**.txt\"", "'**-x', '**-y'", "‘**.md’ or ‘**.txt’", "[**.md], [**.txt]", "(**.md) (**.txt)", "src/**/a, test/**/b", "a/**/b/**/c", "**/src/**", "**/a/**/b",
         "src/**, test/**", "f(**a, **b)", "f(a, **kwargs)", "{**a, **b}", "2**10", "2**10 + 2**n", "(a+b)**2 - (c)**2", "x**y", "****1234", "**** **** **** 1234", "12** 34**", "5 ** 2 ** 3", "**kwargs", "12%**, 8%**",
     ]
     for (rows, want) in [(bold, "bold"), (either, "either"), (neither, "neither")] {
