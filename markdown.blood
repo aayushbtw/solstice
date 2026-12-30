@@ -384,6 +384,7 @@ priv fn look_name(l: NamedLook) -> str {
         .Raised => "raised ${beside(l.text, "after", l.with)}",
         .Lowered => "lowered ${beside(l.text, "after", l.with)}",
         .SymbolFont => "${in_quotes(l.text)} in symbol font ${as_name(l.with)}",
+        .Equation => "equation ${in_quotes(l.text)}",
         .Reading => "reading ${beside(l.with, "over", l.text)}",
     }
 }
@@ -392,7 +393,10 @@ priv fn look_name(l: NamedLook) -> str {
 priv fn add_names(content: Vec<Inline>, whole: str, mut symbols: Vec<str>, mut fields: Vec<str>) {
     for item in content {
         match item {
-            .Symbol { font, code } => symbols.push("symbol ${as_name("$font $code")}"),
+            .Symbol { font, code } => {
+                let name = "$font $code".trim()
+                symbols.push("symbol ${if name == "" { "unknown" } else { as_name(name) }}")
+            },
             .Link { inside, .. } => add_names(inside, whole, mut symbols, mut fields),
             .Field { code, inside } => {
                 let text = plain_text(inside)

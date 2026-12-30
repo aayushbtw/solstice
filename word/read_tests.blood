@@ -91,7 +91,7 @@ test "text joins across what Word does not show and is split where edit finds no
         (p("${r("a")}$gone${r("b")}<w:ins>${r("c")}</w:ins>"), "p1 abc", ""),
         (p("<w:r><w:t>a</w:t><w:tab/><w:ptab/><w:br w:type=\"page\"/><w:cr/><w:noBreakHyphen/><w:softHyphen/><w:t>\u{A0}b</w:t></w:r>"), "p1 a\t\t\n\n\u{2011}\u{AD}\u{A0}b", ""),
         (p("<w:r><w:t>a</w:t><w:footnoteReference w:id=\"1\"/><w:t>b</w:t></w:r>"), "p1 a|b", "w:footnoteReference 1 0"),
-        (p("<w:r><w:t>a</w:t><w:sym w:font=\"Symbol\" w:char=\"F0B7\"/><w:t>b</w:t></w:r>"), "p1 a|b", "w:sym 1 0"),
+        (p("<w:r><w:t>a</w:t><w:sym w:font=\"Symbol\" w:char=\"F0B7\"/><w:t>b</w:t></w:r>"), "p1 a?b", ""),
         (p(copies("a", "b")), "p1 a", "mc:Fallback 1 1"),
         ("${p("")}<w:p/>", "p1 \np2 ", ""),
     ])?
@@ -152,7 +152,7 @@ test "every paragraph of the file counts, also in text boxes that are stored twi
     let table = "<w:tbl><w:tr><w:tc>${p(r("a"))}<w:tbl><w:tr><w:tc>${p("")}</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>"
     let got = read_body("${p("${r("one")}${box(p(r("in")))}")}$table<w:del>${p("")}</w:del><w:sdt><w:sdtContent>${p(r("eight"))}</w:sdtContent></w:sdt>${p("${r("x")}<w:ins><w:r><w:t>y</w:t></w:r></w:ins>")}")?
     assert got.lines == ["p1 one", "t1", "p4 a", "t2", "p6 ", "p7 eight", "p8 xy"]
-    assert got.named == ["w:drawing 1 2", "mc:Fallback 1 2"]
+    assert got.named == ["n:box 1 2", "mc:Fallback 1 2"]
     std.r#test.assert_eq_str("extent", got.survey.extent, "p1 to p8")
     std.r#test.assert_eq("tables", got.survey.holds[0].count, 2)
     let checked = solstice.check("in", word_file("${p("${r("one")}${box(p(r("in")))}")}$table<w:del>${p("")}</w:del>${p("")}${p("<w:ins>${r("y")}</w:ins>")}", [])?)
@@ -190,7 +190,7 @@ test "a field that is never closed loses no text" {
         ("${p("$BEGIN${r("a")}")}${p("${r("b")}$SEPARATE${r("c")}")}${p(r("d"))}", "p1 a (not searched)\np2 b|c (not searched)\np3 d", ""),
         (p("$BEGIN${field_with("PAGE", r("1"))}${r("b")}"), "p1 {PAGE 1}b (not searched)", "w:instrText 1 4"),
         (p("$SEPARATE$END${r("a")}$SEPARATE$BEGIN$SEPARATE$SEPARATE${r("b")}"), "p1 a|b", ""),
-        (p("${box(p("$BEGIN${code("PAGE")}"))}${r("a")}"), "p1 a", "w:drawing 1 4, mc:Fallback 1 4"),
+        (p("${box(p("$BEGIN${code("PAGE")}"))}${r("a")}"), "p1 a", "n:box 1 4, mc:Fallback 1 4"),
         (p("<w:del>$BEGIN</w:del>${r("a")}"), "p1 a", ""),
         ("${p("$BEGIN${code("REF")}$SEPARATE${r("a")}")}<w:tbl><w:tr><w:tc>${p("${r("b")}$END")}</w:tc></w:tr></w:tbl>${p(r("c"))}", "p1 {REF a}\nt1\np2 {REF b}\np3 c", "w:instrText 1 3"),
     ])?
@@ -279,8 +279,7 @@ test "each kind of content that is not read yet is named with its reason" {
         ("<w:tr/>", "w:tr", "in this place"),
         (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:p", "does not define the list"),
         (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the comment"),
-        (run("<w:drawing/>"), "w:drawing", "drawings"), (run("<w:pict/>"), "w:pict", "drawings"), (run("<w:object/>"), "w:object", "drawings"), (run("<w14:contentPart/>"), "w14:contentPart", "drawings"), ("<w:background/>", "w:background", "drawings"),
-        (run("<w:sym/>"), "w:sym", "symbols"), (p("<m:oMath/>"), "m:oMath", "equations"), ("<m:oMathPara/>", "m:oMathPara", "equations"), (control("<w:dropDownList/>"), "w:dropDownList", "choices"), (control("<w:comboBox/>"), "w:comboBox", "choices"), (run("<w:control/>"), "w:control", "form fields"),
+        ("<w:sym/>", "w:sym", "in this place"), (p("<m:oMath/>"), "m:oMath", "structure"), (control("<w:dropDownList/>"), "w:dropDownList", "choices"), (control("<w:comboBox/>"), "w:comboBox", "choices"), (run("<w:fldChar><w:ffData/></w:fldChar>"), "w:ffData", "form fields"),
         ("<w:altChunk/>", "w:altChunk", "imports"), (p("<w:subDoc/>"), "w:subDoc", "subdocuments"), (run("<w:pgNum/>"), "w:pgNum", "page numbers and dates"), (run("<w:yearLong/>"), "w:yearLong", "page numbers and dates"),
         (run("<w:delText/>"), "w:delText", "deleted text"),
         (run("<w:fldChar><w:fldData/></w:fldChar>"), "w:fldData", "field stores"), (p("<w:p/>"), "w:p", "in this place"), (r("a"), "w:r", "in this place"),

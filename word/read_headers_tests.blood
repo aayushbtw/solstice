@@ -152,7 +152,7 @@ test "a header prints its tables and headings, and links by its own relationship
 test "what a header leaves out is named for its part, once" {
     let inner = "${p("<w:r><w:sym w:font=\"Symbol\" w:char=\"F0B7\"/></w:r>${link_to("w:anchor=\"gone\"", r("a"))}")}<w:odd/>loose"
     let got = read_pages(paged("${p(link_to("w:anchor=\"gone\"", r("a")))}${sect("default=header1 default=footer1")}", "", [page_part("header1", inner), page_part("footer1", inner)])?)?
-    let named: fn(str, str) -> str = { part, root => "\n$part w:sym 1\n$part w:odd 1\n$part $root 1\n$part w:hyperlink 1" }
+    let named: fn(str, str) -> str = { part, root => "\n$part w:odd 1\n$part $root 1\n$part w:hyperlink 1" }
     std.r#test.assert_eq_str("named", std.text.join(["${u.part} ${u.element} ${u.count}" for u in got.survey.not_checked], "\n"), "word/document.xml w:hyperlink 1${named("word/header1.xml", "w:hdr")}${named("word/footer1.xml", "w:ftr")}")
 }
 

@@ -64,7 +64,7 @@ test "a paragraph keeps its exact text and names the rest" {
         ],
         looks: [NamedLook { kind: .Raised, text: "7", with: "10" }, NamedLook { kind: .SymbolFont, text: "x", with: "Symbol" }, NamedLook { kind: .Struck, text: "y" }],
     }
-    check_json(alone(block_at("p1", .Paragraph(p))), "{\"at\": \"p1\", \"type\": \"paragraph\", \"label\": \"(a)\", \"text\": \"a\\u00a0\\u2011\\u00ad\\n\\\\<!-- \\\"é\\tb�ce3\", \"links\": [{\"text\": \"b\", \"to\": \"https://example.com\"}, {\"text\": \"e\", \"to\": \"d\"}, {\"to\": \"f\"}], \"notes\": [\"footnotes.p3\"], \"pictures\": [{\"alt\": \"in\", \"part\": \"i.png\"}, {\"part\": \"word/media/image1.png\"}], \"looks\": [{\"kind\": \"raised\", \"text\": \"7\", \"with\": \"10\"}, {\"kind\": \"symbol_font\", \"text\": \"x\", \"with\": \"Symbol\"}, {\"kind\": \"struck\", \"text\": \"y\"}, {\"kind\": \"symbol\", \"with\": \"Wingdings F0FC\"}], \"fields\": [{\"code\": \"IF\", \"text\": \"ce3\"}, {\"code\": \"PAGE\", \"text\": \"3\"}, {\"code\": \"TOC\"}]}")
+    check_json(alone(block_at("p1", .Paragraph(p))), "{\"at\": \"p1\", \"type\": \"paragraph\", \"label\": \"(a)\", \"text\": \"a\\u00a0\\u2011\\u00ad\\n\\\\<!-- \\\"é\\tb��ce3\", \"links\": [{\"text\": \"b\", \"to\": \"https://example.com\"}, {\"text\": \"e\", \"to\": \"d\"}, {\"to\": \"f\"}], \"notes\": [\"footnotes.p3\"], \"pictures\": [{\"alt\": \"in\", \"part\": \"i.png\"}, {\"part\": \"word/media/image1.png\"}], \"looks\": [{\"kind\": \"raised\", \"text\": \"7\", \"with\": \"10\"}, {\"kind\": \"symbol_font\", \"text\": \"x\", \"with\": \"Symbol\"}, {\"kind\": \"struck\", \"text\": \"y\"}, {\"kind\": \"symbol\", \"with\": \"Wingdings F0FC\"}], \"fields\": [{\"code\": \"IF\", \"text\": \"ce3\"}, {\"code\": \"PAGE\", \"text\": \"3\"}, {\"code\": \"TOC\"}]}")
     check_json(alone(Block { at: place_of("p7"), is_searched: false, body: .Paragraph(Paragraph {}) }), "{\"at\": \"p7\", \"type\": \"paragraph\", \"edit\": false}")
 }
 
@@ -203,6 +203,7 @@ fn read_back(text: str, starts_line: bool) -> Read fails { std.NotFound } {
             i += 2
         } else if holds(text, i, "�") {
             r.marks.push("s")
+            r.text.push_str("\u{FFFD}")
             i += 3
         } else if b == ']' && !open.is_empty() {
             let (start, is_picture) = open.pop()?

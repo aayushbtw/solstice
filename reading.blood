@@ -198,6 +198,9 @@ pub struct Mark { pub is_endnote: bool = false, pub number: u64 }
 
 pub fn Mark.name(m: Mark) -> str { if m.is_endnote { "e${m.number}" } else { "${m.number}" } }
 
+/// Stands in plain text for a symbol.
+const SYMBOL_SIGN: str = "\u{FFFD}"
+
 /// `Text` holds a line break as "\n". `Symbol` is a character that only its font defines, with its code.
 /// `Field` has the stored result of a field. `edit --replace` finds no text across its edges, and none across the point between two `Text` in a row.
 pub enum Inline {
@@ -210,9 +213,9 @@ pub enum Inline {
 }
 
 @derive(Copy, Eq)
-pub enum LookKind { Struck, Hidden, Raised, Lowered, SymbolFont, Reading }
+pub enum LookKind { Struck, Hidden, Raised, Lowered, SymbolFont, Reading, Equation }
 
-/// A look that changes the meaning of `text`. `with` is the text beside a raised or lowered one, the font, or the reading.
+/// A look that changes the meaning of `text`. `with` is the text beside a raised or lowered one, the font, or the reading. An `Equation` is text that has lost its structure.
 pub struct NamedLook { pub kind: LookKind, pub text: str, pub with: str = "" }
 
 @derive(Copy, Eq)

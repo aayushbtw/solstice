@@ -88,7 +88,8 @@ priv fn bytes_in(content: Vec<solstice.Inline>) -> u64 {
             .Link { to, inside } => sum += to.len() + bytes_in(inside),
             .Field { code, inside } => sum += code.len() + bytes_in(inside),
             .NoteMark { at, .. } => sum += at.name().len(),
-            _ => {},
+            .Picture { alt, part } => sum += alt.len() + part.len(),
+            .Symbol { font, code } => sum += font.len() + code.len(),
         }
     }
     sum

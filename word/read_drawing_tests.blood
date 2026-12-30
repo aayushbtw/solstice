@@ -1,0 +1,230 @@
+namespace solstice.word
+
+const DRAWING_NAMES: str = "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" xmlns:lc=\"http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas\" xmlns:am3d=\"http://schemas.microsoft.com/office/drawing/2017/model3d\" xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\""
+
+priv fn outside(id: str, kind: str, to: str) -> str { solstice.link(id, kind, to).replace("/>", " TargetMode=\"External\"/>") }
+
+/// A file whose links are pictures and other files. `gone` leads to no part, and `away` and `far` lead outside.
+priv fn drawn_file(body: str, more: Vec<solstice.testdata.Part>) -> Vec<u8> fails { zip.Error } {
+    let links = std.text.join([
+        solstice.link("boat", "image", "media/boat.png"), solstice.link("kite", "image", "media/Kite.png"), solstice.link("gone", "image", "media/gone.png"), outside("away", "image", "https://example.com/away.png"), outside("far", "image", "https://example.com/${std.text.repeat("x", MAX_LINK_BYTES)}"),
+        outside("web", "hyperlink", "https://example.com/tide"), solstice.link("plan", "package", "embeddings/plan.xlsx"), outside("sheet", "oleObject", "https://example.com/sheet.xlsx"), solstice.link("page", "aFChunk", "page.html"),
+        solstice.link("knob", "control", "activeX/knob.xml"), solstice.link("ink", "customXml", "ink/ink1.xml"), solstice.link("notes", "footnotes", "footnotes.xml"), solstice.link("talk", "comments", "comments.xml"),
+    ], "")
+    let parts: Vec<solstice.testdata.Part> = [
+        solstice.types(solstice.override_for("word/document.xml", "wordprocessingml.document.main")), solstice.links("_rels/.rels", solstice.link("d", "officeDocument", "word/document.xml")),
+        solstice.links("word/_rels/document.xml.rels", links), document_of(body), solstice.part("word/media/boat.png", "x"), solstice.part("word/media/kite.png", "x"),
+    ]
+    for part in more { parts.push(part.clone()) }
+    solstice.zipped(parts)?
+}
+
+priv fn comments_with(inner: str) -> solstice.testdata.Part { solstice.part("word/comments.xml", "<w:comments $W $MORE_NAMES xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">$inner</w:comments>") }
+
+/// A run whose outer white space stays.
+priv fn say(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">$text</w:t></w:r>" }
+
+priv fn drawing(inner: str) -> str { "<w:r><w:drawing $DRAWING_NAMES>$inner</w:drawing></w:r>" }
+
+priv fn pict(inner: str) -> str { "<w:r><w:pict $DRAWING_NAMES>$inner</w:pict></w:r>" }
+
+/// A drawing with the attributes `about` of its wp:docPr.
+priv fn inline_of(about: str, inner: str) -> str { "<wp:inline><wp:extent cx=\"1\"/><wp:docPr id=\"1\" name=\"Shape 1\" $about/><a:graphic><a:graphicData>$inner</a:graphicData></a:graphic></wp:inline>" }
+
+/// A paragraph with an anchored drawing.
+priv fn anchor(inner: str) -> str { p(drawing("<wp:anchor><wp:positionH><wp:posOffset>12</wp:posOffset></wp:positionH><wp14:sizeRelH><wp14:pctWidth>50</wp14:pctWidth></wp14:sizeRelH><a:graphic><a:graphicData>$inner</a:graphicData></a:graphic></wp:anchor>")) }
+
+/// A picture with what its pic:cNvPr says and holds.
+priv fn pic(about: str, link: str, id: str) -> str { "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"2\" name=\"boat.png\" $about>$link</pic:cNvPr><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip $id><a:extLst><a:ext uri=\"x\"/></a:extLst></a:blip><a:stretch/></pic:blipFill><pic:spPr/></pic:pic>" }
+
+priv fn image(alt: str, id: str) -> str { drawing(inline_of("", pic("descr=\"$alt\"", "", "r:embed=\"$id\""))) }
+
+priv fn click(id: str) -> str { "<a:hlinkClick r:id=\"$id\"/>" }
+
+priv fn math(text: str) -> str { "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>$text</m:t></m:r>" }
+
+priv fn half(top: str, bottom: str) -> str { "<m:f><m:fPr><m:ctrlPr><w:rPr><w:i/></w:rPr></m:ctrlPr></m:fPr><m:num>${math(top)}</m:num><m:den>${math(bottom)}</m:den></m:f>" }
+
+priv fn sign(font: str, code: str) -> str { "<w:sym w:font=\"$font\" w:char=\"$code\"/>" }
+
+/// The elements that a file names, without the two pictures that nothing uses.
+priv fn left_out(s: solstice.Survey) -> str { std.text.join(["${u.element} ${u.count} ${u.characters}" for u in s.not_checked if u.element != ""], ", ") }
+
+priv fn reasons_of(s: solstice.Survey) -> str { std.text.join(["${u.part.replace("word/", "")} ${u.element} ${u.characters}: ${u.reason}" for u in s.not_checked if u.part != "word/media/kite.png" && u.part != "word/media/boat.png"], "\n") }
+
+/// Checks the Markdown of each body and what it leaves out.
+priv fn assert_drawn(more: Vec<solstice.testdata.Part>, cases: Vec<(str, str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (body, want, named) in cases {
+        let got = read_pages(drawn_file(body, more)?)?
+        std.r#test.assert_eq_str("Markdown of $body", got.markdown, want)
+        std.r#test.assert_eq_str("not read in $body", left_out(got.survey), named)
+    }
+}
+
+test "a symbol prints as a sign that is named with its font and code" {
+    let got = read_pages(drawn_file(p("<w:r><w:t>Call</w:t>${sign("Wingdings", "F028")}<w:t>now</w:t></w:r>"), [])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "Call\u{FFFD}now <!-- p1, symbol Wingdings F028 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"Call\u{FFFD}now\", \"looks\": [{\"kind\": \"symbol\", \"with\": \"Wingdings F028\"}]}")
+    assert left_out(got.survey) == ""
+    assert_drawn([], [
+        (p("<w:r>${sign("Symbol", "")}<w:sym/></w:r>"), "\u{FFFD}\u{FFFD} <!-- p1, symbol Symbol, symbol unknown -->\n", ""),
+        (p("<w:r><w:rPr><w:vanish/></w:rPr>${sign("Symbol", "F0B7")}<w:t>key</w:t></w:r>"), "\u{FFFD}key <!-- p1, hidden \"\u{FFFD}key\", symbol Symbol F0B7 -->\n", ""),
+        (p("<w:r><w:rPr><w:strike/><w:rFonts w:hAnsi=\"Wingdings\"/></w:rPr>${sign("Symbol", "F0B7")}</w:r>"), "\u{FFFD} <!-- p1, struck through \"\u{FFFD}\", symbol Symbol F0B7 -->\n", ""),
+        (p("<w:hyperlink r:id=\"web\"><w:r>${sign("Symbol", "F0B7")}</w:r></w:hyperlink>"), "[\u{FFFD}](https://example.com/tide) <!-- p1, symbol Symbol F0B7 -->\n", ""),
+        (p("${BEGIN}<w:r>${sign("Symbol", "F0B7")}</w:r>${SEPARATE}${r("a")}${END}"), "a <!-- p1 -->\n", "w:sym 1 0"),
+        ("${sign("Symbol", "F0B7")}${p(r("a"))}", "a <!-- p1 -->\n", "w:sym 1 0"),
+    ])?
+}
+
+test "plain text keeps the sign of a symbol, and its paragraph is named" {
+    let run = "<w:r>${sign("Symbol", "F0B7")}</w:r>"
+    assert_drawn([comments_with("<w:comment w:id=\"1\">${p("${r("a")}$run")}</w:comment>")], [
+        (p("${r("b")}${to_comment("1")}"), "b <!-- p1 -->\n<!-- comment on p1: a\u{FFFD} -->\n", "w:p 1 0"),
+    ])?
+    assert_drawn([], [
+        (p("${r("a")}${by("del", "Ben", run)}"), "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"\u{FFFD}\" -->\n", "w:p 1 0"),
+        (p("<w:ruby><w:rt>$run</w:rt><w:rubyBase>${r("a")}</w:rubyBase></w:ruby>"), "a <!-- p1, reading \"\u{FFFD}\" over \"a\" -->\n", "w:p 1 0"),
+    ])?
+}
+
+test "the text of an equation prints at its place, and the paragraph says which words it is" {
+    let got = read_pages(drawn_file(p("${say("Width ")}<m:oMath>${math("x=")}${half("1", "2")}</m:oMath>${say(" metres")}"), [])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "Width x=12 metres <!-- p1, equation \"x=12\" -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"Width x=12 metres\", \"looks\": [{\"kind\": \"equation\", \"text\": \"x=12\"}], \"edit\": false}")
+    std.r#test.assert_eq_str("named", reasons_of(got.survey), "document.xml m:oMath 4: Solstice prints only the text of equations, not their structure.")
+    let changed = "<m:ctrlPr><w:ins w:author=\"Ana\"><w:rPr/></w:ins></m:ctrlPr>"
+    assert_drawn([note_part("footnotes", footnote("1", p(r("why"))))], [
+        (p("<m:oMath>$changed${math(" a ")}${by("ins", "Ana", math("b"))}${to_foot("1")}</m:oMath>"), " a b[^1] <!-- p1, equation \" a b\" -->\n[^1]: why <!-- footnotes.p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"b\" -->\n", "m:oMath 1 4"),
+    ])?
+    assert_drawn([], [
+        (p("<m:oMathPara><m:oMathParaPr><m:jc/></m:oMathParaPr><m:oMath>${math("a")}</m:oMath><m:oMath>${math("b")}</m:oMath></m:oMathPara>"), "ab <!-- p1, equation \"a\", equation \"b\" -->\n", "m:oMath 2 2"),
+        (p("<m:oMath/>${r("a")}"), "a <!-- p1 -->\n", "m:oMath 1 0"),
+        (p("${r("a")}${by("del", "Ben", "<m:oMath>${math("b")}</m:oMath>")}"), "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"b\" -->\n", "m:oMath 1 1"),
+        (p("<m:oMath><m:r><w:rPr><w:vanish/></w:rPr><m:t>a</m:t></m:r>${r("b")}<m:odd>c</m:odd></m:oMath>"), "ab <!-- p1, equation \"ab\", hidden \"a\" -->\n", "m:odd 1 1, m:oMath 1 3"),
+        (p("${BEGIN}<m:oMath>${math("a")}</m:oMath>${SEPARATE}${r("b")}${END}"), "b <!-- p1 -->\n", "m:oMath 1 1"),
+    ])?
+}
+
+test "an equation between paragraphs is a block of its own" {
+    let alone = "<m:oMathPara><m:oMathParaPr/><m:oMath>${math("E=5")}</m:oMath></m:oMathPara>"
+    let got = read_pages(drawn_file("$alone${p(r("a"))}", [])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "E=5 <!-- equation -->\na <!-- p1 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"type\": \"equation\", \"part\": \"word/document.xml\", \"text\": \"E=5\", \"edit\": false}\n{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"a\"}")
+    assert left_out(got.survey) == "m:oMath 1 3"
+    assert_drawn([comments_with("<w:comment w:id=\"1\">$alone</w:comment>$alone")], [
+        (p("${r("b")}${to_comment("1")}"), "b <!-- p1 -->\n<!-- comment on p1: E=5 -->\n", "m:oMath 1 3, m:oMathPara 1 3"),
+    ])?
+    assert_drawn([], [
+        ("${p(r("a"))}<w:ins><m:oMath>${math("b")}</m:oMath></w:ins>", "a <!-- p1 -->\n", "m:oMath 1 1"),
+    ])?
+}
+
+test "a picture prints at its place with its description and its part" {
+    let got = read_pages(drawn_file(p("${say("See ")}${image("A boat", "boat")}${say(" here")}"), [])?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "See ![A boat](word/media/boat.png) here <!-- p1 -->\n")
+    std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"See  here\", \"pictures\": [{\"alt\": \"A boat\", \"part\": \"word/media/boat.png\"}]}")
+    let parts = ["${u.part} ${u.reason}" for u in got.survey.not_checked]
+    assert parts == ["word/media/boat.png Solstice does not read text in pictures.", "word/media/kite.png Solstice does not read pictures, sound or video yet."]
+}
+
+test "a picture takes its alt text from itself, then from its drawing, and from a title last" {
+    let blip = "r:embed=\"boat\""
+    let boat: fn(str) -> str = { alt => "![$alt](word/media/boat.png) <!-- p1 -->\n" }
+    let group = "<wpg:wgp><wpg:grpSp><wpg:cNvPr descr=\"both\"/>${pic("descr=\"own\"", "", blip)}</wpg:grpSp>${pic("", "", "r:embed=\"kite\"")}</wpg:wgp>"
+    let shape = "<wps:wsp><wps:cNvPr descr=\"round\"/><wps:spPr><a:blipFill><a:blip $blip/></a:blipFill></wps:spPr></wps:wsp>"
+    assert_drawn([], [
+        (p(drawing(inline_of("descr=\"own\" title=\"own\"", pic("descr=\"own\"", "", blip)))), boat("own"), ""),
+        (p(drawing(inline_of("descr=\"all\"", pic("descr=\"own\"", "", blip)))), boat("own"), "wp:docPr 1 0"),
+        (p(drawing(inline_of("descr=\"all\"", pic("title=\"own\"", "", blip)))), boat("all"), "pic:cNvPr 1 0"),
+        (p(drawing(inline_of("title=\"all\"", pic("descr=\" \"", "", blip)))), boat("all"), ""),
+        (p(drawing(inline_of("descr=\"all\"", group))), "![own](word/media/boat.png)![all](word/media/kite.png) <!-- p1 -->\n", "wpg:cNvPr 1 0"),
+        (p(drawing(inline_of("descr=\"all\"", shape))), boat("all"), "wps:cNvPr 1 0"),
+        (p(pict("<v:shapetype/><v:group alt=\"both\"><v:shape alt=\"own\"><v:imagedata r:id=\"boat\" o:title=\"file\"/><w10:wrap/></v:shape><v:rect><v:imagedata r:id=\"kite\"/></v:rect></v:group>")), "![own](word/media/boat.png)![both](word/media/kite.png) <!-- p1 -->\n", ""),
+        (p(drawing(inline_of("descr=\"none\"", ""))), "<!-- p1 -->\n", "wp:docPr 1 0"),
+    ])?
+}
+
+test "a picture that the file links to prints its address, and one that cannot print is named" {
+    let one: fn(str) -> str = { ids => p(drawing(inline_of("", pic("", "", ids)))) }
+    assert_drawn([comments_with("<w:comment w:id=\"1\">${p("${r("a")}${image("", "boat")}")}</w:comment>")], [
+        (p("${r("b")}${to_comment("1")}"), "b <!-- p1 -->\n<!-- comment on p1: a -->\n", "a:blip 1 0"),
+    ])?
+    assert_drawn([], [
+        (one("r:link=\"away\""), "![](https://example.com/away.png) <!-- p1 -->\n", ""),
+        (one("r:embed=\"boat\" r:link=\"away\""), "![](word/media/boat.png) <!-- p1 -->\n", "a:blip 1 0"),
+        (one("r:embed=\"gone\" r:link=\"away\""), "![](https://example.com/away.png) <!-- p1 -->\n", ""),
+        (one("r:embed=\"gone\""), "![](media/gone.png) <!-- p1 -->\n", "a:blip 1 0"),
+        (one("r:link=\"far\""), "<!-- p1 -->\n", "a:blip 1 0"),
+        (one(""), "<!-- p1 -->\n", "a:blip 1 0"),
+        (p(pict("<v:shape><v:imagedata r:href=\"away\"/></v:shape>")), "![](https://example.com/away.png) <!-- p1 -->\n", ""),
+        (p("${r("a")}${by("del", "Ben", image("boat", "boat"))}"), "a <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted -->\n", "a:blip 1 0, pic:cNvPr 1 0"),
+        ("<w:background $DRAWING_NAMES w:color=\"FFFFFF\"><v:background fillcolor=\"red\"><v:fill r:id=\"boat\"/></v:background></w:background>${p(r("a"))}", "a <!-- p1 -->\n", "v:fill 1 0"),
+        ("<w:background w:color=\"FFFFFF\"/>${p(r("a"))}", "a <!-- p1 -->\n", ""),
+    ])?
+}
+
+test "a picture in a field, a reading aid, a change or a table cell stays" {
+    let boat = image("", "boat")
+    assert_drawn([], [
+        (p("${BEGIN}${code("INCLUDEPICTURE")}${SEPARATE}$boat${END}"), "![](word/media/boat.png) <!-- p1, field INCLUDEPICTURE -->\n", "w:instrText 1 14"),
+        (p("${BEGIN}$boat${SEPARATE}${r("a")}${END}"), "a <!-- p1 -->\n", "w:drawing 1 0"),
+        (p("<w:ruby><w:rt>$boat${r("b")}</w:rt><w:rubyBase>${r("a")}</w:rubyBase></w:ruby>"), "![](word/media/boat.png)a <!-- p1, reading \"b\" over \"a\" -->\n", ""),
+        (p("${by("ins", "Ana", boat)}${r("a")}"), "![](word/media/boat.png)a <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted before \"a\" -->\n", ""),
+        (table_with([row_of([p(boat)])]), "<!-- table t1, all 1 row -->\n| ![](word/media/boat.png) |\n| --- |\n", ""),
+    ])?
+}
+
+test "the link of a picture stands around it" {
+    let blip = "r:embed=\"boat\""
+    let linked: fn(str) -> str = { alt => "[![$alt](word/media/boat.png)](https://example.com/tide) <!-- p1 -->\n" }
+    let both = "<wp:inline><wp:docPr>${click("web")}</wp:docPr>${pic("", click("web"), blip)}${pic("", "", blip)}</wp:inline>"
+    assert_drawn([], [
+        (p(drawing(inline_of("", pic("descr=\"own\"", click("web"), blip)))), linked("own"), ""),
+        (p(drawing(both)), "[![](word/media/boat.png)](https://example.com/tide)[![](word/media/boat.png)](https://example.com/tide) <!-- p1 -->\n", ""),
+        (p("<w:hyperlink r:id=\"web\">${drawing(inline_of("", pic("", click("web"), blip)))}</w:hyperlink>"), linked(""), ""),
+        (p("<w:hyperlink r:id=\"away\">${drawing(inline_of("", pic("", click("web"), blip)))}</w:hyperlink>"), "[![](word/media/boat.png)](https://example.com/away.png) <!-- p1 -->\n", "a:hlinkClick 1 0"),
+        (p(pict("<v:shape href=\"https://example.com/tide\"><v:imagedata r:id=\"boat\"/></v:shape>")), linked(""), ""),
+        (p(pict("<v:shape href=\"https://example.com/tide\"/>")), "<!-- p1 -->\n", "v:shape 1 0"),
+        (p(drawing(inline_of("", pic("", "${click("")}<a:hlinkHover r:id=\"web\"/>", blip)))), "![](word/media/boat.png) <!-- p1 -->\n", "a:hlinkHover 1 0"),
+        (p(drawing(inline_of("", pic("", click("far"), blip)))), "![](word/media/boat.png) <!-- p1 -->\n", "a:hlinkClick 1 0"),
+        (p(drawing(inline_of("", "<wps:wsp><wps:cNvPr>${click("web")}</wps:cNvPr><wps:spPr><a:blipFill><a:blip $blip/></a:blipFill></wps:spPr></wps:wsp>"))), "![](word/media/boat.png) <!-- p1 -->\n", "a:hlinkClick 1 0"),
+    ])?
+}
+
+test "an embedded or imported file, a control or ink is named once, by its part when the file has it" {
+    let object: fn(str) -> str = { id => p("<w:r><w:object $DRAWING_NAMES><v:shape><v:imagedata r:id=\"boat\"/></v:shape><o:OLEObject r:id=\"$id\"/></w:object></w:r>") }
+    let files = "${object("plan")}${p("<w:r><w:object $DRAWING_NAMES><w:control r:id=\"knob\"/></w:object></w:r>")}${p("<w:r><w14:contentPart r:id=\"ink\"/></w:r>")}<w:altChunk r:id=\"page\"><w:altChunkPr><w:matchSrc/></w:altChunkPr></w:altChunk>"
+    let parts: Vec<solstice.testdata.Part> = [solstice.part("word/embeddings/plan.xlsx", "x"), solstice.part("word/activeX/knob.xml", "<n:knob xmlns:n=\"urn:n\"/>"), solstice.part("word/ink/ink1.xml", "<n:ink xmlns:n=\"urn:n\"/>"), solstice.part("word/page.html", "x"), solstice.part("word/glossary/document.xml", "<w:glossaryDocument $W><w:p/></w:glossaryDocument>")]
+    let got = read_pages(drawn_file(files, parts)?)?
+    std.r#test.assert_eq_str("Markdown", got.markdown, "![](word/media/boat.png) <!-- p1 -->\n<!-- p2 -->\n<!-- p3 -->\n")
+    std.r#test.assert_eq_str("parts", reasons_of(got.survey), "embeddings/plan.xlsx  0: Solstice does not read embedded files.\nactiveX/knob.xml n:knob 0: Solstice does not read controls.\nink/ink1.xml n:ink 0: Solstice does not read ink.\npage.html  0: Solstice does not read files that Word imports into the document.\nglossary/document.xml w:glossaryDocument 0: Solstice does not read building blocks.")
+    let without = "${object("sheet")}${object("lost")}${p("<w:r><w:movie r:id=\"sheet\"/></w:r>")}<w:altChunk r:id=\"page\"/>${p("<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:checkBox/></w:ffData></w:fldChar></w:r>$END")}"
+    std.r#test.assert_eq_str("elements", reasons_of(read_pages(drawn_file(without, [])?)?.survey), "document.xml o:OLEObject 0: Solstice does not read embedded files. Its address is https://example.com/sheet.xlsx\ndocument.xml o:OLEObject 0: Solstice does not read embedded files. The file does not have it.\ndocument.xml w:movie 0: Solstice does not read sound and video. Its address is https://example.com/sheet.xlsx\ndocument.xml w:altChunk 0: Solstice does not read files that Word imports into the document. The file does not have it.\ndocument.xml w:ffData 0: Solstice does not read form fields in Word files.")
+}
+
+test "charts, diagrams and what Solstice does not know in a drawing are named, but not its looks and position" {
+    let box = anchor("<wps:wsp><wps:txbx><w:txbxContent>${p(r("in"))}</w:txbxContent></wps:txbx></wps:wsp>")
+    assert_drawn([], [
+        (anchor("<wps:wsp><wps:spPr><a:solidFill/></wps:spPr><wps:bodyPr/></wps:wsp>"), "<!-- p1 -->\n", ""),
+        (anchor("<c:chart/>"), "<!-- p1 -->\n", "c:chart 1 0"), (anchor("<dgm:relIds/>"), "<!-- p1 -->\n", "dgm:relIds 1 0"), (anchor("<am3d:model3d/>"), "<!-- p1 -->\n", "am3d:model3d 1 0"),
+        (anchor("<lc:lockedCanvas><a:sp><a:txBody><a:p><a:r><a:t>Tide</a:t></a:r></a:p></a:txBody></a:sp></lc:lockedCanvas>"), "<!-- p1 -->\n", "a:t 1 4"),
+        (anchor("<n:odd>Kite</n:odd>"), "<!-- p1 -->\n", "n:odd 1 4"),
+        (box, "<!-- p1 -->\n", "w:txbxContent 1 2"),
+        (p(pict("<v:shape><v:textpath string=\"Kite\"/></v:shape><v:shape><v:textpath string=\" \"/></v:shape>")), "<!-- p1 -->\n", "v:textpath 1 4"),
+    ])?
+}
+
+test "only the first copy of a drawing prints" {
+    let choice = "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing $DRAWING_NAMES>${inline_of("", pic("", "", "r:embed=\"boat\""))}</w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:imagedata r:id=\"kite\"/></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+    let inside = drawing(inline_of("", "<mc:AlternateContent><mc:Choice Requires=\"wps\">${pic("", "", "r:embed=\"boat\"")}</mc:Choice><mc:Fallback>${pic("", "", "r:embed=\"kite\"")}</mc:Fallback></mc:AlternateContent>"))
+    for body in [choice, inside] { assert_drawn([], [(p(body), "![](word/media/boat.png) <!-- p1 -->\n", "mc:Fallback 1 0")])? }
+}
+
+test "a hidden drawing is named" {
+    let hide: fn(str) -> str = { run => run.replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>") }
+    assert_drawn([], [
+        (p(hide(image("", "boat"))), "![](word/media/boat.png) <!-- p1 -->\n", "wp:inline 1 0"),
+        (p(hide(pict("<v:shapetype/><v:rect/>"))), "<!-- p1 -->\n", "v:rect 1 0"),
+        (p(drawing(inline_of("hidden=\"1\"", pic("", "", "r:embed=\"boat\"")))), "![](word/media/boat.png) <!-- p1 -->\n", "wp:docPr 1 0"),
+    ])?
+}

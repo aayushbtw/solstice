@@ -49,6 +49,7 @@ pub fn plain_text(content: Vec<Inline>) -> str {
     let out = ""
     for item in content {
         if item is .Text(text) { out.push(text) }
+        if item is .Symbol { .. } { out.push(SYMBOL_SIGN) }
         if item is .Link { inside, .. } | .Field { inside, .. } { out.push(plain_text(inside)) }
     }
     out
@@ -97,6 +98,7 @@ priv fn look_json(l: NamedLook) -> str {
         .Lowered => "lowered",
         .SymbolFont => "symbol_font",
         .Reading => "reading",
+        .Equation => "equation",
     })
     f.text("text", l.text)
     f.text("with", l.with)

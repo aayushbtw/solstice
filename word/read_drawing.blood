@@ -1,18 +1,480 @@
 namespace solstice.word
 
-fn ReadStory.read_drawing(mut s: ReadStory) fails { solstice.Fault } {
-    let tag = s.reader.tag()
-    if tag.space is .Math || tag.named(.Word, "drawing") || tag.named(.Word, "pict") || tag.named(.Word, "object") || tag.named(.Word, "sym") { s.add_to_changes("") }
-    s.leave_out(if tag.space is .Math {
-        "Solstice does not read equations yet."
-    } else {
-        match tag.local {
-            "sym" => "Solstice does not print symbols that only a font defines yet.",
-            "dropDownList" | "comboBox" | "listItem" => "Solstice does not list the choices of content controls in Word files yet.",
-            "control" | "ffData" | "checkBox" | "textInput" | "ddList" | "listEntry" => "Solstice does not read form fields and controls in Word files yet.",
-            _ => "Solstice does not read pictures, text boxes and other drawings in Word files yet.",
+const EQUATION_REASON: str = solstice.powerpoint.EQUATION_REASON
+const SYMBOL_REASON: str = "Solstice prints a symbol of this paragraph as U+FFFD, without its font and code."
+const DESCRIPTION_REASON: str = "Solstice prints one description of each picture, and no other descriptions and titles in a drawing."
+const SHAPE_LINK_REASON: str = "Solstice prints the links of the pictures that it prints, not those of other shapes."
+const HIDDEN_DRAWING_REASON: str = "This drawing is hidden, and Solstice does not say so where it prints it."
+
+/// What an element in a drawing, an object or an equation is.
+@derive(Copy, Eq)
+enum Drawn {
+    /// Only groups what it holds, or says how it looks.
+    Look
+    Shape
+    /// Has the description of a shape or a picture.
+    Description
+    Picture
+    Fill
+    Link
+    HoverLink
+    Chart
+    Diagram
+    Model
+    Object
+    Control
+    Ink
+    Media
+    TextBox
+    WordArt
+    Equation
+    Symbol
+    /// Text that is not in a paragraph of Word.
+    Text
+    /// The choices of a content control.
+    Choices
+    FormField
+    /// A number that says where a drawing stands.
+    Position
+    Copy
+    /// Another element of Word.
+    Word
+    Unknown
+}
+
+priv fn drawing_drawn(local: str) -> Drawn {
+    match local {
+        "blip" => .Picture,
+        "cNvPr" => .Description,
+        "hlinkClick" => .Link,
+        "hlinkHover" | "hlinkMouseOver" => .HoverLink,
+        "t" => .Text,
+        "audioCd" | "wavAudioFile" | "audioFile" | "videoFile" | "quickTimeFile" => .Media,
+        _ => .Look,
+    }
+}
+
+priv fn vml_drawn(tag: solstice.Tag) -> Drawn {
+    match tag.local {
+        "shape" | "group" | "rect" | "roundrect" | "oval" | "line" | "polyline" | "curve" | "arc" | "image" => .Shape,
+        "imagedata" => .Picture,
+        "fill" | "stroke" => .Fill,
+        "textpath" if tag.attr(.None, "string").trim() != "" => .WordArt,
+        _ => .Look,
+    }
+}
+
+priv fn word_drawn(local: str) -> Drawn {
+    match local {
+        "drawing" | "pict" | "object" | "background" => .Look,
+        "objectEmbed" | "objectLink" => .Object,
+        "control" => .Control,
+        "contentPart" => .Ink,
+        "movie" => .Media,
+        "sym" => .Symbol,
+        "txbxContent" => .TextBox,
+        "dropDownList" | "comboBox" | "listItem" => .Choices,
+        "ffData" | "checkBox" | "textInput" | "ddList" | "listEntry" => .FormField,
+        _ => .Word,
+    }
+}
+
+priv fn other_drawn(r: solstice.Reader) -> Drawn {
+    let local = r.tag().local.clone()
+    match solstice.powerpoint.address_of_space(r) {
+        "urn:schemas-microsoft-com:office:office" => if local == "OLEObject" { .Object } else { .Look },
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" => if local.starts_with("pct") { .Position } else { .Look },
+        "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing" => if local == "webVideoPr" { .Media } else { .Look },
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram" | "http://purl.oclc.org/ooxml/drawingml/diagram" if local == "relIds" => .Diagram,
+        "http://schemas.microsoft.com/office/drawing/2017/model3d" => .Model,
+        "urn:schemas-microsoft-com:office:word" => .Look,
+        "http://schemas.microsoft.com/office/word/2006/wordml" if local == "txbxContent" => .TextBox,
+        "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas" | "http://purl.oclc.org/ooxml/drawingml/lockedCanvas" => .Look,
+        "http://schemas.microsoft.com/office/drawing/2012/main" | "http://schemas.microsoft.com/office/drawing/2014/main" | "http://schemas.microsoft.com/office/drawing/2013/main/command" => .Look,
+        "http://schemas.microsoft.com/office/drawing/2016/SVG/main" | "http://schemas.microsoft.com/office/drawing/2017/decorative" => .Look,
+        "http://schemas.microsoft.com/office/drawing/2018/sketchyshapes" | "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" => .Look,
+        "http://schemas.microsoft.com/office/mac/drawingml/2011/main" => .Look,
+        _ => .Unknown,
+    }
+}
+
+fn drawn_of(r: solstice.Reader) -> Drawn {
+    let tag = r.tag()
+    match tag.space {
+        .Word => word_drawn(tag.local),
+        .Drawing => drawing_drawn(tag.local),
+        .Vml => vml_drawn(tag),
+        .WordDrawing => match tag.local {
+            "inline" | "anchor" => .Shape,
+            "docPr" => .Description,
+            "posOffset" | "align" => .Position,
+            _ => .Look,
+        },
+        .Picture | .WordShape => if tag.local == "cNvPr" { .Description } else { .Look },
+        .Drawing14 => .Look,
+        .Office14 => match tag.local {
+            "contentPart" => .Ink,
+            "cNvPr" => .Description,
+            "nvContentPartPr" | "cNvContentPartPr" | "xfrm" | "extLst" => .Look,
+            _ => .Word,
+        },
+        .Word15 => .Word,
+        .Chart => .Chart,
+        .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
+        .Compatibility if tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback" => if r.repeats() { .Copy } else { .Look },
+        .Other => other_drawn(r),
+        _ => .Unknown,
+    }
+}
+
+/// What a picture can take from the drawing or the shape around it, which is at `depth`. `link` is a place in `ReadStory.wraps`.
+struct ShapeAround { depth: u64, alt: str = "", title: str = "", link: Option<u64> = .None }
+
+/// An element with descriptions, which is named unless a picture prints all of them.
+struct Described { element: str, texts: Vec<str> }
+
+/// The drawing that is read. `printed` are the alt texts of its pictures, and `shape` is its first shape.
+struct Drawing { around: Vec<ShapeAround> = [], described: Vec<Described> = [], printed: std.BTreeSet<str> = std.BTreeSet.new(), shape: str = "" }
+
+/// Keeps why the part has to be named. The reason of a printed picture stays.
+priv fn Index.use_part(mut x: Index, part: str, reason: str) {
+    let name = solstice.same_name(part)
+    if reason == solstice.powerpoint.PICTURE_REASON || !x.uses.contains(name) { x.uses.insert(name, reason.clone()) }
+}
+
+/// Where the relationships of `part` go.
+fn Index.files(x: Index, package: solstice.Package, part: str) -> std.BTreeMap<str, solstice.powerpoint.Target> fails { solstice.Fault } {
+    let out: std.BTreeMap<str, solstice.powerpoint.Target> = std.BTreeMap.new()
+    let .Some(links) = x.find(package, solstice.rels_of(part)) else { return out }
+    let folder = solstice.folder_of(part)
+    for tag in package.link_tags(links)? {
+        let to = solstice.powerpoint.Target { to: tag.attr(.None, "Target").to_owned(), is_outside: true }
+        if solstice.linked(tag, folder) is .Some(target) {
+            to.is_outside = false
+            if x.find(package, target) is .Some(i) {
+                to.part = package.name(i)
+                to.to = to.part.clone()
+            }
         }
-    })?
+        if to.to.len() > MAX_LINK_BYTES {
+            to.to = ""
+            to.is_long = true
+        }
+        out.insert(tag.attr(.None, "Id").to_owned(), to)
+    }
+    out
+}
+
+/// `Package.find` without a search through all the names.
+priv fn Index.find(x: Index, package: solstice.Package, name: str) -> Option<u64> {
+    if package.archive.find(name) is .Some(i) { return .Some(i) }
+    x.parts.get_cloned(solstice.same_name(name))
+}
+
+priv fn ReadStory.has_paragraph(s: ReadStory) -> bool { s.draft.number > 0 || s.draft.in_ruby }
+
+/// Reads w:drawing, w:pict, w:object, w:background, an equation, a symbol, or what stands for a file or a form field.
+fn ReadStory.read_drawing(mut s: ReadStory) fails { solstice.Fault } {
+    // A form field stands in the code of its field, where nothing else has a place.
+    if !(drawn_of(s.reader) is .Choices | .FormField) {
+        if s.is_in_code(s.reader.span().start) { return s.leave_code()? }
+        s.add_to_changes("")
+    }
+    let outer = std.mem.replace(mut s.drawing, Drawing {})
+    let depth = s.reader.depth()
+    if s.read_drawn()? {
+        while s.next_open(depth)? {
+            let _ = s.read_drawn()?
+        }
+    }
+    let drawing = std.mem.replace(mut s.drawing, outer)
+    for d in drawing.described {
+        if !d.texts.all({ text => drawing.printed.contains(text) }) { s.survey.name(s.part, d.element, 0, DESCRIPTION_REASON) }
+    }
+    if drawing.shape != "" && s.has_paragraph() && !s.draft.is_deleted { s.draft.run.drawings.push(drawing.shape) }
+}
+
+/// Returns true when the caller goes on with what the current element holds.
+priv fn ReadStory.read_drawn(mut s: ReadStory) -> bool fails { solstice.Fault } {
+    while !s.drawing.around.is_empty() && s.drawing.around[s.drawing.around.len() - 1].depth >= s.reader.depth() { s.drawing.around.truncate(s.drawing.around.len() - 1) }
+    let drawn = drawn_of(s.reader)
+    match drawn {
+        .Look => return true,
+        .Shape => {
+            s.open_shape()
+            return true
+        },
+        .Description => {
+            s.read_description()
+            return true
+        },
+        .Picture => {
+            s.read_picture()?
+            return true
+        },
+        .Fill => {
+            if picture_ids(s.reader.tag()) != ("", "") { s.name_here(solstice.powerpoint.FILL_REASON) }
+            return true
+        },
+        .Link => {
+            s.read_picture_link()
+            return true
+        },
+        .HoverLink => {
+            if s.reader.tag().attr(.DocumentRelationships, "id") != "" { s.name_here("Solstice does not read links that open when the mouse is over them.") }
+            return true
+        },
+        .Object | .Control | .Ink | .Media => return s.read_file(file_reason(drawn))?,
+        .WordArt => {
+            s.read_word_art()
+            return true
+        },
+        .Chart | .Diagram => s.read_chart(drawn)?,
+        .Model => s.leave_out("Solstice does not read 3D models.")?,
+        .TextBox => s.read_text_box()?,
+        .Equation => s.read_equation()?,
+        .Symbol => s.read_symbol()?,
+        .Text => s.leave_out("Solstice does not read the text of this kind of drawing.")?,
+        .Choices => s.leave_out("Solstice does not list the choices of content controls in Word files yet.")?,
+        .FormField => s.leave_out("Solstice does not read form fields in Word files.")?,
+        .Position => {
+            let _ = s.skip()?
+        },
+        .Copy => s.read_copy()?,
+        .Word => s.read_property()?,
+        .Unknown => s.leave_out(UNKNOWN_REASON)?,
+    }
+    false
 }
 
 fn ReadStory.read_copy(mut s: ReadStory) fails { solstice.Fault } { s.leave_out("Solstice reads only the first copy of content that the file stores again for older programs.")? }
+
+/// Consumes the current w:txbxContent.
+priv fn ReadStory.read_text_box(mut s: ReadStory) fails { solstice.Fault } { s.leave_out("Solstice does not read text boxes in Word files yet.")? }
+
+/// Reads the text of the current v:textpath, but not what it holds.
+priv fn ReadStory.read_word_art(mut s: ReadStory) { s.survey.name(s.part, s.element(), std.text.char_count(s.reader.tag().attr(.None, "string").to_owned()), "Solstice does not read WordArt in Word files yet.") }
+
+/// Consumes the current c:chart, cx:chart or dgm:relIds.
+priv fn ReadStory.read_chart(mut s: ReadStory, drawn: Drawn) fails { solstice.Fault } { s.leave_out(if drawn is .Diagram { "Solstice does not read diagrams in Word files yet." } else { "Solstice does not read charts in Word files yet." })? }
+
+priv fn is_blank_text(text: str) -> bool { text.trim() == "" }
+
+/// Keeps the descriptions of the current element until its drawing ends.
+priv fn ReadStory.describe(mut s: ReadStory, alt: str, title: str) {
+    let texts = [text.clone() for text in [alt.clone(), title.clone()] if !is_blank_text(text)]
+    if !texts.is_empty() { s.drawing.described.push(Described { element: s.element(), texts }) }
+}
+
+/// A VML shape has its description and its link itself.
+priv fn ReadStory.open_shape(mut s: ReadStory) {
+    if s.drawing.shape == "" { s.drawing.shape = s.element() }
+    let tag = s.reader.tag()
+    if !(tag.space is .Vml) { return }
+    let alt = tag.attr(.None, "alt").to_owned()
+    s.describe(alt, tag.attr(.None, "title").to_owned())
+    let href = tag.attr(.None, "href").to_owned()
+    let link: Option<u64> = if href == "" { .None } else { .Some(s.add_picture_link(s.link_wrap(s.reader.span().start, Address { file: href }))) }
+    s.drawing.around.push(ShapeAround { depth: s.reader.depth(), alt, link })
+}
+
+/// Whether the element `up` levels above the current one describes a picture, or the whole drawing.
+priv fn names_picture(r: solstice.Reader, up: u64) -> bool { r.inside(up, .WordDrawing, "docPr") || r.inside(up, .Picture, "cNvPr") }
+
+priv fn ReadStory.read_description(mut s: ReadStory) {
+    let tag = s.reader.tag()
+    let alt = tag.attr(.None, "descr").to_owned()
+    let title = tag.attr(.None, "title").to_owned()
+    let hidden = tag.attr(.None, "hidden")
+    let is_hidden = hidden != "" && is_on(hidden)
+    s.describe(alt, title)
+    if is_hidden { s.name_here(HIDDEN_DRAWING_REASON) }
+    if names_picture(s.reader, 0) { s.drawing.around.push(ShapeAround { depth: s.reader.depth() - if s.reader.inside(0, .Picture, "cNvPr") { 2 } else { 1 }, alt, title }) }
+}
+
+/// Adds a link of a drawing, which is named unless a picture prints it. Returns its place in `wraps`.
+priv fn ReadStory.add_picture_link(mut s: ReadStory, move wrap: Wrap) -> u64 {
+    let id = s.wraps.len()
+    if wrap.to != "" { wrap.why = SHAPE_LINK_REASON }
+    s.wrapped.push(Wrapped { wrap: id, element: s.element(), characters: 0 })
+    s.wraps.push(wrap)
+    id
+}
+
+priv fn ReadStory.read_picture_link(mut s: ReadStory) {
+    if s.reader.tag().attr(.DocumentRelationships, "id") == "" { return }
+    let id = s.add_picture_link(s.element_wrap(s.reader.span().start))
+    if names_picture(s.reader, 1) && !s.drawing.around.is_empty() { s.drawing.around[s.drawing.around.len() - 1].link = .Some(id) }
+}
+
+/// The relationships of a picture in the file and of a linked one, or "".
+priv fn picture_ids(tag: solstice.Tag) -> (str, str) {
+    if tag.space is .Drawing { return (tag.attr(.DocumentRelationships, "embed").to_owned(), tag.attr(.DocumentRelationships, "link").to_owned()) }
+    let embed = tag.attr(.DocumentRelationships, "id").to_owned()
+    let link = tag.attr(.DocumentRelationships, "href").to_owned()
+    (if embed == "" { tag.attr(.Other, "relid").to_owned() } else { embed }, if link == "" { tag.attr(.Other, "href").to_owned() } else { link })
+}
+
+priv fn ReadStory.file_behind(s: ReadStory, id: str) -> solstice.powerpoint.Target { s.files.get_cloned(id) ?? solstice.powerpoint.Target { to: "" } }
+
+/// Why a picture cannot print here, or "".
+priv fn ReadStory.unprinted_reason(s: ReadStory) -> str {
+    if !s.has_paragraph() { return PLACE_REASON }
+    if s.in_comment() { return "Solstice prints the text of comments, not their pictures." }
+    if s.draft.is_deleted { "Solstice does not print the pictures of deleted text." } else { "" }
+}
+
+/// Reads a:blip or v:imagedata. A picture in the file comes before a linked one.
+priv fn ReadStory.read_picture(mut s: ReadStory) fails { solstice.Fault } {
+    let (embed, link) = picture_ids(s.reader.tag())
+    let target = s.file_behind(embed)
+    let has_link = link != ""
+    let is_linked = target.part == "" && has_link
+    if is_linked { target = s.file_behind(link) }
+    if target.to == "" { return s.name_here(if target.is_long { LONG_REASON } else { solstice.powerpoint.NO_PICTURE_REASON }) }
+    let why = s.unprinted_reason()
+    if why != "" { return s.name_here(why) }
+    if has_link && !is_linked { s.name_here("Solstice prints the picture in the file, not the address that it is linked to.") }
+    if target.part != "" { s.index.use_part(target.part, solstice.powerpoint.PICTURE_REASON) } else if !target.is_outside { s.name_here(solstice.powerpoint.NO_PICTURE_REASON) }
+    s.print_picture(target.to)?
+}
+
+priv fn Drawing.alt(d: Drawing) -> str {
+    let alts = [a.alt.clone() for a in d.around if !is_blank_text(a.alt)]
+    if alts.is_empty() { alts = [a.title.clone() for a in d.around if !is_blank_text(a.title)] }
+    if alts.is_empty() { "" } else { alts[alts.len() - 1].clone() }
+}
+
+priv fn ReadStory.print_picture(mut s: ReadStory, part: str) fails { solstice.Fault } {
+    let alt = s.drawing.alt()
+    // Each picture of a group can repeat the description of the whole drawing.
+    s.draft.picture_bytes += alt.len() + part.len()
+    if s.draft.picture_bytes > MAX_TABLE_BYTES { fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "The pictures of p${s.draft.number} take more than $MAX_TABLE_BYTES bytes with their descriptions." } }
+    if alt != "" { s.drawing.printed.insert(alt.clone()) }
+    let is_fill = s.reader.tag().space is .Drawing && !s.reader.inside(2, .Picture, "pic")
+    s.add_inline(.Picture { alt, part: part.clone() })
+    if is_fill { return }
+    let links: Vec<u64> = []
+    for a in s.drawing.around {
+        if a.link is .Some(id) && s.wraps[id].to != "" { links.push(id) }
+    }
+    if links.is_empty() { return }
+    let last = s.draft.fragments.len() - 1
+    if !s.draft.fragments[last].wraps.any({ w => s.wraps[w].to != "" }) { s.draft.fragments[last].wraps.push(links[links.len() - 1]) }
+    for id in links {
+        if s.draft.fragments[last].wraps.any({ w => s.wraps[w].to == s.wraps[id].to }) { s.wraps[id].is_printed = true }
+    }
+}
+
+priv fn file_reason(drawn: Drawn) -> str {
+    match drawn {
+        .Control => "Solstice does not read controls.",
+        .Ink => "Solstice does not read ink.",
+        .Media => "Solstice does not read sound and video.",
+        _ => "Solstice does not read embedded files.",
+    }
+}
+
+/// Reads an element that stands for a file. A part of its own says why it is not read, and otherwise the element does. Returns true when the caller goes on with what it holds.
+priv fn ReadStory.read_file(mut s: ReadStory, what: str) -> bool fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    let id = ""
+    for name in ["id", "embed", "link"] {
+        if id == "" { id = tag.attr(.DocumentRelationships, name).to_owned() }
+    }
+    if id == "" {
+        s.leave_out(what)?
+        return false
+    }
+    let target = s.file_behind(id)
+    if target.part != "" {
+        s.index.use_part(target.part, what)
+        return true
+    }
+    s.leave_out(if target.is_long { "$what $LONG_REASON" } else if !target.is_outside || target.to == "" { "$what The file does not have it." } else { "$what Its address is ${target.to}" })?
+    false
+}
+
+/// Reads w:altChunk.
+fn ReadStory.read_import(mut s: ReadStory) fails { solstice.Fault } {
+    if !s.read_file(unread_reason("altChunk"))? { return }
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
+}
+
+priv fn ReadStory.read_symbol(mut s: ReadStory) fails { solstice.Fault } {
+    if !s.has_paragraph() && s.equation is .None { return s.leave_out(PLACE_REASON)? }
+    let tag = s.reader.tag()
+    let symbol: solstice.Inline = .Symbol { font: tag.attr(.Word, "font").to_owned(), code: tag.attr(.Word, "char").to_owned() }
+    let sign = solstice.SYMBOL_SIGN
+    s.add_to_changes(sign)
+    if s.draft.is_deleted {
+        s.draft.has_bare_symbol = true
+    } else {
+        s.add_inline(symbol)
+        s.draft.run.add(s.draft.length, sign)
+        s.draft.length += sign.len()
+    }
+    s.draft.stretch = .None
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
+}
+
+/// Reads m:oMathPara or m:oMath. The text of an equation stands in the paragraph around it, or else in a block of its own.
+priv fn ReadStory.read_equation(mut s: ReadStory) fails { solstice.Fault } {
+    let is_block = !s.has_paragraph()
+    if is_block && s.notes.kind is .Some(_) && s.scope == 0 { return s.leave_out(PLACE_REASON)? }
+    let depth = s.reader.depth()
+    if s.equation is .Some(_) {
+        s.name_here(EQUATION_REASON)
+        return s.read_inside()?
+    }
+    if s.reader.tag().local == "oMathPara" {
+        while s.next_open(depth)? {
+            let is_math = s.reader.tag().space is .Math
+            if is_math && s.reader.tag().local != "oMath" { continue }
+            if !is_block { s.read_inline()? } else if is_math { s.read_equation()? } else {
+                let _ = s.enter(meaning_of(s.reader.tag()))?
+            }
+        }
+        return
+    }
+    // A change is told only for a paragraph.
+    if is_block && !s.changes.open.is_empty() { return s.leave_out(PLACE_REASON)? }
+    let outer = if is_block { std.mem.replace(mut s.draft, Draft {}) } else { Draft {} }
+    s.draft.end_text()
+    let from = s.draft.fragments.len()
+    s.equation = .Some(solstice.TextCount.new(true))
+    s.read_inside()?
+    let characters = if s.equation is .Some(count) { count.characters } else { 0 }
+    s.equation = .None
+    s.survey.name(s.part, s.element(), characters, EQUATION_REASON)
+    s.draft.end_text()
+    let text = s.draft.words(from)
+    let is_empty = is_blank_text(text)
+    if is_block {
+        s.draft = outer
+        if is_empty { return }
+        if s.held_bytes is .Some(_) { s.count_bytes(32 + text.len() + s.part.len())? }
+        s.queue.push_back(solstice.Passage { block: solstice.Block { body: .Equation { part: s.part.clone(), text } } })
+    } else if !is_empty { s.draft.looks.push(solstice.NamedLook { kind: .Equation, text }) }
+}
+
+/// Reads an element of an equation other than m:oMath itself.
+fn ReadStory.read_math(mut s: ReadStory) fails { solstice.Fault } {
+    let local = s.reader.tag().local.clone()
+    if local == "r" { return s.read_run()? }
+    if local == "ctrlPr" {
+        let depth = s.reader.depth()
+        while s.next_open(depth)? { s.read_property()? }
+        return
+    }
+    if local != "t" { return s.read_inside()? }
+    while true {
+        match s.next()? {
+            .Text { text } => s.write_text(text, 0),
+            .Open => s.read_inline()?,
+            .Close | .End => break,
+        }
+    }
+}

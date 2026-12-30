@@ -11,8 +11,8 @@ struct Fragment { wraps: Vec<u64>, inline: solstice.Inline }
 /// Text that starts at the offset `from` in the text of its paragraph.
 struct RunText { from: u64, text: str }
 
-/// `look` is what the run itself says.
-struct RunLook { style: str = "", look: TextLook = TextLook {}, texts: Vec<RunText> = [] }
+/// `look` is what the run itself says. `drawings` are the names of the first shapes of its drawings.
+struct RunLook { style: str = "", look: TextLook = TextLook {}, texts: Vec<RunText> = [], drawings: Vec<str> = [] }
 
 fn RunLook.add(mut r: RunLook, from: u64, text: str) {
     let last = r.texts.len()
@@ -61,6 +61,10 @@ struct Draft {
     length: u64 = 0
     marks: Vec<solstice.LookMark> = []
     has_reading_look: bool = false
+    /// Whether only the sign for a symbol is left of one.
+    has_bare_symbol: bool = false
+    /// The bytes of the pictures with their descriptions.
+    picture_bytes: u64 = 0
     /// The blocks that belong to the paragraph.
     after: Vec<solstice.Block> = []
     /// The link elements and simple fields that are open.
@@ -74,11 +78,14 @@ fn Draft.end_text(mut d: Draft) {
     d.fragments.push(Fragment { wraps: d.wraps.clone(), inline: .Text(text) })
 }
 
+fn Draft.has_symbol(d: Draft) -> bool { d.fragments.any({ f => f.inline is .Symbol { .. } }) }
+
 /// The text from the fragment `from` on, without its fields and links.
 fn Draft.words(d: Draft, from: u64) -> str {
     let out = ""
     for i in from..d.fragments.len() {
         if d.fragments[i].inline is .Text(text) { out.push(text) }
+        if d.fragments[i].inline is .Symbol { .. } { out.push(solstice.SYMBOL_SIGN) }
     }
     out
 }
@@ -124,6 +131,10 @@ struct Index {
     /// The paragraphs of the main part.
     paragraphs: u64 = 0
     notes: NoteIndex = NoteIndex {}
+    /// The first part behind each name, as `solstice.same_name` gives it.
+    parts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// Why the parts that drawings use are named, by the same names.
+    uses: std.BTreeMap<str, str> = std.BTreeMap.new()
 }
 
 /// Returns the place of the part among the scans. A bookmark after the last paragraph belongs to that one.
@@ -149,6 +160,10 @@ fn section_of(part: str) -> solstice.Section {
 /// Scans all parts, and gives them in the order in which they are read. The notes come first, because the other parts print them.
 fn scan_parts(file: solstice.Opened) -> (Index, std.VecDeque<StoryPart>) fails { solstice.Fault } {
     let x = Index {}
+    for i in 0..file.package.len() {
+        let name = solstice.same_name(file.package.name(i))
+        if !x.parts.contains(name) { x.parts.insert(name, i) }
+    }
     let parts: std.VecDeque<StoryPart> = std.VecDeque.new()
     let edited = edited_parts(file)?
     let main = file.roots[0].index
@@ -186,6 +201,8 @@ struct ReadStory {
     reader: solstice.Reader
     styles: Styles
     targets: std.BTreeMap<str, str>
+    /// The same relationships as parts of the file.
+    files: std.BTreeMap<str, solstice.powerpoint.Target>
     map: FieldMap
     searched: Vec<Searched>
     next_searched: u64 = 0
@@ -210,6 +227,9 @@ struct ReadStory {
     survey: solstice.Survey
     queue: std.VecDeque<solstice.Passage>
     draft: Draft = Draft {}
+    drawing: Drawing = Drawing {}
+    /// Counts all the text of the equation that is read.
+    equation: Option<solstice.TextCount> = .None
 }
 
 priv fn searched_in(part: str, move data: Vec<u8>) -> Vec<Searched> fails { solstice.Fault } {
@@ -228,11 +248,12 @@ fn ReadStory.new(file: solstice.Opened, move story: StoryPart, move styles: Styl
     let searched = if is_edited { searched_in(part, data.clone())? } else { [] }
     let reader = solstice.Reader.new(part, move data)?
     let targets = file.package.targets(part)?
+    let files = index.files(file.package, part)?
     let notes = Notes.new(index.notes, scan)
     let held_bytes: Option<u64> = if notes.kind is .Some(_) { .Some(0) } else { .None }
     labels.start_story(map.numbers_lists)
     let s = ReadStory {
-        part, section, index, reader, styles, targets, map, searched, held_bytes, labels, notes,
+        part, section, index, reader, styles, targets, files, map, searched, held_bytes, labels, notes,
         changes: Changes { links },
         survey, queue: std.VecDeque.new(),
     }
@@ -254,6 +275,11 @@ fn ReadStory.next(mut s: ReadStory) -> solstice.Event fails { solstice.Fault } {
             s.tables += 1
             if s.reader.repeats() { s.copied_tables += 1 }
         }
+    }
+    if s.equation is .Some(so_far) {
+        let count = so_far
+        count.add(event)
+        s.equation = .Some(count)
     }
     s.follow_changes(event)
     event
@@ -333,6 +359,7 @@ fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.
         .Scope => s.read_item()?,
         .Drawn => s.read_drawing()?,
         .ControlProperties | .Properties | .Setting | .Look | .Change | .Marker => s.read_property()?,
+        .Named if s.reader.tag().local == "altChunk" => s.read_import()?,
         .Subdocument | .Named => s.leave_out(unread_reason(s.reader.tag().local))?,
         .Unknown => s.leave_out(UNKNOWN_REASON)?,
         _ => s.leave_out(PLACE_REASON)?,
@@ -351,6 +378,7 @@ fn ReadStory.read_paragraph(mut s: ReadStory) fails { solstice.Fault } {
     let looks = s.close_text()
     let changes = s.take_changes()?
     let draft = std.mem.replace(mut s.draft, Draft {})
+    if draft.has_bare_symbol || s.in_comment() && draft.has_symbol() { s.name_here(SYMBOL_REASON) }
     if draft.is_deleted {
         draft.fragments.clear()
         draft.is_searched = true
@@ -402,7 +430,8 @@ fn ReadStory.read_inside(mut s: ReadStory) fails { solstice.Fault } {
 
 fn ReadStory.read_inline(mut s: ReadStory) fails { solstice.Fault } {
     let meaning = meaning_of(s.reader.tag())
-    let splits = !(meaning is .Character) && !role_of(s.reader.tag()).can_cross()
+    let is_math = s.equation is .Some(_) && s.reader.tag().space is .Math && meaning is .Unknown
+    let splits = !is_math && !(meaning is .Character) && !role_of(s.reader.tag()).can_cross()
     let at = s.reader.span().start
     if splits { s.draft.end_text() }
     match meaning {
@@ -417,7 +446,7 @@ fn ReadStory.read_inline(mut s: ReadStory) fails { solstice.Fault } {
         .Deletion => s.read_deletion()?,
         .Named if s.draft.is_deleted && s.reader.tag().local == "delText" => s.read_text()?,
         .Named if s.draft.is_deleted && s.reader.tag().local == "delInstrText" => s.read_code()?,
-        _ => if s.enter(meaning)? { s.read_inside()? },
+        _ => if is_math { s.read_math()? } else if s.enter(meaning)? { s.read_inside()? },
     }
     if splits { s.draft.end_text() }
 }
@@ -501,6 +530,14 @@ fn ReadStory.write(mut s: ReadStory, text: str) {
     s.draft.length += text.len()
 }
 
+/// Adds something in the text that is not text itself.
+fn ReadStory.add_inline(mut s: ReadStory, move inline: solstice.Inline) {
+    s.draft.end_text()
+    let at = s.reader.span().start
+    let field = s.map.advance_to(at, s.scope)
+    s.draft.fragments.push(Fragment { wraps: s.wraps_at(at, field), inline })
+}
+
 /// Reads a w:ruby. Its base is ordinary text, and its reading is a look of that text. One inside another gives only its base.
 fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
     let depth = s.reader.depth()
@@ -516,9 +553,10 @@ fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
             }
             let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone(), in_ruby: true, changes_around: s.changes.open.len() })
             s.read_inside()?
-            outer.has_reading_look = outer.has_reading_look || !s.close_text().is_empty()
+            outer.has_reading_look = !s.close_text().is_empty() || outer.has_reading_look || !s.draft.looks.is_empty()
+            outer.has_bare_symbol = outer.has_bare_symbol || s.draft.has_bare_symbol || s.draft.has_symbol()
             for f in s.draft.fragments {
-                if f.inline is .NoteMark { .. } { outer.fragments.push(f.clone()) }
+                if f.inline is .NoteMark { .. } | .Picture { .. } { outer.fragments.push(f.clone()) }
             }
             for change in mut s.draft.changes { change.end = .None }
             outer.changes.append_move(std.mem.take(mut s.draft.changes))
@@ -622,7 +660,7 @@ fn Blocks.count(mut b: Blocks, one: str, many: str, count: u64) {
     if b.holds.find_index({ h => h.one == one }) is .Some(i) { b.holds[i].count += count } else { b.holds.push(solstice.Held { one: one.clone(), many: many.clone(), count }) }
 }
 
-priv fn part_role(name: str, root: Option<solstice.Root>, main: u64) -> solstice.PartRole {
+priv fn part_role(name: str, root: Option<solstice.Root>, main: u64, uses: std.BTreeMap<str, str>) -> solstice.PartRole {
     if root is .Some(r) {
         if r.index == main { return .Read }
         if r.space is .Word {
@@ -632,7 +670,9 @@ priv fn part_role(name: str, root: Option<solstice.Root>, main: u64) -> solstice
             if r.local == "styles" || r.local == "fonts" || r.local == "webSettings" { return .NoContent }
         }
         if is_comment_data(r) { return .NoContent }
+        if r.space is .Word && r.local == "glossaryDocument" { return .Named(BLOCK_REASON) }
     }
+    if uses.get_cloned(name[1..].clone()) is .Some(reason) { return .Named(reason) }
     solstice.shared_role(name, root)
 }
 
@@ -656,7 +696,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
     survey.holds = std.mem.replace(mut blocks.holds, [])
     if (blocks.story.styles.table_hides || blocks.story.styles.has_table_look) && file.package.related(file.main, "styles")? is .Some(name) { survey.name(name, "w:style", 0, TABLE_STYLE_REASON) }
-    survey.name_parts(file) { name, root => part_role(name, root, main) }?
+    survey.name_parts(file) { name, root => part_role(name, root, main, blocks.story.index.uses) }?
     // The notes are read first, but a reader looks for the main part first.
     let notes: std.BTreeSet<str> = std.BTreeSet.new()
     for root in file.roots {

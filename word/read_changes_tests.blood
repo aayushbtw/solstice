@@ -337,9 +337,9 @@ test "a changed note mark is a change without text" {
 
 test "what a deletion leaves behind is named, and its looks do not count" {
     assert_changes([], [
-        (p("${r("a")}${by("del", "Ben", "<w:r><w:rPr><w:vanish/><w:rStyle w:val=\"x\"/></w:rPr><w:delText>b</w:delText><w:drawing/><n:odd>cd</n:odd></w:r>")}${r("e")}"), "ae <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"b\" before \"e\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"b\", \"before\": \"e\"", "1 tracked changes; document.xml w:drawing 1 0, document.xml n:odd 1 2"),
+        (p("${r("a")}${by("del", "Ben", "<w:r><w:rPr><w:vanish/><w:rStyle w:val=\"x\"/></w:rPr><w:delText>b</w:delText><w:drawing/><n:odd>cd</n:odd></w:r>")}${r("e")}"), "ae <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"b\" before \"e\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"b\", \"before\": \"e\"", "1 tracked changes; document.xml n:odd 1 2"),
         (p("${r("a")}${by("del", "Ben", "${BEGIN}<w:r><w:delInstrText> PAGE </w:delInstrText></w:r>${SEPARATE}${gone("3")}${END}")}${r("b")}${by("del", "Ben", "${link_to("r:id=\"web\"", gone("c"))}<m:oMath/>")}"), "ab <!-- p1 -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"3\" before \"b\" -->\n<!-- change in p1 by Ben, 2026-05-02: deleted \"c\" -->\n", "\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"3\", \"before\": \"b\"\n\"on\": \"p1\", \"kind\": \"deletion\", \"author\": \"Ben\", \"date\": \"2026-05-02\", \"text\": \"c\"", "2 tracked changes; document.xml w:delInstrText 1 6, document.xml m:oMath 1 0, document.xml w:hyperlink 1 0"),
-        (p("${r("a")}${by("ins", "Ana", "<w:r><w:drawing/></w:r><w:r><w:sym/></w:r>")}${r("b")}"), "ab <!-- p1 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted before \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"before\": \"b\"", "1 tracked changes; document.xml w:drawing 1 0, document.xml w:sym 1 0"),
+        (p("${r("a")}${by("ins", "Ana", "<w:r><w:drawing/></w:r><w:r><w:sym w:font=\"Symbol\" w:char=\"F0B7\"/></w:r>")}${r("b")}"), "a�b <!-- p1, symbol Symbol F0B7 -->\n<!-- change in p1 by Ana, 2026-05-02: inserted \"�\" before \"b\" -->\n", "\"on\": \"p1\", \"kind\": \"insertion\", \"author\": \"Ana\", \"date\": \"2026-05-02\", \"text\": \"�\", \"before\": \"b\"", "1 tracked changes; "),
     ])?
 }
 
@@ -387,6 +387,6 @@ test "read tells each tracked change that check finds, or names what it does not
             }
         }
         std.r#test.assert_eq("changes", count, 13)
-        std.r#test.assert_eq_str("untold", std.text.join(untold, "\n"), "building_block.docx glossary/document.p1, named w:glossaryDocument\ntext_box.docx p4, named w:drawing mc:Fallback")
+        std.r#test.assert_eq_str("untold", std.text.join(untold, "\n"), "building_block.docx glossary/document.p1, named w:glossaryDocument\ntext_box.docx p4, named w:txbxContent mc:Fallback")
     }
 }

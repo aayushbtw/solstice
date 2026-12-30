@@ -228,6 +228,7 @@ fn ReadStory.read_deletion(mut s: ReadStory) fails { solstice.Fault } {
     s.read_inside()?
     outer.changes = std.mem.take(mut s.draft.changes)
     outer.growing = std.mem.take(mut s.draft.growing)
+    outer.has_bare_symbol = outer.has_bare_symbol || s.draft.has_bare_symbol
     s.draft = outer
 }
 
@@ -313,7 +314,7 @@ fn has_symbol_font(tag: solstice.Tag) -> bool { ["ascii", "hAnsi", "eastAsia", "
 fn ReadStory.read_property_change(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
     let meaning = meaning_of(tag)
-    if meaning is .Change || s.is_in("numPr") {
+    if meaning is .Change || s.is_in("numPr") || s.reader.inside(1, .Math, "ctrlPr") {
         s.changes.formatting += 1
     } else if s.is_of_mark() {
         if meaning is .Deletion { s.draft.is_mark_deleted = true }
@@ -327,7 +328,7 @@ fn starts_changed_control(local: str) -> bool { local == "customXmlInsRangeStart
 /// Whether the current element is a property of the paragraph mark.
 fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
-fn ReadStory.is_of_run(s: ReadStory) -> bool { s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") }
+fn ReadStory.is_of_run(s: ReadStory) -> bool { s.reader.inside(1, .Word, "rPr") && (s.reader.inside(2, .Word, "r") || s.reader.inside(2, .Math, "r")) }
 
 fn ReadStory.keep_look(mut s: ReadStory) {
     if s.is_of_run() { s.draft.run.look.read(s.reader.tag()) }
@@ -341,8 +342,11 @@ priv fn is_east_asian(c: u32) -> bool {
 
 /// Marks the texts of the current run with their look. Its properties can stand after them.
 fn ReadStory.close_run(mut s: ReadStory) {
-    if s.draft.run.texts.is_empty() { return }
+    if s.draft.run.texts.is_empty() && s.draft.run.drawings.is_empty() { return }
     let look = s.draft.run.look.or(s.styles.look(s.draft.style, s.draft.run.style)).in_script()
+    if look.vanish ?? false {
+        for shape in s.draft.run.drawings { s.survey.name(s.part, shape, 0, HIDDEN_DRAWING_REASON) }
+    }
     let baseline = look.baseline ?? .Level
     let shift = if baseline is .Level { look.position ?? .Level } else { baseline }
     let high_name = look.high.clone() ?? ""
@@ -353,7 +357,7 @@ fn ReadStory.close_run(mut s: ReadStory) {
     let east_asian = font_of(look.east_asian)
     for t in s.draft.run.texts {
         let mark = solstice.LookMark { from: t.from, to: t.from, is_struck: (look.strike ?? false) || (look.dstrike ?? false), is_hidden: look.vanish ?? false, shift }
-        solstice.add_marks(t.text, mark, mut s.draft.marks, { c => if solstice.is_symbol_code(c) { .Some(of_code.clone()) } else if c < 0x80 { ascii.clone() } else if is_east_asian(c) { east_asian.clone() } else { high.clone() } })
+        solstice.add_marks(t.text, mark, mut s.draft.marks, { c => if c == 0xFFFD { .None } else if solstice.is_symbol_code(c) { .Some(of_code.clone()) } else if c < 0x80 { ascii.clone() } else if is_east_asian(c) { east_asian.clone() } else { high.clone() } })
     }
 }
 

@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
-`read` prints the text, tables, headers, footers, notes, comments, and tracked changes of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text, tables, headers, footers, notes, comments, tracked changes, and pictures of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -99,6 +99,14 @@ For looks of text in Word files that change its meaning:
 - Text that is raised or lowered names the word before it, as in `raised "2" after "m"`. A paragraph that is all raised or all lowered is not marked.
 - Characters that only a symbol font has are always named, with `unknown` when the file gives no font for them.
 
+For symbols, equations, and pictures in Word files:
+
+- A symbol that only its font defines prints as `�`, and the comment gives its font and code, as in `<!-- p2, symbol Wingdings F0FC -->`. In a comment or in deleted text only the `�` is left, and the paragraph is named under `not_checked`.
+- The text of an equation prints at its place, without its structure, so a half prints as `12`. The comment lists these words, as in `<!-- p5, equation "x=12" -->`, and every equation is named under `not_checked`. An equation that is not in a paragraph prints as a line of its own, as in `E=5 <!-- equation -->`.
+- A picture prints at its place in the paragraph with its alt text and its part, or the address of a linked picture, as in `![a boat](word/media/image1.png)`. The description of the whole drawing, or else a title, stands in for a missing description. Pictures that fill shapes print too, but not those that fill an old VML shape or the page.
+- The link of a picture stands around it. Links and descriptions of other shapes are named under `not_checked`.
+- Pictures in comments and in deleted text, and drawings whose text is hidden, are named under `not_checked`.
+
 For tracked changes in Word files:
 
 - The text reads as if all changes were accepted.
@@ -122,8 +130,9 @@ For Word files, `read` does not read these items yet and names them under `not_c
 
 - The title and description of a table, which are its alt text.
 - Building blocks, with their headers and footers.
+- Embedded and imported files, controls, ink, sound, and video. The entry is about the part, or about the element when the file does not have the part.
 - Text that a table style hides, strikes, raises, or lowers, or gives a symbol font. It is still printed, and only the styles part is named.
-- Pictures, text boxes, symbols, equations, and form fields.
+- Text boxes, WordArt, charts, diagrams, the structure of equations, the text in pictures, and form fields.
 - Field codes, second copies stored for older programs, and any element that Solstice does not know.
 
 Parts that hold no content for a reader are not listed under `not_checked`. Examples are themes, font lists, Word styles, and printer settings. An XML part of that kind is listed when it does hold text. `[Content_Types].xml` and the `.rels` parts, which link the parts of the package, are not listed either.
@@ -152,11 +161,11 @@ JSON fields:
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them. It is `[]` when the file has none or could not be read.
 - `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
 - `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
-- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, `comment`, and `change`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
+- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, `comment`, and `change`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `pictures` (`alt`, `part`), `looks` (such as readings over East Asian text, symbols, and the words of equations), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A paragraph has the places of its footnotes and endnotes in `notes`. A `footnote` or `endnote` has `mark`, `on` with the paragraph or cell that refers to it, and optional `label` and `remark`. The block before a note that holds only tables has no `at` and no `text`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
   - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
-  - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
+  - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`. In a Word file, an equation in a paragraph is in its `text` and `looks`, and an `equation` block has no `on`.
   - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
   - A `comment` has `on`, `author`, `date`, `text`, `replies` (`author`, `date`, `text`), and `resolved` when it is done. In a Word file, `about` has the words that it is about, and `"about_cut": true` means that `about` is only the start of the words. A comment in a Word file has `at` when nothing refers to it.
   - A `change` has `on`, `kind` (`insertion`, `deletion`, or `move`), and optional `author`, `date`, `text`, `before`, `paragraph_end`, `joined_with`, `to`, and `from`.

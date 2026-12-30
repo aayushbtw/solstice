@@ -236,7 +236,7 @@ test "characters are counted in all text, and white space only where it is conte
         ("<w:t> a </w:t>", 3), (" <![CDATA[a]]> <w:r/> b<w:r/> ", 5), ("<w:t/>\n<w:t></w:t>", 0), (stored_twice("<w:t>abc</w:t>"), 6), ("<w:instrText> PAGE </w:instrText>", 6),
     ] {
         let r = read_parts(word_with("", [xml_part("word/notes.xml", "w:glossaryDocument", inner)]))?
-        std.r#test.assert_eq_str(inner, entry_for(r, "word/notes.xml"), "word/notes.xml|w:glossaryDocument|1|$count|yet.")
+        std.r#test.assert_eq_str(inner, entry_for(r, "word/notes.xml"), "word/notes.xml|w:glossaryDocument|1|$count|blocks.")
     }
 }
 

@@ -40,9 +40,7 @@ fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
         if !(k is .Comment) { s.add_to_changes("") }
         let .Some(item) = s.index.notes.found.get_cloned((k, tag.attr(.Word, "id").to_owned())) else { return s.leave_out(if k is .Comment { MISSING_COMMENT_REASON } else { MISSING_REASON })? }
         if !(k is .Comment) && !s.in_comment() {
-            let at = s.reader.span().start
-            let field = s.map.advance_to(at, s.scope)
-            s.draft.fragments.push(Fragment { wraps: s.wraps_at(at, field), inline: .NoteMark { mark: s.index.notes.items[item].mark(), at: s.index.first_place(item) } })
+            s.add_inline(.NoteMark { mark: s.index.notes.items[item].mark(), at: s.index.first_place(item) })
         }
     }
     let depth = s.reader.depth()
@@ -71,6 +69,7 @@ fn ReadStory.read_item(mut s: ReadStory) fails { solstice.Fault } {
 
 priv fn add_texts(b: solstice.Block, mut out: Vec<str>) {
     if b.body is .Paragraph(p) { out.push(solstice.plain_text(p.content)) }
+    if b.body is .Equation { text, .. } { out.push(text.clone()) }
     if b.body is .Row(cells) && cells is .Blocks(list) {
         for cell in list {
             for inner in cell.1 { add_texts(inner, mut out) }

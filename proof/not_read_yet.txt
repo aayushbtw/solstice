@@ -5,14 +5,8 @@
 w:tblCaption #109
 w:tblDescription #109
 
-# Drawings, pictures, objects, symbols, text boxes, WordArt and the text of equations
-w:drawing #56
-w:pict #56
-w:object #56
-w:sym #56
+# Text boxes and WordArt
 w:txbxContent #56
-equation-text #56
-w:background #56
 
 # Data of charts and diagrams
 part:chart #63
