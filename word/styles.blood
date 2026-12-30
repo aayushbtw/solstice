@@ -70,7 +70,7 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                     "basedOn" => if reader.inside(1, .Word, "style") { out.styles[out.styles.len() - 1].based_on = value.to_owned() },
                     "name" => if reader.inside(1, .Word, "style") { is_title = std.text.ascii_lower_str(value.to_owned()) == "title" },
                     "outlineLvl" => if reader.inside(1, .Word, "pPr") && reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].outline = outline_of(value) },
-                    "numId" | "ilvl" => if reader.inside(1, .Word, "numPr") && reader.inside(2, .Word, "pPr") && reader.inside(3, .Word, "style") {
+                    "numId" | "ilvl" => if !reader.repeats() && stands_in(reader, ["numPr", "pPr", "style"]) {
                         let last = out.styles.len() - 1
                         if tag.local == "numId" { out.styles[last].num = .Some(GivenNum { num: id_in(tag, "val"), from: last }) } else { out.styles[last].num_level = .Some(id_in(tag, "val")) }
                     },

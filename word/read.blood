@@ -396,8 +396,8 @@ fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
 fn ReadStory.keep_setting(mut s: ReadStory) {
     let tag = s.reader.tag()
     let value = tag.attr(.Word, "val").to_owned()
-    let of_paragraph = s.reader.inside(1, .Word, "pPr") && s.reader.inside(2, .Word, "p")
-    let in_numbering = s.reader.inside(1, .Word, "numPr") && s.reader.inside(2, .Word, "pPr") && s.reader.inside(3, .Word, "p")
+    let of_paragraph = stands_in(s.reader, ["pPr", "p"])
+    let in_numbering = stands_in(s.reader, ["numPr", "pPr", "p"])
     match tag.local {
         "pStyle" if of_paragraph => s.draft.style = value,
         "outlineLvl" if of_paragraph => s.draft.level = outline_of(value),

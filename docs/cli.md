@@ -69,7 +69,7 @@ For Word files, `read` prints:
 - The stored result of fields, with the field named in the paragraph's comment.
 - Tables, with each cell in its own column.
 - The labels of lists and numbered headings, such as `2.1` or `(b)`, as `label` in the comment, because Word computes them and they are not text in the file. Solstice computes Arabic, letter, and roman numbers.
-- List items keep their level. A list item without a label has a bullet, or a label that Solstice does not print. `not_checked` then names the paragraph as `w:p`, for example when the kind of number is not computed or when Word can count in more than one way.
+- List items keep their level. A list item without a label has a bullet, a deleted paragraph mark, or a label that Solstice does not print. In the last case, `not_checked` names the paragraph as `w:p`. Examples are a kind of number that Solstice does not compute, or a list that Word can count in more than one way.
 - Tabs, `<br>` for any break, no-break and soft characters, and readings over East Asian text. No-break characters, soft hyphens, and readings are also named in the comment.
 
 Every paragraph outside tables ends with its place, such as `<!-- p1 -->`, including empty paragraphs. A paragraph in a table has its place only in the JSON.

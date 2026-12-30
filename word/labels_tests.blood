@@ -108,8 +108,8 @@ test "text around numbers is printed as it is, and a label that Solstice cannot 
         ("chicago:%1 decimal:%1.%2 decimal:%3", "1/0 1/1 1/2", "* * 1 chicago:2"), ("${std.text.repeat("é", 30)}:%1", "1/0", "* ${std.text.repeat("é", 20)}:1"),
         ("decimal:$long decimal:${long}x", "1/0 1/1", "$long * unfit:1"), ("decimal:%1\u{F0B7} decimal:\u{E000}", "1/0 1/1", "* * unfit:2"),
     ])?
-    for (look, want) in [("<w:rFonts w:ascii=\"Symbol\"/>", "* unfit:1"), ("<w:vanish/>", "* unfit:1"), ("<w:vanish w:val=\"0\"/><w:rFonts w:ascii=\"Arial\"/>", "1")] {
-        std.r#test.assert_eq_str(look, labels_in("${definition(0, levels("decimal:%1").replace("</w:lvl>", "<w:rPr>$look</w:rPr></w:lvl>"))}${num(1, 0, "")}", "", paragraphs("1/0"))?, want)
+    for (look, want) in [("<w:rFonts w:ascii=\"Symbol\"/>", "* unfit:1"), ("<w:vanish/>", "* unfit:1"), ("<w:rStyle w:val=\"Gone\"/>", "* unfit:1"), ("<w:vanish w:val=\"0\"/><w:rFonts w:ascii=\"Arial\"/>", "1")] {
+        std.r#test.assert_eq_str(look, labels_in("${definition(0, levels("decimal:%1").replace("</w:lvl>", "<w:rPr>$look</w:rPr></w:lvl>"))}${num(1, 0, "")}", "<w:style w:type=\"character\" w:styleId=\"Gone\"><w:rPr><w:vanish/></w:rPr></w:style>", paragraphs("1/0"))?, want)
     }
     let copies = "<mc:AlternateContent><mc:Choice Requires=\"w14\"><w:numFmt w:val=\"custom\"/></mc:Choice><mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>"
     std.r#test.assert_eq_str("copies", labels_in("${definition(0, levels("decimal:%1").replace("<w:numFmt w:val=\"decimal\"/>", copies))}${num(1, 0, "")}", "", paragraphs("1/0"))?, "* custom:1")
@@ -124,6 +124,7 @@ test "lists on one definition go on, and an override starts a list once" {
         ("4/1 4/0 4/1 4/2 4/0", "1e 2. * 1 3. number:1"), ("3/1 3/0", "* * number:2"), ("4/0 4/1 4/1 1/0 1/1", "1. * * 2. 2a number:2"), ("4/0 4/1 4/0 1/1", "1. * 2. 2a number:1"),
         ("4/0 10/0 10/1 10/1", "1. 2. 2a 2b"), ("1/0 5/0 1/0", "1. (IV) 5."), ("5/0 5/0 1/1 1/0 1/1", "(IV) (V) 5a 6. 6a"), ("8/0 8/0 1/0 1/1", "[2] [3] * * number:2"), ("6/0", "* number:1"),
         ("1/0 7/0 1/0", "1. [2] 3."), ("1/0 8/0 1/0", "1. * * number:2"), ("9/0 1/0", "* * number:2"),
+        ("1/0 h4/1 4/0 2/1 4/1", "1. * 2. 2a * number:2"), ("h3/0 3/0", "* * number:2"),
     ])?
 }
 
@@ -178,6 +179,40 @@ test "a LISTNUM field makes every number of the document uncertain" {
     for field in [field_with("listnum \\l 1", ""), "<w:fldSimple w:instr=\" LISTNUM Pier\"/>"] {
         std.r#test.assert_eq_str(field, labels_in(numbering, "", "${paragraphs("1/0 1/1 1/2 1/0")}${p(field)}")?, "* * - * - number:2")
     }
+}
+
+test "a level that a list changes also belongs to its style" {
+    let style = "<w:style w:type=\"paragraph\" w:styleId=\"Pier\"><w:pPr><w:numPr>${values("numId=1")}</w:numPr></w:pPr></w:style>"
+    for (list, want) in [("decimal:%1 decimal:%2", "1 (1)"), ("decimal:%1:pStyle=Pier decimal:%2", "1 * number:1")] {
+        let numbering = "${definition(0, levels(list))}${num(1, 0, starts_at(1, "", level_at(1, "decimal:(%2):pStyle=Pier")))}"
+        std.r#test.assert_eq_str(list, labels_in(numbering, style, paragraphs("1/0 -=Pier"))?, want)
+    }
+}
+
+test "a deeper level of a list with one level is not certain" {
+    let numbering = "${definition(0, "<w:multiLevelType w:val=\"singleLevel\"/>${levels("decimal:%1. decimal:%2")}")}${num(1, 0, "")}"
+    assert_labels(numbering, "", [("1/0 1/0 1/1 1/0", "1. 2. * * number:2")])?
+}
+
+test "content for newer programs around the numbering counts" {
+    let choice: fn(str) -> str = { inner => "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"w14\">$inner</mc:Choice><mc:Fallback><w:numPr>${values("numId=0")}</w:numPr></mc:Fallback></mc:AlternateContent>" }
+    let numbering = "${definition(0, levels("decimal:%1. lowerLetter:%2)"))}${num(1, 0, "")}"
+    let own = "<w:numPr>${values("ilvl=1,numId=1")}</w:numPr>"
+    let level = "<w:numPr>${choice(values("ilvl=1"))}${values("numId=1")}</w:numPr>"
+    let style = "<w:style w:type=\"paragraph\" w:styleId=\"Pier\"><w:pPr>${choice(own)}</w:pPr></w:style>"
+    for props in [choice(own), level, "<w:pStyle w:val=\"Pier\"/>"] {
+        std.r#test.assert_eq_str(props, labels_in(numbering, style, p("<w:pPr>$props</w:pPr>${r("a")}"))?, "a)")
+    }
+}
+
+test "the labels of the test file are those that Word shows" {
+    for file in solstice.testdata.files()? {
+        if !file.path.ends_with("read/labels.docx") { continue }
+        let labels = [paragraph.label.clone() for b in read_file(file.data)?.blocks if b.body is .Paragraph(paragraph) && paragraph.label != ""]
+        std.r#test.assert_eq_str("labels", std.text.join(labels, " "), "1. a) b) 2. a) 5. 6. Article I 1.01 1.02 I.02(a) Article II 2.01")
+        return
+    }
+    std.r#test.fail_msg("no test file")
 }
 
 test "a file without a numbering part has no lists" { assert_reads([(paragraph_of("1/0"), "p1 a", "w:p 1 0")])? }

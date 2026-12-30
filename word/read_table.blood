@@ -143,14 +143,19 @@ fn ReadStory.count_bytes(mut s: ReadStory, bytes: u64) fails { solstice.Fault } 
     s.table_bytes = .Some(sum)
 }
 
-fn ReadStory.is_in(s: ReadStory, local: str) -> bool { stands_in(s.reader, local) }
+fn ReadStory.is_in(s: ReadStory, local: str) -> bool { stands_in(s.reader, [local.clone()]) }
 
-/// Whether the current element stands in `local`, also inside the first copy of content that the file stores again.
-fn stands_in(reader: solstice.Reader, local: str) -> bool {
+/// Whether the current element stands in the first of `path`, that one in the second and so on, also inside the first copy of content that the file stores again.
+fn stands_in(reader: solstice.Reader, path: [str]) -> bool {
     if reader.tag().space is .Compatibility { return false }
     let up: u64 = 1
+    let found: u64 = 0
     while reader.parent(up) is .Some(tag) {
-        if !(tag.space is .Compatibility) { return tag.named(.Word, local) }
+        if !(tag.space is .Compatibility) {
+            if !tag.named(.Word, path[found]) { return false }
+            found += 1
+            if found == path.len() { return true }
+        }
         up += 1
     }
     false

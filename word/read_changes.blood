@@ -48,7 +48,7 @@ fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
 }
 
 /// Whether the current element is a property of the paragraph mark.
-fn ReadStory.is_of_mark(s: ReadStory) -> bool { s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "pPr") && s.reader.inside(3, .Word, "p") }
+fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
 fn ReadStory.close_run(mut s: ReadStory) {
     if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(HIDDEN_REASON) }

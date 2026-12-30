@@ -23,12 +23,13 @@ struct ListLevel { start: Count = .Unsure, kind: str = "decimal", text: Option<s
 /// A w:abstractNum, whose numbers go on in all of its lists. `link` is a numbering style that leads to the definition to use instead.
 /// `starts` are the starts that the numbers go on from, and `Absent` after an override.
 /// `named` is the definition that its first list names. When it `is_mixed`, Word may count it together with another list.
-struct Definition { nsid: str = "", link: str = "", levels: Vec<ListLevel> = [], counts: Vec<Count> = [], starts: Vec<Count> = [], named: u64 = 0, is_mixed: bool = false }
+struct Definition { nsid: str = "", link: str = "", levels: Vec<ListLevel> = [], is_single: bool = false, counts: Vec<Count> = [], starts: Vec<Count> = [], named: u64 = 0, is_mixed: bool = false }
 
 struct Override { at: u64, start: Count = .Absent, level: Option<ListLevel> = .None }
 
 /// A w:num. `named` is the definition that it names, and `definition` is the place of the one that it uses.
-struct List { named: u64 = std.u64.MAX, definition: Option<u64> = .None, overrides: Vec<Override> = [], used: Vec<u64> = [] }
+/// When it `is_open`, one of its paragraphs may have used up the start of an override.
+struct List { named: u64 = std.u64.MAX, definition: Option<u64> = .None, overrides: Vec<Override> = [], used: Vec<u64> = [], is_open: bool = false }
 
 /// What stands in front of a paragraph. `Mark` is a bullet.
 enum Label { Nothing, Mark, Text { text: str }, Refused { reason: str } }
@@ -103,9 +104,9 @@ fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> L
                 "num" => out.lists.push(std.mem.replace(mut list, List {})),
                 "lvl" => {
                     let done = std.mem.replace(mut level, ListLevel {})
-                    if stands_in(reader, "abstractNum") {
+                    if stands_in(reader, ["abstractNum"]) {
                         definition.set(at, done)
-                    } else if stands_in(reader, "lvlOverride") && at < LEVELS {
+                    } else if stands_in(reader, ["lvlOverride"]) && at < LEVELS {
                         let i = list.override_at(at)
                         list.overrides[i].level = .Some(done)
                     }
@@ -114,10 +115,11 @@ fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> L
             }
             continue
         }
-        if stands_in(reader, "lvl") { level.read(tag) }
+        if stands_in(reader, ["lvl"]) { level.read(tag) }
         match tag.local {
             "abstractNum" => add_id(mut out.definition_ids, id_in(tag, "abstractNumId"), out.definitions.len()),
             "nsid" => definition.nsid = std.text.ascii_lower_str(tag.attr(.Word, "val").to_owned()),
+            "multiLevelType" => definition.is_single = tag.attr(.Word, "val") == "singleLevel",
             "numStyleLink" => definition.link = tag.attr(.Word, "val").to_owned(),
             "num" => add_id(mut out.list_ids, id_in(tag, "numId"), out.lists.len()),
             "abstractNumId" => list.named = id_in(tag, "val"),
@@ -126,8 +128,9 @@ fn Labels.new(file: solstice.Opened, styles: Styles, has_list_fields: bool) -> L
                 let i = list.override_at(at)
                 list.overrides[i].start = start_in(tag)
             },
-            "lvl" => if !stands_in(reader, "lvlOverride") { at = id_in(tag, "ilvl") },
+            "lvl" => if !stands_in(reader, ["lvlOverride"]) { at = id_in(tag, "ilvl") },
             "vanish" => level.is_unfit = level.is_unfit || is_on(tag.attr(.Word, "val")),
+            "rStyle" => level.is_unfit = level.is_unfit || styles.style_hides(tag.attr(.Word, "val").to_owned(), false),
             "rFonts" => level.is_unfit = level.is_unfit || has_symbol_font(tag),
             _ => {},
         }
@@ -162,7 +165,10 @@ priv fn Labels.find(l: Labels, num: u64) -> Option<u64> {
 /// The levels that belong to a paragraph style.
 priv fn Labels.levels_of(l: Labels, list: u64, style: str) -> Vec<u64> {
     let .Some(at) = l.lists[list].definition else { return [] }
-    [i for i in 0..l.definitions[at].levels.len() if style != "" && l.definitions[at].levels[i].style == style]
+    if style == "" { return [] }
+    let own = [o.at for o in l.lists[list].overrides if o.level is .Some(level) && level.style == style]
+    own.append_move([i for i in 0..l.definitions[at].levels.len() if l.definitions[at].levels[i].style == style])
+    own
 }
 
 priv fn Definition.forget(mut d: Definition, from: u64) {
@@ -200,6 +206,7 @@ priv fn Definition.next(d: Definition, level: u64, set: Count, start: Count) -> 
 }
 
 /// Where the numbers of a level start. `set` is the start that the list gives its first paragraph.
+@derive(Copy)
 struct Start { start: Count = .Unsure, set: Count = .Absent, has_own_level: bool = false }
 
 priv fn Labels.start_of(l: Labels, list: u64, at: u64, level: u64) -> Start {
@@ -229,7 +236,7 @@ priv fn Labels.count(mut l: Labels, list: u64, at: u64, level: u64) {
     let number = next
     if l.definitions[at].counts[level] is .Absent { l.definitions[at].starts[level] = own.start }
     if !(own.set is .Absent) && !l.lists[list].used.contains(level) {
-        let is_certain = (l.lists[list].used.is_empty() || next == own.set) && (!own.has_own_level || own.start == own.set)
+        let is_certain = (l.lists[list].used.is_empty() && !l.lists[list].is_open || next == own.set) && (!own.has_own_level || own.start == own.set)
         number = if is_certain { own.set } else { .Unsure }
         l.definitions[at].starts[level] = .Absent
     }
@@ -244,9 +251,14 @@ priv fn Labels.count(mut l: Labels, list: u64, at: u64, level: u64) {
 priv fn Labels.add(mut l: Labels, list: u64, level: u64, is_open: bool) -> Label {
     let at = l.lists[list].definition ?? 0
     l.enter(at, l.lists[list].named)
-    if is_open { l.definitions[at].forget(level) } else { l.count(list, at, level) }
+    if is_open {
+        l.definitions[at].forget(level)
+        l.lists[list].is_open = true
+    } else {
+        l.count(list, at, level)
+        if !l.lists[list].used.contains(level) { l.lists[list].used.push(level) }
+    }
     if l.definitions[at].is_mixed { l.definitions[at].forget(0) }
-    if !l.lists[list].used.contains(level) { l.lists[list].used.push(level) }
     let label = l.lists[list].label(l.definitions[at], level)
     if is_open && label is .Text { .. } { .Refused(NUMBER_REASON) } else { label }
 }
@@ -256,8 +268,11 @@ priv fn Labels.lose(mut l: Labels, list: u64) {
     let at = l.lists[list].definition ?? 0
     l.enter(at, l.lists[list].named)
     l.definitions[at].forget(0)
-    l.lists[list].used = [i for i in 0..LEVELS]
+    l.lists[list].is_open = true
 }
+
+/// Word may use the first level of a list with one level for all of its paragraphs.
+priv fn Labels.is_too_deep(l: Labels, list: u64, level: u64) -> bool { level > 0 && l.definitions[l.lists[list].definition ?? 0].is_single }
 
 priv fn List.level(l: List, d: Definition, at: u64) -> Option<view ListLevel> {
     for i in 0..l.overrides.len() {
@@ -359,7 +374,7 @@ fn ReadStory.label_paragraph(mut s: ReadStory) {
     let level = levels[0]
     s.draft.list_level = .Some(std.num.min(level, LEVELS - 1))
     if s.draft.is_mark_deleted { return }
-    if level >= LEVELS || !levels.all({ other => other == level }) {
+    if level >= LEVELS || s.labels.is_too_deep(list, level) || !levels.all({ other => other == level }) {
         s.labels.lose(list)
         return s.name_here(if level >= LEVELS { UNDEFINED_REASON } else { NUMBER_REASON })
     }
