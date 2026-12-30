@@ -8,7 +8,7 @@ If you build an agent that needs to make or edit Office docs, you usually end up
 
 ## What works right now
 
-- `build` creates new `.docx` files from a JSON description with headings, paragraphs, lists, tables, quotes, code blocks, images, inline text styles, themes, headers and footers with page numbers, page breaks, and links and footnotes in paragraphs, quotes, lists, and tables.
+- `build` creates new `.docx` files from a JSON description with headings, paragraphs, lists, tables, quotes, code blocks, images, tables of contents, inline text styles, themes, headers and footers with page numbers, page breaks, and links and footnotes in paragraphs, quotes, lists, and tables.
 - `read` prints the cells of `.xlsx` and `.xlsm` files as Markdown or JSON, and names what it leaves out.
 - `edit` replaces text in `.docx`, `.pptx`, and `.pptm` files while keeping surrounding formatting and untouched parts intact, and sets cell values (text, numbers, booleans, dates, blanks) and formulas in `.xlsx` and `.xlsm` files.
 - `diff` compares two `.docx`, `.xlsx`, or `.pptx` files and lists any shapes, charts, pictures, comments, macros, pivot tables, or other parts that got dropped.
@@ -28,7 +28,7 @@ All commands accept `--json` and exit `0` when clean or done, `1` when problems 
 ## What comes next
 
 - Open edited files in real Word, Excel, and PowerPoint to confirm that no repair prompt appears ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
-- Tables of contents in Word `build`, followed by Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
+- `build --help` and a check of built files in real Word, followed by `build` for Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
 - `read` for the text and tables of Word, PowerPoint, and PDF files, and for the formulas, dates, and comments of Excel files.
 - PDF pages, forms, checks, and direct rendering.
 

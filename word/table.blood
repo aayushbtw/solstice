@@ -2,8 +2,12 @@ namespace solstice
 
 const TABLE_STYLE: str = "SolsticeTable"
 
-priv fn write_gap(mut w: WordWriter, after: u64) fails { Refused } {
+priv fn open_gap(mut w: WordWriter, after: u64) fails { Refused } {
     open_paragraph_with(mut w, ParagraphSettings { spacing: [("w:before", "0"), ("w:after", "$after"), ("w:line", "20"), ("w:lineRule", "exact")] })?
+}
+
+priv fn write_gap(mut w: WordWriter, after: u64) fails { Refused } {
+    open_gap(mut w, after)?
     close_element(mut w.x)
 }
 

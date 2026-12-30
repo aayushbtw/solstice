@@ -1,0 +1,45 @@
+namespace solstice.word
+
+const MAX_LEVELS: u64 = 4
+const DEFAULT_LEVELS: u64 = 3
+const HEADING: str = "{\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"}"
+const TITLE_IN_PARAGRAPH: str = "The title of a table of contents holds only words. Put it in a paragraph block"
+
+/// A table of contents. It lists the headings of level 1 to `levels`.
+@derive(Eq)
+pub struct ContentsBlock { pub title: str, pub levels: u64 }
+
+priv fn contents_shape() -> solstice.Shape {
+    solstice.Shape {
+        name: "contents",
+        fields: [field("type", "\"contents\"", true), field("title", "\"Contents\"", true), field("levels", "$DEFAULT_LEVELS", false)],
+        hints: all_hints([
+            renamed(["text", "heading", "name", "label", "caption"], "title"),
+            renamed(["depth", "level", "max_level", "max_levels", "max_depth", "heading_level", "heading_levels"], "levels"),
+            advised(["items", "entries", "headings", "sections", "children", "content"], "Solstice takes the entries from the headings by itself. For each one that is missing, write a heading block at its place in the document, such as $HEADING."),
+            advised(["style", "align", "alignment", "color", "font", "size", "font_size", "bold", "italic"], LOOKS),
+            advised(ID_NAMES, PUT_ON_HEADING),
+            advised(LINK_NAMES, "Each entry leads to its heading by itself. $TITLE_IN_PARAGRAPH, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}."),
+            advised(NOTE_NAMES, "$TITLE_IN_PARAGRAPH, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}."),
+        ]),
+    }
+}
+
+priv fn read_contents(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, mut first_contents: Option<solstice.Value>) -> Option<Body> {
+    if first_contents is .Some(other) {
+        d.mistake(v, .BadValue, "This is a second table of contents, and the one at ${d.place(other)} already lists every heading.", "Keep one of the two, at the place where readers look for it. To list more or fewer headings, set its \"levels\", such as \"levels\": 2.")
+        return .None
+    }
+    first_contents = .Some(v)
+    let levels = d.whole(o, "levels", 1, MAX_LEVELS) ?? DEFAULT_LEVELS
+    let rule = TextRule { noun: "title", example: "\"Contents\"", empty: "Write the words that stand above the table, such as \"Contents\".", spans: false }
+    let .Span(title) = read_inline(mut d, o.get("title")?, rule).get_cloned(0)? else { return .None }
+    .Some(.Contents(ContentsBlock { title: title.text, levels }))
+}
+
+priv fn asks_for_heading(d: solstice.Description) -> bool { d.mistakes().any({ m => m.fix.contains("{\"type\": \"heading\"") }) }
+
+priv fn refuse_empty_contents(mut d: solstice.Description, v: solstice.Value) {
+    if asks_for_heading(d) { return }
+    d.mistake(v, .BadValue, "This table of contents has nothing to list, because the document has no headings.", "Write a heading block where each part of the document starts, such as $HEADING.")
+}

@@ -69,6 +69,7 @@ priv fn printed(doc: Document) -> str {
             .Quote(q) => out.push(printed_text(q.text)),
             .Code(c) => out.push(letters(c.text)),
             .Image(i) => out.push(printed_text(i.caption)),
+            .Contents(c) => out.push(letters(c.title)),
         }
     }
     out

@@ -93,6 +93,7 @@ pub enum Body {
     Quote(QuoteBlock)
     Code(CodeBlock)
     Image(ImageBlock)
+    Contents(ContentsBlock)
 }
 
 @derive(Eq)
@@ -158,6 +159,7 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
         list_shape(),
         table_shape(),
         image_shape(),
+        contents_shape(),
     ]
 }
 
@@ -315,6 +317,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     let blocks: Vec<Block> = []
     let page_break: Option<solstice.Value> = .None
     let is_page_empty = !show_title
+    let contents: Option<solstice.Value> = .None
     for v in items {
         let o: Option<solstice.Object> = if d.kind(v) is .Object { d.block(v, shapes) } else { .None }
         if o is .Some(found) && found.shape.name == "page_break" {
@@ -335,6 +338,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
                 "quote" => read_quote(mut d, found),
                 "code" => read_code_block(mut d, found),
                 "image" => read_image(mut d, v, found, page, mut images),
+                "contents" => read_contents(mut d, v, found, mut contents),
                 _ => read_paragraph(mut d, v, found, mut outline),
             }
         } else {
@@ -349,6 +353,7 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     if page_break is .Some(v) {
         d.mistake(v, .BadValue, "This page break has nothing after it, which would leave an empty last page.", "Put the blocks of the next page after it. If there are none, the document ends without a page break.")
     }
+    if contents is .Some(v) && outline.ranks.is_empty() { refuse_empty_contents(mut d, v) }
     outline.report(mut d)
     blocks
 }
