@@ -527,11 +527,11 @@ test "each wrong name gets a fix that works, also next to the right field" {
         (block_shapes()[3].clone(), BEFORE, ", \"type\": \"code\", \"text\": \"open_gate()\"}]}"),
         (contents_shape(), BEFORE, ", \"type\": \"contents\", \"title\": \"Contents\", \"levels\": 3}, $HEADING]}"),
         (list_shape(), BEFORE, ", \"type\": \"list\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}"),
-        (item_shape(), "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [", ", \"text\": \"Close\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}]}"),
+        (ITEM_SHAPE, "$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": [", ", \"text\": \"Close\", \"style\": \"number\", \"start\": 1, \"items\": $LIST_ITEMS}]}]}"),
         (table_shape(), BEFORE, ", \"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": \"Walls\", \"columns\": [{}]}]}"),
         (column_shape(), "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"columns\": [", ", \"align\": \"left\", \"width_percent\": 100}]}]}"),
         (image_shape(), BEFORE, ", \"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"A wall\", \"caption\": \"May\", \"width_percent\": 50, \"align\": \"left\"}]}"),
-        (span_shape(), "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true, \"link\": \"https://example.com\"}]}]}"),
+        (SPAN_SHAPE, "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true, \"link\": \"https://example.com\"}]}]}"),
         (note_shape("footnote", NOTE_STYLE, "Put it on the words of the note, such as $LINKED_NOTE."), "$BEFORE{\"type\": \"paragraph\", \"text\": [\"Dry.\", ", ", \"footnote\": \"At low tide.\"}]}]}"),
     ]
     for group in groups {

@@ -52,6 +52,8 @@ priv fn list_shape() -> solstice.Shape {
     }
 }
 
+const ITEM_SHAPE: solstice.Shape = item_shape()
+
 priv fn item_shape() -> solstice.Shape {
     solstice.Shape {
         name: "list item",
@@ -207,7 +209,7 @@ priv fn read_item(mut d: solstice.Description, v: solstice.Value, style: Option<
             refuse_blocks(mut d, v, rule)
             return .None
         }
-        let shape = item_shape()
+        let shape = ITEM_SHAPE
         if opens_list(d, v, shape.hints) { return read_outer_item(mut d, v, d.object(v, shape)?, style, level, rule) }
         let texts = [field for field in d.children(v) if known_name(d, field, shape.hints) == "text"]
         if texts.len() == 1 && d.kind(texts[0]) is .Array | .Object {
@@ -232,7 +234,7 @@ priv fn report_wrapped_text(mut d: solstice.Description, v: solstice.Value, text
     }
     let advice = "Write what ${d.subject(text)} holds as the item itself${if notes.is_empty() { "" } else { ", with the footnote after the words it belongs to" }}"
     let beside: Vec<str> = []
-    let hints = span_shape().hints
+    let hints = SPAN_SHAPE.hints
     if d.children(v).any({ field => STYLES.contains(known_name(d, field, hints)) && style_words(d, field, known_name(d, field, hints)) is .None }) { beside.push("the styles") }
     if d.children(v).any({ field => means(known_name(d, field, []), LINK_NAMES) }) { beside.push("the link") }
     let styles = if beside.is_empty() { "" } else { " Put ${std.text.join(beside, " and ")} that ${if beside == ["the link"] { "stands" } else { "stand" }} beside it on the spans in that list." }

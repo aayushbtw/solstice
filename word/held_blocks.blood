@@ -2,6 +2,8 @@ namespace solstice.word
 
 const IMAGE_ENDINGS: Vec<str> = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".ico"]
 const IMAGE_TYPES: Vec<str> = ["image", "picture", "img", "photo", "figure"]
+const BLOCK_TYPES: Vec<str> = ["table", "list", "quote", "contents"]
+const PATH_NAMES: Vec<str> = ["path", "src", "image", "url", "file"]
 /// Stands for the character beside the first or the last word of a text.
 const NO_NEIGHBOUR: std.text.Char = '\n'
 const NO_NEIGHBOURS: (std.text.Char, std.text.Char) = (NO_NEIGHBOUR, NO_NEIGHBOUR)
@@ -63,20 +65,17 @@ priv fn markdown_image(path: str, alt: str, title: str) -> HeldBlock {
 /// The kind of block that an object among text is, or `.None` for a span. Code on one line is more likely a style.
 priv fn held_block(d: solstice.Description, v: solstice.Value) -> Option<str> {
     if !(d.kind(v) is .Object) { return .None }
-    let names: Vec<str> = []
+    let fields = [(name_of(d, field).lower(), field) for field in d.children(v)]
     let word = ""
-    let has_lines = false
-    for field in d.children(v) {
-        let name = name_of(d, field).lower()
-        if name == "type" { word = (d.string(field) ?? "").lower() }
-        has_lines = has_lines || (d.string(field) ?? "").contains("\n")
-        names.push(name)
+    for (name, field) in fields { if name == "type" { word = (d.string(field) ?? "").lower() } }
+    if word != "" {
+        if IMAGE_TYPES.contains(word) { return .Some("image") }
+        let is_block = BLOCK_TYPES.contains(word) || word == "code" && fields.any({ f => (d.string(f.1) ?? "").contains("\n") })
+        return if is_block { .Some(word) } else { .None }
     }
-    if IMAGE_TYPES.contains(word) { return .Some("image") }
-    if ["table", "list", "quote", "contents"].any({ kind => kind == word }) || word == "code" && has_lines { return .Some(word) }
     // Other data can have a "path" too, such as a list of files, so without a type only the path of an image counts.
-    let has_image = d.children(v).any({ field => ["path", "src", "image", "url", "file"].any({ name => name == name_of(d, field).lower() }) && is_image_path(d.string(field) ?? "", true) })
-    if !names.contains("text") && word == "" && has_image { .Some("image") } else { .None }
+    let has_image = !fields.any({ f => f.0 == "text" }) && fields.any({ f => PATH_NAMES.contains(f.0) && is_image_path(d.string(f.1) ?? "", true) })
+    if has_image { .Some("image") } else { .None }
 }
 
 /// The items of `v`, with those of the lists in it. A single value is its own item.
@@ -187,7 +186,7 @@ priv struct Written { before: str = "", after: str = "", is_sealed: bool = false
 /// `items` as pieces that keep the JSON they are written in. Strings with Markdown images are corrected where the text can be split.
 priv fn copied_pieces(d: solstice.Description, items: Vec<solstice.Value>, rule: TextRule, mut lost: Vec<Lost>) -> Vec<Chunk> {
     let all: Vec<Chunk> = []
-    let hints = span_shape().hints
+    let hints = SPAN_SHAPE.hints
     for item in items {
         let piece = Chunk { at: item, span: Span { text: "" }, plain: false }
         if held_block(d, item) is .Some(kind) {

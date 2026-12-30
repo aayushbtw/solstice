@@ -126,6 +126,8 @@ priv fn all_hints(groups: Vec<Vec<solstice.Hint>>) -> Vec<solstice.Hint> {
     all
 }
 
+const SPAN_SHAPE: solstice.Shape = span_shape()
+
 priv fn span_shape() -> solstice.Shape {
     solstice.Shape {
         name: "span",
@@ -150,7 +152,7 @@ priv fn span_shape() -> solstice.Shape {
 /// The hints for an item that is a footnote in the field `name`. The others say where its styles and its link belong.
 priv fn note_shape(name: str, moved_styles: str, moved_link: str) -> solstice.Shape {
     let names = STYLES.clone()
-    for hint in span_shape().hints { if names.contains(hint.instead) { names.push(hint.name.clone()) } }
+    for hint in SPAN_SHAPE.hints { if names.contains(hint.instead) { names.push(hint.name.clone()) } }
     solstice.Shape {
         name: "footnote",
         fields: [field(name, "\"Measured at low tide.\"", true)],
@@ -1749,13 +1751,13 @@ priv fn read_note(mut d: solstice.Description, item: solstice.Value, at: solstic
     let moved: Option<str> = .None
     for inline in read_inline(mut d, at, footnote_rule()) { if inline is .Span(span) { note.push(span.clone()) } }
     if words.is_empty() {
-        if d.count() == count { moved = styled_note(d, item, note, span_shape().hints) }
+        if d.count() == count { moved = styled_note(d, item, note, SPAN_SHAPE.hints) }
         let put = "Put it on the words of the note, such as"
         let name = if rule.footnotes { "footnote" } else { name_of(d, at) }
         let shape = note_shape(name, "$put ${moved ?? "{\"footnote\": [{\"text\": \"Measured at low tide.\", \"bold\": true}]}"}.", "$put ${moved ?? LINKED_NOTE}.")
         let worded: Vec<solstice.Hint> = []
         for field in d.children(item) {
-            let style = known_name(d, field, span_shape().hints)
+            let style = known_name(d, field, SPAN_SHAPE.hints)
             if !STYLES.contains(style) { continue }
             let .Some(text) = style_words(d, field, style) else { continue }
             worded.append_move(advised([name_of(d, field)], "${beside_fix(d, [Words { at: field, name: style.clone(), text }], "before")} If it is not text to print, write \"$style\": true on the words of the note."))
@@ -1827,7 +1829,7 @@ priv fn raw_words(d: solstice.Description, v: solstice.Value) -> str { d.string(
 priv fn read_span(mut d: solstice.Description, v: solstice.Value, before: std.text.Char, rule: TextRule) -> Option<Vec<Chunk>> {
     if held_block(d, v) is .Some(_) { return .None }
     if is_break(d, v) { return .Some([Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }]) }
-    let hints = all_hints([rule.span_hints.clone(), span_shape().hints])
+    let hints = all_hints([rule.span_hints.clone(), SPAN_SHAPE.hints])
     let count = d.count()
     if page_field_in(d, v, hints) is .Some(at) { return read_page_field(mut d, v, at, rule) }
     if misplaced(d, v, hints) is .Some(m) {
@@ -1837,7 +1839,7 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, before: std.te
     if note_field(d, v, hints) is .Some(at) { return .Some(read_note(mut d, v, at, [], count, before, rule)) }
     let link_names: Vec<str> = if rule.links { ["link"] } else { names_like(d, v, LINK_NAMES) }
     let note_names: Vec<str> = if rule.footnotes { ["footnote"] } else { names_like(d, v, NOTE_NAMES) }
-    let shape = solstice.Shape { hints: all_hints([other_links(d, v, hints), hints]), ..span_shape() }
+    let shape = solstice.Shape { hints: all_hints([other_links(d, v, hints), hints]), ..SPAN_SHAPE }
     if repeated_link(d, v, rule) is .Some((fix, is_only)) {
         for field in mut shape.fields { if field.name == "link" { field.apart = fix.clone() } }
         if is_only { link_names = [] }
@@ -1914,7 +1916,7 @@ priv fn one_text(d: solstice.Description, v: solstice.Value) -> str {
     if d.string(v) is .Some(text) { return text.replace("\r\n", "\n").replace("\n", " ") }
     if is_break(d, v) { return " " }
     if !(d.kind(v) is .Array | .Object) { return d.raw(v).to_owned() }
-    let hints = span_shape().hints
+    let hints = SPAN_SHAPE.hints
     let parts: Vec<(str, str)> = []
     for child in d.children(v) {
         let name = if d.kind(v) is .Array { "" } else { known_name(d, child, hints) }

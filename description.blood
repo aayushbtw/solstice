@@ -254,8 +254,18 @@ priv fn shown(json: str, is_cut: bool) -> str {
     out
 }
 
+/// Whether `shown` prints `json` as it is. Most names are, and each is asked for many times.
+priv fn is_plain(json: str) -> bool {
+    for at in 0..json.len() {
+        let b = json.byte(at)
+        if b < ' ' || b > '~' || b == '\\' { return false }
+    }
+    true
+}
+
 /// The first `limit` characters of `json` as `shown` prints it, and whether there is more.
 pub fn shown_part(json: str, limit: u64) -> (str, bool) {
+    if json.len() <= limit && is_plain(json) { return (json.clone(), false) }
     let out = ""
     let at: u64 = 0
     let count: u64 = 0
