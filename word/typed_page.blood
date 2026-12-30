@@ -183,6 +183,12 @@ priv fn is_separator(text: str, t: PageToken) -> bool {
 /// Whether the digits that end at `to` start a range, such as "3-5".
 priv fn is_range(text: str, to: u64) -> bool { is_one_of(char_at(text, to), DASHES) && is_digit_at(text, to + text.decode_char(to).len) }
 
+/// Whether the letter `number` belongs to a name, as in "P. N. Sharma" and "P. X Li".
+priv fn is_initial(text: str, number: TypedPart) -> bool {
+    let next = next_token(text, number.to)
+    std.text.is_alphabetic(char_at(text, number.from)) && (char_at(text, number.to) == '.' || next.kind is .Word && divider_at(text, next) is .None)
+}
+
 priv fn typed_at(text: str, t: PageToken, before: PageToken) -> Vec<TypedPart> {
     if t.kind is .Field | .Span { return [] }
     if before.kind is .Field && divider_at(text, t) is .Some(divider) {
@@ -192,6 +198,7 @@ priv fn typed_at(text: str, t: PageToken, before: PageToken) -> Vec<TypedPart> {
     }
     if known_at(text, t, .None) is .Some(part) { return [part] }
     if after_page_word(text, t) is .Some(first) && page_number_at(text, first) is .Some(number) {
+        if t.is_word(text, ["p"]) && is_initial(text, number) { return [] }
         let is_digits = is_digit_at(text, number.from)
         if is_digits && is_range(text, number.to) { return [] }
         let .Some(divider) = divider_at(text, next_token(text, number.to)) else { return [number] }

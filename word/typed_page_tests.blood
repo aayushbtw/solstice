@@ -15,6 +15,8 @@ test "a typed page number is refused, and the fix keeps the other words" {
         (r#""Page no. 4/N""#, "[\"Page no. \", $NUMBER, \"/\", $COUNT]", r#"[{"text": "Page no. 4/N"}]"#),
         (r#""PAGE1 / 3""#, "[\"PAGE\", $NUMBER, \" / \", $COUNT]", r#"[{"text": "PAGE1 / 3"}]"#),
         (r#""p. 3""#, "[\"p. \", $NUMBER]", r#"[{"text": "p. 3"}]"#),
+        (r#""p. X of Y""#, "[\"p. \", $NUMBER, \" of \", $COUNT]", r#"[{"text": "p. X of Y"}]"#),
+        (r#""p. N | May""#, "[\"p. \", $NUMBER, \" | May\"]", r#"[{"text": "p. N | May"}]"#),
         (r#""Pg 2""#, "[\"Pg \", $NUMBER]", r#"[{"text": "Pg 2"}]"#),
         (r#""Süd pg. 2 | May""#, "[\"Süd pg. \", $NUMBER, \" | May\"]", r#"[{"text": "Süd pg. 2 | May"}]"#),
         (r#"["Page ", "1"]"#, "[\"Page \", $NUMBER]", r#"["Page ", {"text": "1"}]"#),
@@ -98,7 +100,7 @@ test "the message names the typed part" {
 test "text that is no page number is accepted" {
     for text in [
         "Landing page notes", "Homepage 2", "Stage 2", "Form 3 of 7", "Part 1 of 3", "2026", "24/7 support", "Rev 3", "Version 2.1", "{draft}", "PAGE LAYOUT GUIDE", "Seite 1 von 3",
-        "Pages of history", "page no. of gate", "page 1st", "x of y", "P3", "1st of 3", "2.1 of 3", "2025/2026", "- draft -", "[page", "{pages of history}", "12 May", "50% of 3", "PAGE",
+        "Pages of history", "page no. of gate", "page 1st", "x of y", "P3", "1st of 3", "2.1 of 3", "2025/2026", "- draft -", "[page", "{pages of history}", "12 May", "50% of 3", "PAGE", "P. N. Sharma", "P.N. Rao", "P. X Li", "Prepared by P. Y. Chen",
         "101", "- 101 -", "12/05", "05/26", "24/7", "3/0", "pp. 12", "pp. 12-20", "p. 12-20", "pages 3-5", "pages 3–5 of 7", "See page 4 of the handbook", "See page 4 out of the box", "Yellow Pages 2026", "Page #2026", "Pages: 2026",
         "Act No. 7 of 2026", "Act No. 7 of 26", "Regulation (EU) 12 of 2024", "Copy #1 of 3", "2 of 3 walls", "1 of 3 of 5", "1 out of 3 walls", "1 of 1000", "Page {}", "Landing page [see the map]", "Page number of copies",
         "R&P", "R&N of 3", "& P", "&Page", "&p", "Page XXXX", "Page XY", "Page _", "May 2026 / 12", "#total #4", "{n} of {m}", "XX of XX", "%d of %d",
