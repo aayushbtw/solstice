@@ -489,6 +489,7 @@ test "each piece lists the formulas of its own rows, and they count towards the 
             std.r#test.assert_eq_str("$limit from $from", std.text.join(formula_lines_of(out), "\n"), "<!-- formulas: array A1:A12${if from == 1 { " =ROW(A1:A12)" } else { "" }}; B$from${if last == from { "" } else { ":B$last" }} =$$A$from*2; C$from${if last == from { "" } else { ":C$last" }} =$$A$from$long -->")
             from = last + 1
         }
+        std.r#test.assert_msg(from == 13, "$limit ends at $from")
     }
 }
 
