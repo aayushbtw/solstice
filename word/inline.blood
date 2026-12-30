@@ -386,6 +386,19 @@ priv fn code_names(all: Vec<str>) -> str {
     if names.is_empty() { "" } else { " To show the name of the language, put it in a paragraph block${if shown is .Some(json) { ": $json" } else { " before the code" }}." }
 }
 
+/// The length of the last three or more backticks in `line`, when they have no partner in it. They can open code in the middle of a line too.
+priv fn unpaired_run(line: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    if !line.contains("```") { return last }
+    let at: u64 = 0
+    while at < line.len() {
+        let len = if line.byte(at) == '`' { run_length(line, at) } else { 0 }
+        if len >= 3 { last = if last is .None { .Some(len) } else { .None } }
+        at += std.num.max(len, 1)
+    }
+    last
+}
+
 /// Code in a quote that has no end yet: the marks before the line that opens it, and the length of its backticks.
 @derive(Copy)
 priv struct OpenCode { marks: u64, len: u64 }
@@ -403,7 +416,7 @@ priv fn unquoted_lines(text: str, started: bool, alone: bool, mut open: Option<O
         if is_start && marks < limit && words.trim() == ">" { words = "" }
         let fence = words.trim()
         let len = if fence.starts_with("```") { run_length(fence, 0) } else { 0 }
-        if open is .Some(code) { if len >= code.len && len == fence.len() { open = .None } } else if is_start && len > 0 && !fence[len..].contains("`") { open = .Some(OpenCode { marks, len }) }
+        if open is .Some(code) { if len >= code.len && len == fence.len() { open = .None } } else if unpaired_run(words) is .Some(run) { open = .Some(OpenCode { marks, len: run }) }
         is_start = true
         if !alone || has_words(words) { lines.push(words) }
     }
@@ -1881,6 +1894,7 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     let count = d.count()
     let pieces: Vec<Chunk> = []
     if kind is .Object { read_pieces(mut d, v, TextRule { unlisted: true, ..rule.clone() }, mut pieces) } else { read_pieces(mut d, v, rule, mut pieces) }
+    let is_misread = d.count() > count
     let bare = bare_links([p.span.clone() for p in pieces])
     for i in 0..pieces.len() {
         if !bare[i] || i > 0 && pieces[i - 1].span.link == pieces[i].span.link { continue }
@@ -1898,6 +1912,8 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         let is_alone = is_one_string || !(kind is .Array | .Object)
         let has_fields = rule.fields && d.raw(v).len() <= 4 * MAX_FIXED
         let are_plain = rule.item && d.is_item(v) && pieces.all({ p => p.plain })
+        // An item that cannot be read hides where code starts and ends, so the marks of the quote wait for the next build.
+        let waits = rule.quote && is_misread && pieces.any({ p => p.span.text.contains("```") })
         let open: Option<OpenCode> = .None
         for i in 0..pieces.len() {
             let spot = Spot { piece: pieces[i].clone(), line, open, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v), before: if has_fields { whole_text([p.clone() for p in pieces[..i]]) } else { "" }, beyond: if has_fields { whole_text([p.clone() for p in pieces[i + 1..]]) } else { "" } }
@@ -1910,7 +1926,7 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
             if spot.is_joined && found.is_empty() { refuse_joined(mut d, pieces[i - 1].span.text, pieces[i], are_plain) }
             // The fix for the marks of an item or a quote takes its empty lines out too.
             let is_covered = is_alone && (rule.item || rule.quote) && found.any({ f => f is .Mark(_, _) })
-            for flaw in found { if !(bare[i] && flaw is .Empty) && !(is_covered && flaw is .EmptyLine) { spot.report(mut d, flaw, rule) } }
+            for flaw in found { if !(bare[i] && flaw is .Empty) && !(is_covered && flaw is .EmptyLine) && !(waits && flaw is .Mark(_, _)) { spot.report(mut d, flaw, rule) } }
             if spot.piece.is_break && found.is_empty() {
                 d.mistake(spot.piece.at, .BadValue, "This item stands for a line break, but it holds no text.", if rule.line_breaks { "Write \\n in the text in its place." } else { "Write a space in the text in its place." })
             }

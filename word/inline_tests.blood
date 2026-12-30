@@ -981,14 +981,23 @@ test "code that runs over several strings is one block" {
     std.r#test.assert_eq("one block", d.mistakes()[0].fix.contains("{\"type\": \"code\", \"text\": \"sort names.txt\\n> sorted.txt\"}"), true)
 }
 
-test "a wrong item beside quoted code does not change the code" {
+test "a wrong item beside quoted code is the only mistake, because the code comes in the next build" {
     let d = solstice.Description.parse("$BEFORE{\"type\": \"quote\", \"text\": [\"> ```\\n\", \"> sort names.txt\\n\", \"> > sorted.txt\\n\", \"> ```\\n\", 5]}]}")?
     read_without_images(mut d)
-    std.r#test.assert_eq("the redirect stays", d.mistakes().any({ m => m.at == "content[0].text[2]" && m.fix.contains("> sorted.txt\\n") }), true)
+    std.r#test.assert_eq("mistakes", d.mistakes().len(), 1)
+    std.r#test.assert_eq_str("the number", d.mistakes()[0].at, "content[0].text[4]")
 }
 
 test "backticks inside a sentence that runs over several strings are text" {
     let d = solstice.Description.parse("$BEFORE{\"type\": \"paragraph\", \"text\": [\"Open the code with \", \"```\", \" and close it with \", \"```\", \".\"]}]}")?
     read_without_images(mut d)
     std.r#test.assert_eq("mistakes", d.mistakes().len(), 0)
+}
+
+test "quoted code that opens in the middle of a line keeps its marks" {
+    for text in ["[{\"text\": \"Run: \", \"bold\": true}, \"```\\nsort names.txt\\n> sorted.txt\\n```\"]", "[\"Ann:\\n\", null, \"```\\nsort names.txt\\n> sorted.txt\\n```\"]", "\"Run: ```\\nsort names.txt\\n> sorted.txt\\n```\""] {
+        let d = solstice.Description.parse("$BEFORE{\"type\": \"quote\", \"text\": $text}]}")?
+        read_without_images(mut d)
+        std.r#test.assert_eq_str(text, std.text.join([m.fix.clone() for m in d.mistakes() if m.fix.contains("sorted.txt") && !m.fix.contains("> sorted.txt")], "\n"), "")
+    }
 }
