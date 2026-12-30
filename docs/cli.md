@@ -84,7 +84,7 @@ For headers and footers of Word files:
 
 For footnotes, endnotes, and comments of Word files:
 
-- The marks `[^1]` for footnotes and `[^e1]` for endnotes count through the whole file, so each one is unique. When Word shows other numbers, a remark says how, such as `Word restarts the numbers on each page` or `Word shows i, ii, iii`. A mark that the author typed is the label of the note. When that mark is a symbol without text, the remark is `Word shows a mark of its own`.
+- The marks `[^1]` for footnotes and `[^e1]` for endnotes count through the whole file, so each one is unique. When Word shows other numbers, a remark says how, such as `Word restarts the numbers on each page` or `Word shows i, ii, iii`. A mark that the author typed is the label of the note. When that mark is a symbol without text, the remark is `Word shows a mark of its own`. Such a note takes a number here but not in Word, so the numbers after it can differ.
 - A note starts with its mark, as in `[^1]: Measured at low tide. <!-- footnotes.p3 -->`. Every paragraph of the note starts with the same mark. A note that holds only tables starts with a line that has the mark and no place.
 - A comment gives the place it is on, its author and date, and the words it is about, as in `<!-- comment on p12 by Ana, 2026-05-02, on "low tide": Which day? -->`. When these words are cut after 200 characters, it says `on text that starts with`. Replies follow their comment, and `resolved` means that the comment is marked as done.
 - When several paragraphs refer to one note, it prints after the first. A note or comment that belongs to another one follows that one.
