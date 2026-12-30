@@ -2,7 +2,10 @@ namespace solstice
 
 priv fn write_heading(mut w: WordWriter, block: solstice.word.HeadingBlock) fails { Refused } {
     open_paragraph(mut w, .Some("Heading${block.level}"))?
+    let number = w.counts.headings + 1
+    if block.id.is_some() { leaf(mut w.x, "w:bookmarkStart", [("w:id", "$number"), ("w:name", bookmark_name(number))])? }
     write_runs(mut w, block.text)?
+    if block.id.is_some() { leaf(mut w.x, "w:bookmarkEnd", [("w:id", "$number")])? }
     close_element(mut w.x)
     w.counts.headings += 1
 }

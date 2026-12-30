@@ -1,0 +1,235 @@
+namespace solstice.word
+
+/// The longest address that Word takes, in characters.
+const MAX_ADDRESS: u64 = 2_083
+/// The longest part between two dots of a website name, in characters.
+const MAX_LABEL: u64 = 63
+const SCHEMES: Vec<str> = ["https", "http", "mailto"]
+const FILE_ENDINGS: Vec<str> = ["html", "htm", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "txt", "csv", "json", "xml", "zip", "md", "py", "js", "ts", "php", "rst", "docm", "xlsm", "pptm", "odt", "ods", "odp", "rtf", "epub", "yaml", "yml", "toml", "log"]
+const LINE_ENDS: str = "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}"
+
+/// The heading id that `text` stands for, which is `text` itself when that is a good id, and "" when nothing is left of it.
+priv fn id_of(text: str) -> str {
+    let out = ""
+    let is_gap = false
+    for c in text[std.text.find_byte_from(text, 0, { c => c != '#' }) ?? text.len()..].chars() {
+        if std.text.is_alphanumeric(c) || c == '-' || c == '_' {
+            if is_gap && out != "" && c != '-' && !out.ends_with("-") { out.push("-") }
+            out.push_char(c)
+            is_gap = false
+        } else {
+            is_gap = true
+        }
+    }
+    out
+}
+
+/// The scheme in small letters, and what follows its colon.
+priv fn scheme_of(text: str) -> Option<(str, str)> {
+    let colon = std.bytes.find_byte_opt(text, ':')?
+    let name: view str = text[..colon]
+    if name == "" || !std.text.is_ascii_alpha(name.byte(0)) || !all_bytes(name, { c => std.text.is_ascii_alnum(c) || c == '+' || c == '-' || c == '.' }) { return .None }
+    .Some((name.lower(), text[colon + 1..].clone()))
+}
+
+priv fn is_visible(c: std.text.Char) -> bool { is_shown(c) && !solstice.is_hidden(c) }
+
+/// The text without spaces and invisible characters at its ends.
+priv fn clean_ends(text: str) -> str {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && !is_visible(char_at(text, from)) { from += text.decode_char(from).len }
+    while to > from && !is_visible(char_before(text, to)) { to = text.floor_char_boundary(to - 1) }
+    text[from..to].clone()
+}
+
+/// The text without invisible characters, without its line breaks and the spaces around them, and without spaces at its ends.
+priv fn joined(text: str) -> str {
+    let out = ""
+    let gap = ""
+    let is_broken = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) {
+            gap.push_char(c)
+            is_broken = is_broken || is_one_of(c, LINE_ENDS)
+        } else if is_visible(c) {
+            if out != "" && !is_broken { out.push(gap) }
+            gap.clear()
+            is_broken = false
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// `part` with the characters that an address cannot hold percent-encoded, and what is wrong with the first of them.
+priv fn encoded(part: str, max_signs: u64) -> (str, Option<str>) {
+    let out = ""
+    let fault: Option<str> = .None
+    let signs: u64 = 0
+    let at: u64 = 0
+    while at < part.len() {
+        let c = part.decode_char(at).c
+        let next = at + part.decode_char(at).len
+        if c == '#' { signs += 1 }
+        let is_code = c == '%' && at + 2 < part.len() && std.text.is_ascii_hexdigit(part.byte(at + 1)) && std.text.is_ascii_hexdigit(part.byte(at + 2))
+        let is_right = if c >= 0x80 { is_visible(c) } else { c == '#' && signs <= max_signs || is_code || std.text.is_ascii_alnum(part.byte(at)) || is_one_of(c, "-._~!$&'()*+,;=:@/?") }
+        if is_right {
+            out.push(part[at..next])
+        } else {
+            for i in at..next {
+                out.push("%")
+                out.push_hex_u64_upper(part.byte(i).to_u64(), 2)
+            }
+            if fault is .None {
+                fault = .Some(match c {
+                    '%' => "it has a % without two hex digits after it",
+                    '#' if max_signs > 0 => "it has more than one #",
+                    _ if std.text.is_whitespace(c) => "it holds a space",
+                    _ if !is_visible(c) => "it holds an invisible character",
+                    _ => "it holds ${solstice.quoted(part[at..next])}",
+                })
+            }
+        }
+        at = next
+    }
+    (out, fault)
+}
+
+priv fn is_host(host: str) -> bool {
+    let name = std.text.strip_suffix(host, ".") ?? host.clone()
+    let labels = name.split(".")
+    for label in labels {
+        if label == "" || label.starts_with("-") || label.ends_with("-") || std.text.char_count(label) > MAX_LABEL { return false }
+        for c in label.chars() { if !(if c >= 0x80 { is_visible(c) } else { std.text.is_alphanumeric(c) || c == '-' || c == '_' }) { return false } }
+    }
+    !all_bytes(labels[labels.len() - 1], { c => std.text.is_ascii_digit(c) }) || (try std.sys.Ipv4Addr.parse(name)).is_ok()
+}
+
+/// `rest` without its slashes, split where the path, query or fragment starts.
+priv fn split_web(rest: str) -> (str, str) {
+    let end = std.text.find_byte_from(rest, 0, { c => c == '/' || c == '?' || c == '#' }) ?? rest.len()
+    (rest[..end].clone(), rest[end..].clone())
+}
+
+priv fn place_fault(place: str) -> Option<str> {
+    let (user, server) = if std.bytes.rfind_byte(place, '@') is .Some(at) { (place[..at].clone(), place[at + 1..].clone()) } else { ("", place.clone()) }
+    if server == "" { return .Some("it names no website") }
+    if encoded(user, 0).1 is .Some(fault) { return .Some(fault) }
+    let (host, port) = (server.clone(), "")
+    if server.starts_with("[") {
+        let end = std.bytes.find_byte_opt(server, ']') ?? 0
+        if end == 0 || !(try std.sys.Ipv6Addr.parse(server[1..end])).is_ok() { return .Some("its website name is badly formed") }
+        host = "ipv6"
+        port = server[end + 1..].clone()
+    } else if std.bytes.find_byte_opt(server, ':') is .Some(at) {
+        host = server[..at].clone()
+        port = server[at..].clone()
+    }
+    if user.contains("@") || !is_host(host) || port != "" && !port.starts_with(":") { return .Some("its website name is badly formed") }
+    if port == "" { return .None }
+    let number: u64 = if all_bytes(port[1..], { c => std.text.is_ascii_digit(c) }) { std.num.parse_u64(port[1..]) ?? 0 } else { 0 }
+    if number >= 1 && number <= 65_535 { .None } else { .Some("its port is not a number from 1 to 65535") }
+}
+
+priv fn mail_fault(rest: str) -> Option<str> {
+    let end = std.bytes.find_byte_opt(rest, '?') ?? rest.len()
+    if encoded(rest[..end], 0).1 is .Some(fault) { return .Some(fault) }
+    if end + 1 < rest.len() {
+        if encoded(rest[end + 1..], 0).1 is .Some(fault) { return .Some(fault) }
+        if end == 0 { return .None }
+    }
+    let addresses: str = rest[..end].clone()
+    for address in addresses.split(",") {
+        let parts = address.split("@")
+        if address.starts_with("/") { return .Some("a mail address cannot start with /") }
+        if parts.len() != 2 || parts[0] == "" || !is_host(parts[1]) { return .Some("it holds no mail address such as office@example.com") }
+    }
+    .None
+}
+
+priv fn address_fault(text: str) -> Option<str> {
+    if text.len() > MAX_ADDRESS && std.text.char_count(text) > MAX_ADDRESS { return .Some("it has more than 2,083 characters") }
+    let (scheme, rest) = scheme_of(text) ?? ("", "")
+    if scheme == "mailto" { return mail_fault(rest) }
+    if scheme != "http" && scheme != "https" { return .Some("it has no \"https://\"") }
+    if !rest.starts_with("//") { return .Some("it lacks // after \"$scheme:\"") }
+    let (place, path) = split_web(rest[2..])
+    for c in place.chars() { if !is_visible(c) { return encoded(place, 0).1 } }
+    if place_fault(place) is .Some(fault) { return .Some(fault) }
+    encoded(path, 1).1
+}
+
+priv fn is_address(text: str) -> bool { address_fault(text) is .None }
+
+/// Whether text without a scheme starts with the name of a website.
+priv fn has_host(text: str) -> bool {
+    let place = split_web(text).0
+    let host = if std.bytes.find_byte_opt(place, ':') is .Some(at) { place[..at].clone() } else { place.clone() }
+    if host.lower() == "localhost" || (try std.sys.Ipv4Addr.parse(host)).is_ok() { return true }
+    let labels = (std.text.strip_suffix(host, ".") ?? host.clone()).split(".")
+    let last = labels[labels.len() - 1].lower()
+    labels.len() > 1 && !place.contains("@") && last.len() > 1 && std.text.is_alphabetic(char_at(last, 0)) && (labels[0].lower() == "www" || !FILE_ENDINGS.contains(last))
+}
+
+priv fn web_address(scheme: str, rest: str) -> str {
+    let from = std.text.find_byte_from(rest, 0, { c => c != '/' }) ?? rest.len()
+    let (place, path) = split_web(clean_ends(rest[from..]))
+    "$scheme://$place${encoded(path, 1).0}"
+}
+
+priv fn mail_address(rest: str) -> str {
+    let end = std.bytes.find_byte_opt(rest, '?') ?? rest.len()
+    let query = if end < rest.len() { "?${encoded(rest[end + 1..], 0).0}" } else { "" }
+    let addresses: str = rest[..end].clone()
+    "mailto:${std.text.join([encoded_mail(clean_ends(address)) for address in addresses.split(",")], ",")}$query"
+}
+
+// The part after the @ stays as it is, because encoding cannot make a website name valid.
+priv fn encoded_mail(address: str) -> str {
+    let at = std.bytes.rfind_byte(address, '@') ?? address.len()
+    let from = std.text.find_byte_from(address[..at], 0, { c => c != '/' && c != ' ' }) ?? at
+    "${encoded(address[from..at], 0).0}${address[at..]}"
+}
+
+/// Whether a line after the first one looks like the start of another address, and not like the rest of a wrapped one.
+priv fn holds_several(text: str) -> bool {
+    let lines: Vec<str> = [""]
+    for c in text.chars() { if is_one_of(c, LINE_ENDS) { lines.push("") } else { lines[lines.len() - 1].push_char(c) } }
+    let before = ""
+    for written in lines {
+        let line = clean_ends(written)
+        if line == "" { continue }
+        let is_open = before == "" || [":", "//", "@"].any({ end => before.ends_with(end) })
+        let is_bare = (has_host(line) || line.contains("@") && !line.starts_with("@")) && ![".", "-", "=", ","].any({ end => before.ends_with(end) })
+        if !is_open && (line.starts_with("#") || scheme_of(line).is_some() || is_bare) { return true }
+        before = line
+    }
+    false
+}
+
+/// The good address that `text` stands for, or `.None` when that would be a guess.
+priv fn corrected_address(text: str) -> Option<str> {
+    if holds_several(text) { return .None }
+    let clean = joined(text)
+    if clean.starts_with("<") && clean.ends_with(">") { clean = clean_ends(clean[1..clean.len() - 1]) }
+    let (scheme, rest) = scheme_of(clean) ?? ("", "")
+    let near = if scheme == "" { [] } else { solstice.closest(scheme, SCHEMES) }
+    let address = if clean.starts_with("//") {
+        web_address("https", clean)
+    } else if has_host(clean) {
+        web_address("https", clean)
+    } else if near.len() == 1 {
+        if near[0] == "mailto" { mail_address(rest) } else { web_address(near[0], rest) }
+    } else if scheme == "" && clean.contains("@") {
+        mail_address(clean)
+    } else {
+        return .None
+    }
+    if is_address(address) { .Some(address) } else { .None }
+}
+
+priv fn other_scheme(text: str) -> Option<str> {
+    let (scheme, _) = scheme_of(clean_ends(text))?
+    if SCHEMES.contains(scheme) || scheme == "localhost" || scheme.contains(".") { .None } else { .Some(scheme) }
+}

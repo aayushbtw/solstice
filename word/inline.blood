@@ -3,17 +3,30 @@ namespace solstice.word
 const MAX_FIXED: u64 = 2_000
 const MAX_FIXED_PART: u64 = 200
 const MAX_FIXES: u64 = 40_000
-const MAX_ADDRESS: u64 = 2_000
+const MAX_IDS: u64 = 20
+const MAX_COMPARED: u64 = 1_000
+/// A shorter id is one slip away from most other short ids.
+const MIN_COMPARED: u64 = 3
+const MAX_DOUBLED: u64 = 1_099_511_627_776
 const BREAKS: Vec<str> = ["hardbreak", "break", "br", "linebreak"]
 const STYLES: Vec<str> = ["bold", "italic", "strike", "code", "superscript", "subscript"]
 const NO_WORDS: Vec<str> = ["yes", "no", "on", "off", "y", "n", "0", "1", "none", "normal"]
 const QUOTE_PAIRS: Vec<(str, str)> = [("\"", "\""), ("'", "'"), ("“", "”"), ("„", "“"), ("”", "”"), ("‘", "’"), ("‚", "‘"), ("’", "’"), ("«", "»"), ("»", "«"), ("‹", "›"), ("›", "‹"), ("「", "」")]
 const QUOTE: str = "{\"type\": \"quote\", \"text\": \"The north wall is dry.\"}"
 const SPACED: str = "Put a space between them if they are separate words."
+const LINK_FORMS: str = "Write a web address such as \"https://example.com\", a mail address such as \"mailto:office@example.com\", or \"#\" and the id of a heading, such as \"#findings\"."
+const LINKED_NOTE: str = "{\"footnote\": [{\"text\": \"Measured at low tide.\", \"link\": \"https://example.com\"}]}"
+const LINKED_SPAN: str = "{\"text\": \"the standard\", \"link\": \"https://example.com\"}"
+const SAME_LINK: str = ", with the same words and the same address"
+const NOTED_TEXT: str = "[\"The north wall is dry.\", {\"footnote\": \"Measured at low tide.\"}]"
 const LOOKS: str = "Leave the looks to the theme. Write \"theme\" and \"accent\" at the top level to choose them."
 
 @derive(Copy, Eq)
 pub enum Script { Baseline, Superscript, Subscript }
+
+/// `Web` holds a whole http, https or mailto address, and `Heading` the id of a heading without its "#".
+@derive(Eq)
+pub enum Link { Web(str), Heading(str) }
 
 /// `text` holds a line break as "\n".
 @derive(Eq)
@@ -24,10 +37,14 @@ pub struct Span {
     pub strike: bool = false
     pub code: bool = false
     pub script: Script = .Baseline
+    pub link: Option<Link> = .None
 }
 
 @derive(Eq)
-pub enum Inline { Span(Span) }
+pub enum Inline {
+    Span(Span)
+    Footnote(Vec<Span>)
+}
 
 /// What the text in one place may hold. `example` is valid text as JSON text.
 pub struct TextRule {
@@ -42,6 +59,8 @@ pub struct TextRule {
     pub line_marks: bool = false
     /// Whether `""` is right here.
     pub allows_empty: bool = false
+    pub links: bool = false
+    pub footnotes: bool = false
     /// True for a paragraph block, so that a fix may write several blocks in its place.
     pub splits: bool = false
     /// True for a list item, where the list draws the marks and a typed number is refused too.
@@ -50,7 +69,11 @@ pub struct TextRule {
     pub after: Vec<Rank> = []
     /// Advice for wrong fields of a span in this place. It comes before the advice for every span.
     pub span_hints: Vec<solstice.Hint> = []
+    /// Set by `read_text` for one object without a list around it, so that a fix with several items writes the list too.
+    pub unlisted: bool = false
 }
+
+priv fn TextRule.placed(r: TextRule, items: str) -> str { if r.unlisted { "[$items]" } else { items.clone() } }
 
 /// A heading written at `signs` that stands at `level`.
 @derive(Copy)
@@ -62,12 +85,15 @@ priv fn heading_rule() -> TextRule {
 
 priv fn paragraph_rule(after: Vec<Rank>) -> TextRule {
     TextRule {
-        noun: "paragraph", example: "\"The north wall is dry.\"", line_breaks: true, line_marks: true, splits: true, after: after.clone(),
+        noun: "paragraph", example: "\"The north wall is dry.\"", line_breaks: true, line_marks: true, links: true, footnotes: true, splits: true, after: after.clone(),
         empty: "The theme sets the space between blocks, so leave out this block. If it should say something, write its text.",
     }
 }
 
-priv fn quote_rule() -> TextRule { TextRule { noun: "quote", example: "\"The north wall is dry.\"", empty: "Write the words of the quote, or leave out this block.", line_breaks: true } }
+priv fn quote_rule() -> TextRule { TextRule { noun: "quote", example: "\"The north wall is dry.\"", empty: "Write the words of the quote, or leave out this block.", line_breaks: true, links: true, footnotes: true } }
+priv fn footnote_rule() -> TextRule {
+    TextRule { noun: "footnote", example: "\"Measured at low tide.\"", empty: "Write the words of the note. If there is no note here, take its item out of the list.", line_breaks: true, links: true }
+}
 
 priv fn field(name: str, example: str, required: bool) -> solstice.Field { solstice.Field { name: name.clone(), example: example.clone(), required } }
 
@@ -89,22 +115,40 @@ priv fn span_shape() -> solstice.Shape {
         fields: [
             field("text", "\"unsafe\"", true), field("bold", "true", false), field("italic", "true", false), field("strike", "true", false),
             field("superscript", "true", false), field("subscript", "true", false), field("code", "true", false),
+            field("link", "\"https://example.com\"", false), field("footnote", "\"Measured at low tide.\"", false),
         ],
-        whole: r#"{"text": "unsafe", "bold": true, "italic": true, "strike": true, "superscript": true, "code": true}"#,
+        whole: r#"{"text": "unsafe", "bold": true, "italic": true, "strike": true, "superscript": true, "code": true, "link": "https://example.com"}"#,
         hints: all_hints([
             renamed(["b", "strong"], "bold"), renamed(["i", "em", "italics"], "italic"), renamed(["strikethrough"], "strike"),
             renamed(["sup"], "superscript"), renamed(["sub"], "subscript"), renamed(["monospace", "inline_code"], "code"), renamed(["content", "value"], "text"),
-            advised(["type"], "A span has no type. Write its styles as fields of their own, such as {\"text\": \"unsafe\", \"bold\": true}."),
+            advised(["type"], "A span has no type. Write its styles as fields of their own, such as {\"text\": \"unsafe\", \"bold\": true}. Write a link as a span such as $LINKED_SPAN, and a footnote as an item such as {\"footnote\": \"Measured at low tide.\"}."),
             advised(["marks", "style", "styles"], "Write each style as a field of its own, such as {\"text\": \"unsafe\", \"bold\": true}."),
             advised(["underline"], "There is no underline. To stress the words, write \"bold\": true or \"italic\": true."),
-            advised(["link", "url", "href"], "Write the address in round brackets after the words in \"text\"."),
-            [solstice.Hint { name: "footnote", instead: "text", fix: "Write the note as \"text\", in round brackets." }],
-            advised(["align", "color", "font", "size"], LOOKS),
+            renamed(["url", "href", "address", "hyperlink"], "link"), renamed(["note", "fn"], "footnote"),
+            advised(["align", "color", "font", "size"], LOOKS), advised(ID_NAMES, PUT_ON_HEADING),
         ]),
     }
 }
 
-priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool = false }
+/// The hints for an item that is a footnote in the field `name`. The others say where its styles and its link belong.
+priv fn note_shape(name: str, moved_styles: str, moved_link: str) -> solstice.Shape {
+    let names = STYLES.clone()
+    for hint in span_shape().hints { if names.contains(hint.instead) { names.push(hint.name.clone()) } }
+    solstice.Shape {
+        name: "footnote",
+        fields: [field(name, "\"Measured at low tide.\"", true)],
+        hints: all_hints([
+            renamed(["note", "fn"], "footnote"), advised(names, moved_styles), advised(LINK_NAMES, moved_link),
+            advised(["type"], "A footnote has no type, because the field \"footnote\" says what it is. Leave this field out."),
+            advised(["id", "number", "mark"], "Word numbers the footnotes, in the order of the text. Leave this field out."),
+        ]),
+    }
+}
+
+/// `special` is written in place of `span`, which then only stands for it among the text around it.
+priv struct Chunk { at: solstice.Value, span: Span, plain: bool, is_break: bool = false, special: Option<Inline> = .None }
+
+priv fn Chunk.has_words(p: Chunk) -> bool { !(p.special is .Some(.Footnote(_))) && has_words(p.span.text) }
 
 /// `first` is true until the item holds words.
 @derive(Copy)
@@ -381,7 +425,7 @@ priv fn stars_end(text: str, open: u64, run: u64, to: u64) -> Option<u64> {
 }
 
 priv fn address_end(text: str, from: u64) -> Option<u64> {
-    if !["http://", "https://", "mailto:", "#"].any({ start => text[from..].starts_with(start) }) { return .None }
+    if !["http://", "https://", "www.", "mailto:", "#"].any({ start => text[from..].starts_with(start) }) { return .None }
     let depth: u64 = 0
     for at in from..std.num.min(text.len(), from + MAX_ADDRESS) {
         match text.byte(at) {
@@ -495,20 +539,36 @@ priv fn add_text(mut out: Vec<Span>, style: Span, text: view str) {
     out.push(Span { text: text.to_owned(), ..style.clone() })
 }
 
-priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut out: Vec<Span>) {
+priv fn link_from(written: str) -> Option<Link> {
+    if is_address(written) { return .Some(.Web(written.clone())) }
+    if !written.starts_with("#") { return corrected_address(written).map({ move address => Link.Web(address) }) }
+    let id = id_of(written)
+    if id == "" { .None } else { .Some(.Heading(id)) }
+}
+
+priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, keeps_links: bool, mut out: Vec<Span>, mut dropped: Vec<Span>) {
     let at = from
     while inline_mark(text, links, at, to) is .Some(m) {
         add_text(mut out, style, text[at..m.from])
         match m.kind {
             .Code => add_text(mut out, Span { code: true, ..style.clone() }, text[m.inner..m.end]),
-            .Bold => unmark(text, links, m.inner, m.end, Span { bold: true, ..style.clone() }, mut out),
-            .BoldItalic => unmark(text, links, m.inner, m.end, Span { bold: true, italic: true, ..style.clone() }, mut out),
+            .Bold => unmark(text, links, m.inner, m.end, Span { bold: true, ..style.clone() }, keeps_links, mut out, mut dropped),
+            .BoldItalic => unmark(text, links, m.inner, m.end, Span { bold: true, italic: true, ..style.clone() }, keeps_links, mut out, mut dropped),
             .Link => {
-                unmark(text, links, m.inner, m.end, style, mut out)
-                let words: view str = text[m.inner..m.end]
-                let written: view str = text[m.end + 2..m.to - 1]
-                let address = std.text.strip_prefix(written, "mailto:") ?? written.to_owned()
-                if !written.starts_with("#") && words != written && words != address { add_text(mut out, style, " ($address)") }
+                let written: str = text[m.end + 2..m.to - 1].clone()
+                let is_id = written.starts_with("#")
+                let link: Option<Link> = if is_id || keeps_links && text.byte(m.from) != '!' { link_from(written) } else { .None }
+                let count = out.len()
+                let len = if count == 0 { 0 } else { out[count - 1].text.len() }
+                unmark(text, links, m.inner, m.end, Span { link: if keeps_links && link.is_some() { link.clone() } else { style.link.clone() }, ..style.clone() }, keeps_links, mut out, mut dropped)
+                let added: Vec<Span> = if count == 0 { [] } else { [Span { text: out[count - 1].text[len..].clone(), ..out[count - 1].clone() }] }
+                added.append_cloned(out[count..].to_vec())
+                let link_keeps_words = added.any({ s => s.link == link && has_words(s.text) })
+                match link {
+                    .Some(.Web(address)) => if !link_keeps_words { add_text(mut out, style, " ($address)") },
+                    .Some(.Heading(_)) => if !keeps_links || !link_keeps_words { dropped.push(Span { text: std.text.join([s.text.clone() for s in added], ""), link: link.clone(), ..style.clone() }) },
+                    .None => if !is_id { add_text(mut out, style, address_after(text[m.inner..m.end], written, "mailto")) },
+                }
             },
             .Heading | .List | .Quote => {},
         }
@@ -517,9 +577,42 @@ priv fn unmark(text: str, links: Vec<Mark>, from: u64, to: u64, style: Span, mut
     add_text(mut out, style, text[at..to])
 }
 
-priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line) -> Vec<Chunk> {
+/// Whether each span is part of a link without words. Neighbours with the same link are one link.
+priv fn bare_links(spans: Vec<Span>) -> Vec<bool> {
+    let all: Vec<bool> = []
+    while all.len() < spans.len() {
+        let from = all.len()
+        let to = from
+        let is_bare = spans[from].link.is_some()
+        while to < spans.len() && spans[to].link == spans[from].link {
+            is_bare = is_bare && !has_words(spans[to].text)
+            to += 1
+        }
+        for _ in from..to { all.push(is_bare) }
+    }
+    all
+}
+
+/// An address as text to write after `words`, unless they show it already, with or without `scheme`.
+priv fn address_after(words: str, address: str, scheme: str) -> str {
+    let short = std.text.strip_prefix(address, "$scheme:") ?? address.clone()
+    if words == address || words == short { "" } else if scheme == "mailto" { " ($short)" } else { " ($address)" }
+}
+
+/// A link that a correction has no words for. `noun` names the place when it holds no links at all.
+priv struct Lost { noun: str, piece: Chunk }
+
+priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line, mut lost: Vec<Lost>) -> Vec<Chunk> {
+    let found: Vec<Span> = []
+    let dropped: Vec<Span> = []
+    unmark(text, find_links(text), 0, text.len(), Span { text: "", ..p.span.clone() }, rule.links, mut found, mut dropped)
+    for span in dropped { lost.push(Lost { noun: if rule.links { "" } else { rule.noun.clone() }, piece: Chunk { at: p.at, span: span.clone(), plain: false } }) }
+    if p.span.link.is_some() && !found.any({ s => s.link == p.span.link && has_words(s.text) }) {
+        lost.push(Lost { noun: "", piece: Chunk { at: p.at, span: Span { text: std.text.join([s.text.clone() for s in found], ""), ..p.span.clone() }, plain: false } })
+    }
+    let bare = bare_links(found)
     let spans: Vec<Span> = []
-    unmark(text, find_links(text), 0, text.len(), Span { text: "", ..p.span.clone() }, mut spans)
+    for i in 0..found.len() { add_text(mut spans, if bare[i] { Span { link: .None, ..found[i].clone() } } else { found[i].clone() }, found[i].text) }
     let pieces: Vec<Chunk> = []
     let now = line
     for span in spans {
@@ -531,7 +624,7 @@ priv fn corrected(p: Chunk, text: str, rule: TextRule, line: Line) -> Vec<Chunk>
 }
 
 priv fn passes(pieces: Vec<Chunk>, rule: TextRule, line: Line, whole: bool) -> bool {
-    if whole && !pieces.any({ p => has_words(p.span.text) }) { return false }
+    if whole && !pieces.any({ p => p.has_words() }) || bare_links([p.span.clone() for p in pieces]).contains(true) { return false }
     let now = line
     for i in 0..pieces.len() {
         if !flaws(pieces[i].span.text, pieces[i].plain, rule, mut now, whole && i + 1 == pieces.len()).is_empty() { return false }
@@ -546,7 +639,66 @@ priv fn Chunk.json(p: Chunk) -> str {
         (p.span.bold, "bold"), (p.span.italic, "italic"), (p.span.strike, "strike"),
         (p.span.script is .Superscript, "superscript"), (p.span.script is .Subscript, "subscript"), (p.span.code, "code"),
     ]
-    "{\"text\": $text${std.text.join([", \"${s.1}\": true" for s in styles if s.0], "")}}"
+    let link = if p.span.link is .Some(to) { ", \"link\": ${std.json.encode(to.text())}" } else { "" }
+    "{\"text\": $text${std.text.join([", \"${s.1}\": true" for s in styles if s.0], "")}$link}"
+}
+
+fn Link.text(l: Link) -> str {
+    match l {
+        .Web(address) => address.clone(),
+        .Heading(id) => "#$id",
+    }
+}
+
+/// Up to 20 of the ids that a link can lead to, with `first` before the others. "" when there is none short enough to show.
+priv fn shown_ids(d: solstice.Description, first: Vec<str>) -> str {
+    let ids = first.clone()
+    for id in d.listed_ids {
+        if ids.len() == MAX_IDS { break }
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    if ids.is_empty() { return "" }
+    let all = [std.json.encode("#$id") for id in ids]
+    let more = d.listed_ids.len() + d.long_ids - ids.len()
+    if more > 0 { return "${std.text.join(all, ", ")} and $more more" }
+    if all.len() < 2 { return std.text.join(all, "") }
+    "${std.text.join(all[..all.len() - 1].to_vec(), ", ")} and ${all[all.len() - 1]}"
+}
+
+/// Where to put the links that a fix leaves out, and what to do about ids that no heading has.
+priv fn what_else(d: solstice.Description, pieces: Vec<Chunk>, lost: Vec<Lost>, is_full: bool) -> str {
+    let limit = if is_full { MAX_FIXED } else { MAX_FIXED_PART }
+    let all = pieces.clone()
+    let out = ""
+    for has_place in [false, true] {
+        let moved: Vec<Chunk> = []
+        let noun = ""
+        for l in lost {
+            if (l.noun == "") != has_place { continue }
+            noun = l.noun.clone()
+            if !moved.is_empty() { moved.push(Chunk { at: l.piece.at, span: Span { text: " " }, plain: true }) }
+            moved.push(l.piece.clone())
+        }
+        if moved.is_empty() { continue }
+        let json = if has_place { items_json(moved) } else { Part.Paragraph(moved.clone()).json() }
+        let shown: Option<str> = if passes(moved, paragraph_rule([]), Line {}, true) { fitting(json, limit) } else { .None }
+        if shown.is_some() { all.append_cloned(moved) }
+        out.push(if has_place { " Words can hold only one link, so put the link that is left out on words of its own${if shown is .Some(it) { ": $it" } else { ", with the same address" }}." } else { " A $noun holds no link, so put the link in a paragraph block${if shown is .Some(it) { ": $it" } else { SAME_LINK }}." })
+    }
+    out.push(lost_ids(d, all, is_full))
+    out
+}
+
+/// What else to do when a fix shows a link to an id that no heading has.
+priv fn lost_ids(d: solstice.Description, pieces: Vec<Chunk>, is_full: bool) -> str {
+    let lost: Vec<str> = []
+    for p in pieces { if p.span.link is .Some(.Heading(id)) && !d.link_ids.contains(id) && !lost.contains(id) { lost.push(id.clone()) } }
+    if lost.is_empty() { return "" }
+    let out = ""
+    for id in lost { out.push(" No heading has the id ${std.json.encode(id)} yet, so add \"id\": ${std.json.encode(id)} to the heading it means.") }
+    let ids = if is_full { shown_ids(d, []) } else { "" }
+    if ids != "" { out.push(" Ids that exist: $ids.") }
+    out
 }
 
 priv fn items_json(pieces: Vec<Chunk>) -> str { std.text.join([p.json() for p in pieces], ", ") }
@@ -578,40 +730,41 @@ priv fn Part.passes(b: Part, rule: TextRule) -> bool {
     }
 }
 
-priv fn heading_part(p: Chunk, words: str, level: u64) -> Part { .Heading(level, corrected(p, words.trim(), heading_rule(), Line {})) }
+priv fn heading_part(p: Chunk, words: str, level: u64, mut lost: Vec<Lost>) -> Part { .Heading(level, corrected(p, words.trim(), heading_rule(), Line {}, mut lost)) }
 
-priv fn item_pieces(p: Chunk, words: str) -> Vec<Chunk> { corrected(p, words, item_rule(), Line { first: true }) }
+priv fn item_pieces(p: Chunk, words: str, mut lost: Vec<Lost>) -> Vec<Chunk> { corrected(p, words, item_rule(), Line { first: true }, mut lost) }
 
-/// `pieces` without the marks that stood inside Markdown, as in `**1.** Close`. Code keeps its text.
-priv fn unmarked_pieces(pieces: Vec<Chunk>) -> Vec<Chunk> {
-    if pieces.is_empty() || pieces[0].span.code { return pieces.clone() }
+/// `pieces` without the marks that stood inside Markdown, as in `**1.** Close`. Code keeps its text. `.None` when a link stood only on a mark.
+priv fn unmarked_pieces(pieces: Vec<Chunk>) -> Option<Vec<Chunk>> {
+    if pieces.is_empty() || pieces[0].span.code { return .Some(pieces.clone()) }
     let text = std.text.join([p.span.text.clone() for p in pieces], "")
     let extra = text.len() - unmarked(text, true).len()
     let all: Vec<Chunk> = []
+    let cut_links: Vec<Option<Link>> = []
     for p in pieces {
         let cut = std.num.min(extra, p.span.text.len())
         extra -= cut
-        if cut < p.span.text.len() { all.push(Chunk { span: Span { text: p.span.text[cut..].clone(), ..p.span.clone() }, ..p.clone() }) }
+        if cut < p.span.text.len() { all.push(Chunk { span: Span { text: p.span.text[cut..].clone(), ..p.span.clone() }, ..p.clone() }) } else if p.span.link.is_some() { cut_links.push(p.span.link.clone()) }
     }
-    all
+    if cut_links.all({ link => all.any({ p => p.span.link == link }) }) { .Some(all) } else { .None }
 }
 
-priv fn add_lines(mut parts: Vec<Part>, p: Chunk, mut lines: Vec<str>, rule: TextRule) {
-    if !lines.is_empty() { parts.push(.Paragraph(corrected(p, std.text.join(lines, "\n"), rule, Line {}))) }
+priv fn add_lines(mut parts: Vec<Part>, p: Chunk, mut lines: Vec<str>, rule: TextRule, mut lost: Vec<Lost>) {
+    if !lines.is_empty() { parts.push(.Paragraph(corrected(p, std.text.join(lines, "\n"), rule, Line {}, mut lost))) }
     lines.clear()
 }
 
-priv fn add_list(mut parts: Vec<Part>, p: Chunk, mut items: Vec<str>) {
-    if !items.is_empty() { parts.push(.List([item_pieces(p, item) for item in items])) }
+priv fn add_list(mut parts: Vec<Part>, p: Chunk, mut items: Vec<str>, mut lost: Vec<Lost>) {
+    if !items.is_empty() { parts.push(.List([item_pieces(p, item, mut lost) for item in items])) }
     items.clear()
 }
 
-priv fn add_quote(mut parts: Vec<Part>, p: Chunk, mut words: Vec<str>) {
-    if !words.is_empty() { parts.push(.Quote(corrected(p, std.text.join(words, "\n"), quote_rule(), Line {}))) }
+priv fn add_quote(mut parts: Vec<Part>, p: Chunk, mut words: Vec<str>, mut lost: Vec<Lost>) {
+    if !words.is_empty() { parts.push(.Quote(corrected(p, std.text.join(words, "\n"), quote_rule(), Line {}, mut lost))) }
     words.clear()
 }
 
-priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
+priv fn split(p: Chunk, text: str, rule: TextRule, mut lost: Vec<Lost>) -> Option<Vec<Part>> {
     if text.len() > 4 * MAX_FIXED || has_inner_marks(text) { return .None }
     let parts: Vec<Part> = []
     let lines: Vec<str> = []
@@ -625,15 +778,15 @@ priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
         let level = marked_level(line, mut ranks)
         in_quote = line.starts_with("> ") || line.trim() == ">" && (in_quote || i + 1 < all.len() && all[i + 1].starts_with("> "))
         if in_quote {
-            add_lines(mut parts, p, mut lines, rule)
-            add_list(mut parts, p, mut items)
+            add_lines(mut parts, p, mut lines, rule, mut lost)
+            add_list(mut parts, p, mut items, mut lost)
             let words = quoted_words(line)
-            if has_words(words) { quoted.push(words) } else { add_quote(mut parts, p, mut quoted) }
+            if has_words(words) { quoted.push(words) } else { add_quote(mut parts, p, mut quoted, mut lost) }
             continue
         }
-        add_quote(mut parts, p, mut quoted)
+        add_quote(mut parts, p, mut quoted, mut lost)
         if bullet_mark(line) > 0 {
-            add_lines(mut parts, p, mut lines, rule)
+            add_lines(mut parts, p, mut lines, rule, mut lost)
             let words = unmarked(line, false)
             if has_words(words) { items.push(words.trim()) }
             continue
@@ -643,34 +796,52 @@ priv fn split(p: Chunk, text: str, rule: TextRule) -> Option<Vec<Part>> {
                 items[items.len() - 1].push("\n$line")
                 continue
             }
-            add_list(mut parts, p, mut items)
+            add_list(mut parts, p, mut items, mut lost)
             lines.push(line.clone())
             continue
         }
-        add_lines(mut parts, p, mut lines, rule)
+        add_lines(mut parts, p, mut lines, rule, mut lost)
         if level > 0 {
-            add_list(mut parts, p, mut items)
-            parts.push(heading_part(p, line[heading_signs(line)..], level))
+            add_list(mut parts, p, mut items, mut lost)
+            parts.push(heading_part(p, line[heading_signs(line)..], level, mut lost))
         }
     }
-    add_lines(mut parts, p, mut lines, rule)
-    add_list(mut parts, p, mut items)
-    add_quote(mut parts, p, mut quoted)
+    add_lines(mut parts, p, mut lines, rule, mut lost)
+    add_list(mut parts, p, mut items, mut lost)
+    add_quote(mut parts, p, mut quoted, mut lost)
     if parts.all({ part => part.passes(rule) }) { .Some(parts) } else { .None }
 }
 
-priv fn blocks_for(at: solstice.Value, text: str, after: Vec<Rank>) -> Option<str> {
-    let lines = text.replace("\r\n", "\n")
-    let parts = split(Chunk { at, span: Span { text: lines.clone() }, plain: true }, lines, paragraph_rule(after))?
-    if parts.is_empty() { .None } else { fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED) }
+priv fn pieces_of(parts: Vec<Part>) -> Vec<Chunk> {
+    let all: Vec<Chunk> = []
+    for part in parts {
+        match part {
+            .Paragraph(pieces) => all.append_cloned(pieces),
+            .Heading(_, pieces) => all.append_cloned(pieces),
+            .List(items) => for item in items { all.append_cloned(item) },
+            .Quote(pieces) => all.append_cloned(pieces),
+        }
+    }
+    all
 }
 
-priv fn rewritten(p: Chunk, rule: TextRule) -> Option<str> {
-    if has_inner_marks(p.span.text) { return .Some(NESTED_LINES) }
-    let parts = split(p, p.span.text, rule)?
+/// The blocks for `text` as JSON text, and what else to do.
+priv fn blocks_for(d: solstice.Description, at: solstice.Value, text: str, after: Vec<Rank>) -> Option<(str, str)> {
+    let lines = text.replace("\r\n", "\n")
+    let lost: Vec<Lost> = []
+    let parts = split(Chunk { at, span: Span { text: lines.clone() }, plain: true }, lines, paragraph_rule(after), mut lost)?
     if parts.is_empty() { return .None }
-    if parts.len() == 1 && parts[0] is .Paragraph(pieces) { return .Some("Write it like this: ${fitting(text_json(pieces), MAX_FIXED)?}.") }
-    .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.")
+    .Some((fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?, what_else(d, pieces_of(parts), lost, true)))
+}
+
+priv fn rewritten(d: solstice.Description, p: Chunk, rule: TextRule) -> Option<str> {
+    if has_inner_marks(p.span.text) { return .Some(NESTED_LINES) }
+    let lost: Vec<Lost> = []
+    let parts = split(p, p.span.text, rule, mut lost)?
+    if parts.is_empty() { return .None }
+    let more = what_else(d, pieces_of(parts), lost, true)
+    if parts.len() == 1 && parts[0] is .Paragraph(pieces) { return .Some("Write it like this: ${fitting(text_json(pieces), MAX_FIXED)?}.$more") }
+    .Some("Write a block for each part, in place of this one: ${fitting(std.text.join([part.json() for part in parts], ", "), MAX_FIXED)?}.$more")
 }
 
 // `is_item` is true for a string that is a whole item of a list, so that a fix may write several items in its place.
@@ -696,76 +867,87 @@ priv fn Spot.keep(s: Spot, m: Mark, rule: TextRule, limit: u64) -> str {
     "write the text as a span, {\"text\": \"...\"}"
 }
 
-priv fn Spot.fix_item(s: Spot, rule: TextRule) -> Option<str> {
+priv fn Spot.fix_item(s: Spot, d: solstice.Description, rule: TextRule) -> Option<str> {
     let text = s.piece.span.text.clone()
     if text.len() > 4 * MAX_FIXED { return .None }
+    let lost: Vec<Lost> = []
     if !s.alone {
         let is_start = s.line.first && s.line.start
         let written = if is_start { without_empty_start(text) } else { text.clone() }
         let words = if is_start { unmarked(written, true) } else { written.clone() }
         let has_more_numbers = is_start && number_mark(written) > 0 && words.split("\n").any({ line => number_mark(line) > 0 })
         if !has_words(words) || has_more_numbers || line_mark(words, 0, s.line) is .Some(_) { return .None }
-        let marked = corrected(s.piece, words, rule, s.line)
-        let pieces = if is_start { unmarked_pieces(marked) } else { marked }
-        if pieces.is_empty() { return .Some("Write the item without this part, because the list draws its own mark.") }
-        return .Some("Write this in its place: ${s.fitting(pieces, rule, MAX_FIXED)?}.")
+        let marked = corrected(s.piece, words, rule, s.line, mut lost)
+        let pieces = if is_start { unmarked_pieces(marked)? } else { marked }
+        let more = what_else(d, pieces, lost, true)
+        if pieces.is_empty() { return .Some("Write the item without this part, because the list draws its own mark.$more") }
+        return .Some("Write this in its place: ${s.fitting(pieces, rule, MAX_FIXED)?}.$more")
     }
     let lines = item_lines(text)?
     if lines.is_empty() || lines.len() > 1 && !s.is_item { return .None }
-    let items = [unmarked_pieces(item_pieces(s.piece, line)) for line in lines]
+    let items: Vec<Vec<Chunk>> = []
+    for line in lines { items.push(unmarked_pieces(item_pieces(s.piece, line, mut lost))?) }
     if !items.all({ item => passes(item, rule, Line { first: true }, true) }) { return .None }
     let json = fitting(std.text.join([text_json(item) for item in items], ", "), MAX_FIXED)?
-    .Some(if items.len() == 1 { "Write it like this: $json." } else { "Write these items in its place: $json." })
+    let more = what_else(d, pieces_of([.List(items.clone())]), lost, true)
+    .Some(if items.len() == 1 { "Write it like this: $json.$more" } else { "Write these items in its place: $json.$more" })
 }
 
-priv fn Spot.fix_part(s: Spot, m: Mark, rule: TextRule) -> str {
+priv fn Spot.fix_part(s: Spot, d: solstice.Description, m: Mark, rule: TextRule, is_full: bool) -> str {
     let text = s.piece.span.text.clone()
+    let lost: Vec<Lost> = []
     let is_short = m.to - m.from <= 4 * MAX_FIXED
     let is_whole_line = s.last || m.to < text.len()
     if m.kind is .List {
-        let part = Part.List([item_pieces(s.piece, if is_short { unmarked(text[m.from..m.end], false).trim() } else { "" })])
+        let part = Part.List([item_pieces(s.piece, if is_short { unmarked(text[m.from..m.end], false).trim() } else { "" }, mut lost)])
         let shown: Option<str> = if is_whole_line && part.passes(rule) { fitting(part.json(), MAX_FIXED_PART) } else { .None }
         let around = "The lines with marks right after it are items of the same list. Put the other lines in paragraph blocks before and after it."
-        return "Write this line as an item of a list block${if shown is .Some(json) { ": $json" } else { ", such as $LIST_BLOCK" }}. $around"
+        return "Write this line as an item of a list block${if shown is .Some(json) { ": $json" } else { ", such as $LIST_BLOCK" }}. $around${what_else(d, pieces_of([part]), lost, is_full)}"
     }
     if m.kind is .Quote { return "Write this line as a quote block without the mark, such as $QUOTE, together with the lines next to it that have the same mark. Put the other lines in paragraph blocks." }
     if m.kind is .Heading {
         let ranks = s.after.clone()
         let level = marked_level(text[m.from..m.to], mut ranks)
-        let part = heading_part(s.piece, if is_short { text[m.inner..m.end] } else { "" }, level)
+        let part = heading_part(s.piece, if is_short { text[m.inner..m.end] } else { "" }, level, mut lost)
         let shown: Option<str> = if is_whole_line && part.passes(rule) { fitting(part.json(), MAX_FIXED_PART) } else { .None }
         let around = "Put the lines before and after it in paragraph blocks."
-        return if shown is .Some(json) { "Write this line as a block of its own: $json. $around" } else { "Write this line as a heading block of its own, such as {\"type\": \"heading\", \"level\": $level, \"text\": \"Findings\"}. $around" }
+        let more = what_else(d, pieces_of([part]), lost, is_full)
+        return if shown is .Some(json) { "Write this line as a block of its own: $json. $around$more" } else { "Write this line as a heading block of its own, such as {\"type\": \"heading\", \"level\": $level, \"text\": \"Findings\"}. $around$more" }
     }
-    let pieces = corrected(s.piece, if is_short { text[m.from..m.to] } else { "" }, rule, Line { start: false })
+    let pieces = corrected(s.piece, if is_short { text[m.from..m.to] } else { "" }, rule, Line { start: false }, mut lost)
     let shown: Option<str> = if !pieces.is_empty() && passes(pieces, rule, Line {}, false) { fitting(items_json(pieces), MAX_FIXED_PART) } else { .None }
     let around = "Put the text before and after it next to it, as strings in the same list in [ ]."
-    if shown is .Some(json) { "Write that part like this: $json. $around" } else { "Write that part as a span without the marks, such as {\"text\": \"unsafe\", \"bold\": true}. $around" }
+    if shown is .Some(json) { return "Write that part like this: $json. $around${what_else(d, pieces, lost, is_full)}" }
+    "Write that part as a span without the marks, such as ${if m.kind is .Link && rule.links { LINKED_SPAN } else { "{\"text\": \"unsafe\", \"bold\": true}" }}. $around${what_else(d, [], lost, is_full)}"
 }
 
-priv fn Spot.fix_mark(s: Spot, m: Mark, more: u64, rule: TextRule, is_full: bool) -> str {
+priv fn Spot.fix_mark(s: Spot, d: solstice.Description, m: Mark, more: u64, rule: TextRule, is_full: bool) -> str {
     let p = s.piece
     let is_short = is_full && p.span.text.len() <= 4 * MAX_FIXED
     if !rule.spans {
-        let words = if is_short { std.text.join([new.span.text.clone() for new in corrected(p, p.span.text, rule, s.line)], "") } else { "" }
-        return s.advise("Write it without the marks", words, rule)
+        let lost: Vec<Lost> = []
+        let words = if is_short { std.text.join([new.span.text.clone() for new in corrected(p, p.span.text, rule, s.line, mut lost)], "") } else { "" }
+        return "${s.advise("Write it without the marks", words, rule)}${what_else(d, [], lost, is_full)}"
     }
     let keep = s.keep(m, rule, if is_full { MAX_FIXED } else { MAX_FIXED_PART })
     let others = if more == 0 { "" } else if more == 1 { " The text holds 1 more mark, which needs the same." } else { " The text holds $more more marks, and each needs the same." }
     let ranks = s.after.clone()
     let has_blocks = rule.line_marks && (has_bullets(p.span.text, s.line.start) || has_quotes(p.span.text, s.line.start) || !marked_levels(p.span.text, s.line.start, mut ranks).is_empty())
     let has_styles = inline_mark(p.span.text, find_links(p.span.text), 0, p.span.text.len()) is .Some(_)
-    let fix: Option<str> = if !is_short { .None } else if rule.item { s.fix_item(rule) } else if s.alone && rule.splits { rewritten(p, rule) } else if has_blocks { .None } else {
-        s.fitting(corrected(p, p.span.text, rule, s.line), rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json." } else { "Write this in its place: $json." } })
+    let fix: Option<str> = if !is_short { .None } else if rule.item { s.fix_item(d, rule) } else if s.alone && rule.splits { rewritten(d, p, rule) } else if has_blocks { .None } else {
+        let lost: Vec<Lost> = []
+        let new = corrected(p, p.span.text, rule, s.line, mut lost)
+        let rest = what_else(d, new, lost, true)
+        s.fitting(new, rule, MAX_FIXED).map({ move json => if s.alone { "Write it like this: $json.$rest" } else { "Write this in its place: $json.$rest" } })
     }
-    let spans = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}." } else { "" }
+    let spans = if has_styles { " Write bold words and code in the text as spans, such as {\"text\": \"unsafe\", \"bold\": true}.${if rule.links && p.span.text.contains("](") { " Write each link in it as a span such as $LINKED_SPAN." } else { "" }}" } else { "" }
     if rule.item && line_mark(p.span.text, 0, s.line) is .Some(_) {
         let is_nested = s.alone && p.span.text.len() <= 4 * MAX_FIXED && item_lines(p.span.text) is .None
         let lines = if is_nested { "Write the indented lines as an inner list, such as $INNER_LIST." } else { "Write one item for each line that starts with a mark, without the mark, because the list draws its own." }
         if s.alone && !s.is_item { lines.push(" Keep the inner list on the item that it belongs to.") }
         return "${fix ?? "$lines$spans"} To print the marks as they are, $keep."
     }
-    "${fix ?? "${s.fix_part(m, rule)}$others"} To print the marks as they are, $keep."
+    "${fix ?? "${s.fix_part(d, m, rule, is_full)}$others"} To print the marks as they are, $keep."
 }
 
 priv fn char_advice(c: u32, rule: TextRule) -> (str, str, str, bool) {
@@ -790,7 +972,7 @@ priv fn Spot.report(s: Spot, mut d: solstice.Description, flaw: Flaw, rule: Text
         .Empty => d.mistake(at, .BadText, "$name holds no text.", "Write text in it, or take its item out of the list."),
         .EmptyLine => {
             let words = if rule.splits { "Write a paragraph block for the text before it and one for the text after it, because the theme sets the space between blocks. An empty line at the start or the end can go." } else { "Write the text without the empty line." }
-            let fix: Option<str> = if !s.alone || !s.piece.plain { .None } else if rule.item { s.fix_item(rule) } else if rule.splits { rewritten(s.piece, rule) } else { .None }
+            let fix: Option<str> = if !s.alone || !s.piece.plain { .None } else if rule.item { s.fix_item(d, rule) } else if rule.splits { rewritten(d, s.piece, rule) } else { .None }
             d.mistake(at, .BadText, "$name has an empty line.", fix ?? words)
         },
         .LineBreak => {
@@ -808,7 +990,8 @@ priv fn Spot.report(s: Spot, mut d: solstice.Description, flaw: Flaw, rule: Text
         .Mark(m, more) => {
             let is_full = d.fixes_len(.Markdown) < MAX_FIXES
             let marked = solstice.quoted(text[m.from..m.to])
-            d.mistake(at, .Markdown, "$name holds Markdown, which would print with its marks: $marked.", s.fix_mark(m, more, rule, is_full))
+            let fix = s.fix_mark(d, m, more, rule, is_full)
+            d.mistake(at, .Markdown, "$name holds Markdown, which would print with its marks: $marked.", fix)
         },
     }
 }
@@ -846,7 +1029,7 @@ priv fn Span.styled(s: Span, name: str) -> Option<Span> {
 
 priv struct Words { at: solstice.Value, name: str, text: str }
 
-priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words>, text: Option<solstice.Value>, found: Vec<bool> }
+priv struct Misplaced { chunks: Vec<Chunk>, styles: Vec<Words>, wrong: Vec<Words>, text: Option<solstice.Value>, found: Vec<bool>, link: Option<solstice.Value> }
 
 priv fn is_glued(before: Span, span: Span) -> bool {
     let next = char_at(span.text, 0)
@@ -867,8 +1050,14 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
     let is_repeated = false
     let parts: Vec<Words> = []
     let wrong: Vec<Words> = []
+    let link: Option<solstice.Value> = .None
     for field in d.children(v) {
         let name = known_name(d, field, hints)
+        if name == "link" {
+            if link.is_some() { return .None }
+            link = .Some(field)
+            continue
+        }
         if name != "text" && !STYLES.contains(name) {
             if hints.any({ h => h.name == name }) { continue }
             return .None
@@ -913,11 +1102,16 @@ priv fn misplaced(d: solstice.Description, v: solstice.Value, hints: [solstice.H
         }
         chunks.push(Chunk { at: part.at, span, plain: false })
     }
-    .Some(Misplaced { chunks, styles, wrong, text: text.map({ move i => parts[i].at }), found })
+    .Some(Misplaced { chunks, styles, wrong, text: text.map({ move i => parts[i].at }), found, link })
 }
 
-priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misplaced, rule: TextRule, hints: [solstice.Hint]) {
+priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, mut m: Misplaced, rule: TextRule, hints: [solstice.Hint]) {
     let count = d.count()
+    if m.link is .Some(at) {
+        let linked = [i for i in 0..m.chunks.len() if m.text is .None || m.text is .Some(text) && m.chunks[i].at.index == text.index]
+        let link = read_link(mut d, at, m.chunks[linked[0]].span, rule)
+        for i in linked { m.chunks[i].span.link = link.clone() }
+    }
     for field in d.children(v) {
         let name = known_name(d, field, hints)
         if hints.find_index({ h => h.name == name }) is .Some(i) { d.mistake(field, .UnknownField, "This span has no field \"$name\".", hints[i].fix) }
@@ -946,7 +1140,7 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
                 let shown = fitting(span.json(), MAX_FIXED_PART) ?? "a span of its own with \"${style.name}\": true"
                 let otherwise = "If it is not text to print, write \"${style.name}\": true."
                 if m.found[i] {
-                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true. If it belongs before or after the text, write it there as $shown. $SPACED Then take ${d.subject(style.at)} out of this span. $otherwise"
+                    "If $words is the part of \"text\" to style, split the text there and write that part as a span of its own with \"${style.name}\": true${if m.link is .Some(_) { " and the same \"link\"" } else { "" }}. If it belongs before or after the text, write it there as $shown. $SPACED Then take ${d.subject(style.at)} out of this span. $otherwise"
                 } else {
                     "If $words is text to print, write it right $side this span as $shown, and take ${d.subject(style.at)} out of this span. $SPACED $otherwise"
                 }
@@ -956,14 +1150,213 @@ priv fn report_misplaced(mut d: solstice.Description, v: solstice.Value, m: Misp
     d.mistake(v, .WrongType, "This span has words in $names, but a style can only be true.", fix)
 }
 
-priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule) -> Option<Vec<Chunk>> {
+priv fn meant_link(d: solstice.Description, text: str) -> Option<Link> {
+    let clean = clean_ends(text)
+    let id = std.text.strip_prefix(clean, "#") ?? clean.clone()
+    if id != "" && d.link_ids.contains(id) { return .Some(.Heading(id)) }
+    if clean.starts_with("#") { .None } else { link_from(clean) }
+}
+
+/// `id`, or with a number after it when it is taken. The numbers double at first, so that many taken ids cost few steps.
+priv fn unused_id(d: solstice.Description, id: str) -> str {
+    let number: u64 = 2
+    let free = id.clone()
+    while d.link_ids.contains(free) {
+        free = "$id-$number"
+        number = if number < MAX_DOUBLED { number * 2 } else { number + 1 }
+    }
+    free
+}
+
+priv fn report_lost_id(mut d: solstice.Description, at: solstice.Value, written: str, near: Vec<str>, is_full: bool) {
+    let id = id_of(written)
+    if id == "" || fitting(std.json.encode(id), MAX_FIXED_PART) is .None { id = "findings" }
+    id = unused_id(d, id)
+    let own = std.json.encode(id)
+    let link = if "#$id" == written { "" } else { ", and write \"link\": ${std.json.encode("#$id")} here" }
+    let fix = if d.link_ids.is_empty() {
+        "No heading has an id yet, so give one to the heading that you mean, such as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": $own}$link."
+    } else if near.len() == 1 {
+        let others = if d.listed_ids.len() + d.long_ids == 1 { "" } else { " All ids that exist: ${shown_ids(d, near)}." }
+        "Write \"link\": ${std.json.encode("#${near[0]}")} instead.$others If you mean another heading, add \"id\": $own to it$link."
+    } else {
+        let ids = if is_full { shown_ids(d, near) } else { "" }
+        "${if ids != "" { "Write an id that exists: $ids. Or" } else { "Write an id that exists, or" }} add \"id\": $own to the heading that you mean$link."
+    }
+    d.mistake(at, .BadLink, if written == "#" { "This link names no heading after its \"#\"." } else { "No heading has the id ${solstice.quoted(written[1..])}." }, fix)
+}
+
+priv fn address_message(name: str, text: str) -> str {
+    let clean = clean_ends(text)
+    if SCHEMES.contains((scheme_of(clean) ?? ("", "")).0) { return "$name holds an address that would not work, because ${address_fault(clean) ?? ""}." }
+    "$name must start with \"https://\", \"http://\", \"mailto:\" or \"#\", not ${solstice.quoted(text)}."
+}
+
+/// How to keep the address of the link at `at` as text. It changes only "text" and the link, so that the other fields of the span stay.
+priv fn address_as_text(d: solstice.Description, at: solstice.Value, address: str, span: Span, rule: TextRule) -> str {
+    let end = span.text.len()
+    while end > 0 && std.text.is_whitespace(char_before(span.text, end)) { end = span.text.floor_char_boundary(end - 1) }
+    let words = span.text[..end].clone()
+    let text = "$words${address_after(words, address, other_scheme(address) ?? "")}${span.text[end..]}"
+    let piece = Chunk { at, span: Span { text: text.clone(), ..span.clone() }, plain: false }
+    let shown: Option<str> = if has_words(words) && passes([piece], rule, Line { start: false }, false) { fitting(std.json.encode(text), MAX_FIXED) } else { .None }
+    "write ${if shown is .Some(json) { "\"text\": $json" } else { "it in round brackets after the words in \"text\"" }} and leave out ${d.subject(at)}"
+}
+
+/// The fix for a link in a place that holds none. `address` is "" when there is none to keep.
+priv fn unlinked_fix(d: solstice.Description, at: solstice.Value, address: str, meant: Option<Link>, span: Span, rule: TextRule) -> str {
+    let name = d.subject(at)
+    let has_own = has_words(span.text)
+    let id = id_of(address)
+    let link: Option<Link> = if meant is .None && id != "" && address == "#$id" { .Some(.Heading(id)) } else { meant.clone() }
+    if link is .None && address != "" {
+        return "This address cannot be a link in any block, so keep it as text: ${address_as_text(d, at, address, span, rule)}."
+    }
+    let keep = "Keep the words here without $name, and put the link in a paragraph block"
+    if link is .None { return "$keep, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}." }
+    let pieces: Vec<Chunk> = [Chunk { at, span: Span { text: if has_own { span.text.clone() } else { "the standard" }, link: link.clone(), ..span.clone() }, plain: false }]
+    let shown: Option<str> = if passes(pieces, paragraph_rule([]), Line {}, true) { fitting(Part.Paragraph(pieces.clone()).json(), MAX_FIXED) } else { .None }
+    let block = if shown is .Some(json) { "${if has_own { ":" } else { ", such as" }} $json" } else { SAME_LINK }
+    "$keep$block.${lost_ids(d, pieces, d.fixes_len(.BadLink) < MAX_FIXES)}"
+}
+
+priv fn read_link(mut d: solstice.Description, at: solstice.Value, span: Span, rule: TextRule) -> Option<Link> {
+    let written = d.string(at)
+    let meant: Option<Link> = if written is .Some(text) { meant_link(d, text) } else { .None }
+    if !rule.links {
+        d.mistake(at, .BadLink, "A ${rule.noun} cannot hold a link.", unlinked_fix(d, at, clean_ends(written ?? ""), meant, span, rule))
+        return .None
+    }
+    let .Some(text) = written else {
+        d.wrong_type(at, "text in quotes", LINK_FORMS)
+        return .None
+    }
+    if text.starts_with("#") && meant is .Some(.Heading(id)) && text == "#$id" || is_address(text) { return meant }
+    let clean = clean_ends(text)
+    let is_full = d.count() < solstice.MAX_MISTAKES && d.fixes_len(.BadLink) < MAX_FIXES
+    if meant is .Some(link) {
+        let new = link.text()
+        let message = if new == clean { "${d.subject(at)} has a space or an invisible character before or after its address." } else { address_message(d.subject(at), text) }
+        d.mistake(at, .BadLink, message, "Write \"link\": ${std.json.encode(new)} instead.")
+        return meant
+    }
+    if holds_several(clean) {
+        d.mistake(at, .BadLink, "${d.subject(at)} has lines that look like more than one address, but a link leads to one place.", LINK_FORMS)
+        return .None
+    }
+    let id = id_of(clean)
+    let near = if is_full && d.listed_ids.len() <= MAX_COMPARED && std.text.char_count(id) >= MIN_COMPARED { solstice.closest(id, d.listed_ids) } else { [] }
+    if clean.starts_with("#") {
+        report_lost_id(mut d, at, clean, near, is_full)
+        return .None
+    }
+    if other_scheme(text) is .Some(scheme) {
+        d.mistake(at, .BadLink, "A link cannot start with ${solstice.quoted("$scheme:")}, only with \"https://\", \"http://\", \"mailto:\" or \"#\".", "To keep the address as text, ${address_as_text(d, at, clean, span, rule)}.")
+        return .None
+    }
+    let message = address_message(d.subject(at), text)
+    d.mistake(at, .BadLink, message, if near.len() == 1 { "Write \"link\": ${std.json.encode("#${near[0]}")} instead." } else if clean == "" { "$LINK_FORMS For words without a link, leave out \"link\"." } else { LINK_FORMS })
+    .None
+}
+
+priv fn name_of(d: solstice.Description, field: solstice.Value) -> str { std.json.decode(d.subject(field)) ?? "" }
+
+/// Whether a field called `name` means the first of `names`.
+priv fn means(name: str, names: Vec<str>) -> bool { names.contains(name.lower().replace("_", "").replace("-", "")) || !solstice.closest(name, [names[0].clone()]).is_empty() }
+
+/// The names in `v` that mean the first of `names`, as written.
+priv fn names_like(d: solstice.Description, v: solstice.Value, names: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for field in d.children(v) {
+        let name = name_of(d, field)
+        if !all.contains(name) && means(name, names) { all.push(name) }
+    }
+    all
+}
+
+/// The field that makes an item without words of its own a footnote.
+priv fn note_field(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<solstice.Value> {
+    let found: Option<solstice.Value> = .None
+    for field in d.children(v) {
+        let name = known_name(d, field, hints)
+        if name == "text" { return .None }
+        let is_near = name == "footnote" || !solstice.closest(name, ["footnote"]).is_empty()
+        if found is .None && is_near || known_name(d, field, []) == "footnote" { found = .Some(field) }
+    }
+    found
+}
+
+/// The spans of a note with the styles and the link of its item, or `.None` when they do not go together.
+priv fn styled_note(d: solstice.Description, v: solstice.Value, note: Vec<Span>, hints: [solstice.Hint]) -> Option<str> {
+    let spans = note.clone()
+    for field in d.children(v) {
+        let name = known_name(d, field, hints)
+        if name == "link" {
+            let link = meant_link(d, d.string(field)?)?
+            for span in mut spans { if span.link is .None { span.link = .Some(link.clone()) } }
+        } else if STYLES.contains(name) {
+            if (d.string(field) ?? d.raw(field).to_owned()).trim().lower() != "true" { return .None }
+            for span in mut spans { span = span.styled(name)? }
+        }
+    }
+    let pieces = [Chunk { at: v, span: span.clone(), plain: false } for span in spans]
+    if passes(pieces, footnote_rule(), Line {}, true) { fitting("{\"footnote\": [${items_json(pieces)}]}", MAX_FIXED) } else { .None }
+}
+
+priv fn as_item(p: Chunk, rule: TextRule) -> Chunk {
+    let is_bare = p.span == (Span { text: p.span.text.clone() })
+    Chunk { plain: is_bare && passes([Chunk { plain: true, ..p.clone() }], rule, Line { first: rule.item }, false), ..p.clone() }
+}
+
+/// Reads the note at `at` in `item`. `words` holds the span that it was written on, if any, and `count` the mistakes before it.
+priv fn read_note(mut d: solstice.Description, item: solstice.Value, at: solstice.Value, words: Vec<Chunk>, count: u64, before: std.text.Char, rule: TextRule) -> Vec<Chunk> {
+    let note: Vec<Span> = []
+    for inline in read_inline(mut d, at, footnote_rule()) { if inline is .Span(span) { note.push(span.clone()) } }
+    if words.is_empty() {
+        let moved: Option<str> = if d.count() == count { styled_note(d, item, note, span_shape().hints) } else { .None }
+        let put = "Put it on the words of the note, such as"
+        let name = if rule.footnotes { "footnote" } else { name_of(d, at) }
+        let shape = note_shape(name, "$put ${moved ?? "{\"footnote\": [{\"text\": \"Measured at low tide.\", \"bold\": true}]}"}.", "$put ${moved ?? LINKED_NOTE}.")
+        shape.hints = all_hints([rule.span_hints.clone(), std.mem.take(mut shape.hints)])
+        d.object(item, shape)
+    }
+    if rule.footnotes && words.is_empty() { return [Chunk { at: item, span: Span { text: "*" }, plain: false, special: .Some(.Footnote(note)) }] }
+    let is_good = d.count() == count
+    let own = [as_item(p, rule) for p in words]
+    let raw = "{\"footnote\": ${d.raw(at)}}"
+    if rule.footnotes {
+        let both: Option<str> = if is_good && passes(own, rule, Line { start: false }, false) { fitting(rule.placed("${items_json(own)}, $raw"), MAX_FIXED) } else { .None }
+        d.mistake(item, .BadValue, "This span holds a footnote, but a footnote is an item of its own.", if both is .Some(json) { "Write this in its place: $json." } else { "Write the words and the note as two items next to each other, such as ${rule.placed("\"The north wall is dry.\", {\"footnote\": \"Measured at low tide.\"}")}." })
+    } else if rule.noun == footnote_rule().noun {
+        let last = if words.is_empty() { before } else { last_char(words) }
+        let spans = [p.span.clone() for p in own]
+        add_text(mut spans, Span { text: "" }, if std.text.is_whitespace(last) { "(" } else { " (" })
+        for span in note { add_text(mut spans, span, span.text) }
+        add_text(mut spans, Span { text: "" }, ")")
+        let pieces = [as_item(Chunk { at: item, span: span.clone(), plain: true }, rule) for span in spans]
+        let shown: Option<str> = if is_good && passes(pieces, rule, Line { start: false }, false) { fitting(rule.placed(items_json(pieces)), MAX_FIXED) } else { .None }
+        d.mistake(item, .BadValue, "A footnote cannot hold another footnote.", if shown is .Some(json) { "Write this in its place: $json." } else { "Write the words of the inner note in its place as text, in round brackets." })
+    } else {
+        let lead = if own.is_empty() { "\"The north wall is dry.\"" } else { items_json(own) }
+        let shown: Option<str> = if is_good && passes(own, paragraph_rule([]), Line {}, false) { fitting("[$lead, $raw]", MAX_FIXED) } else { .None }
+        d.mistake(item, .BadValue, "A ${rule.noun} cannot hold a footnote.", "Put it in a paragraph block, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": ${shown ?? NOTED_TEXT}}.")
+    }
+    if own.is_empty() { [Chunk { at: item, span: Span { text: "?" }, plain: false }] } else { words.clone() }
+}
+
+priv fn read_span(mut d: solstice.Description, v: solstice.Value, before: std.text.Char, rule: TextRule) -> Option<Vec<Chunk>> {
     if is_break(d, v) { return .Some([Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }]) }
-    let shape = span_shape()
-    shape.hints = all_hints([rule.span_hints.clone(), std.mem.take(mut shape.hints)])
-    if misplaced(d, v, shape.hints) is .Some(m) {
-        report_misplaced(mut d, v, m, rule, shape.hints)
+    let hints = all_hints([rule.span_hints.clone(), span_shape().hints])
+    let count = d.count()
+    if note_field(d, v, hints) is .Some(at) { return .Some(read_note(mut d, v, at, [], count, before, rule)) }
+    if misplaced(d, v, hints) is .Some(m) {
+        report_misplaced(mut d, v, mut m, rule, hints)
         return .Some(m.chunks.clone())
     }
+    let link_names: Vec<str> = if rule.links { ["link"] } else { names_like(d, v, LINK_NAMES) }
+    let note_names: Vec<str> = if rule.footnotes { ["footnote"] } else { names_like(d, v, NOTE_NAMES) }
+    let shape = solstice.Shape { hints, ..span_shape() }
+    for names in [link_names.clone(), note_names.clone()] { for name in names { if !shape.fields.any({ f => f.name == name }) { shape.fields.push(field(name, "\"https://example.com\"", false)) } } }
     let o = d.object(v, shape)?
     let span = Span { text: "", bold: d.only_true(o, "bold"), italic: d.only_true(o, "italic"), strike: d.only_true(o, "strike"), code: d.only_true(o, "code") }
     let is_raised = d.only_true(o, "superscript")
@@ -974,14 +1367,29 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, rule: TextRule
             d.mistake(at, .BadValue, "A span cannot have both \"superscript\" and \"subscript\".", "Keep the one that you mean. If you mean both, write two spans, one for each part of the text.")
         }
     }
-    let at = o.get("text")?
-    if d.kind(at) is .Array | .Object {
-        d.wrong_type(at, "text in quotes", "Write a span for each part of the text, with its own \"text\" and its own styles.")
-        return .None
+    let words: Option<Vec<Chunk>> = .None
+    if o.get("text") is .Some(at) {
+        if d.kind(at) is .Array | .Object {
+            d.wrong_type(at, "text in quotes", "Write a span for each part of the text, with its own \"text\" and its own styles${if o.get("link") is .Some(_) { ", and the same \"link\" on each" } else { "" }}.")
+        } else if d.text_at(at, rule.example) is .Some(text) {
+            span.text = text.replace("\r\n", "\n")
+            words = .Some([Chunk { at, span: span.clone(), plain: false }])
+        }
     }
-    span.text = d.text_at(at, rule.example)?.replace("\r\n", "\n")
-    .Some([Chunk { at, span, plain: false }])
+    for name in link_names {
+        let .Some(at) = o.get(name) else { continue }
+        let link = read_link(mut d, at, span, rule)
+        if words is .Some(it) { words = .Some([Chunk { span: Span { link, ..span.clone() }, ..it[0].clone() }]) }
+    }
+    let read = words.clone()
+    for name in note_names {
+        let .Some(at) = o.get(name) else { continue }
+        read = .Some(read_note(mut d, v, at, words ?? [Chunk { at: v, span: Span { text: "?" }, plain: false }], count, before, rule))
+    }
+    read
 }
+
+priv fn last_char(pieces: Vec<Chunk>) -> std.text.Char { if pieces.is_empty() { ' ' } else { char_before(pieces[pieces.len() - 1].span.text, pieces[pieces.len() - 1].span.text.len()) } }
 
 priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRule, mut out: Vec<Chunk>) {
     let pieces: Option<Vec<Chunk>> = match d.kind(v) {
@@ -992,7 +1400,7 @@ priv fn read_pieces(mut d: solstice.Description, v: solstice.Value, rule: TextRu
             }
             return
         },
-        .Object => read_span(mut d, v, rule),
+        .Object => read_span(mut d, v, last_char(out), rule),
         .Null if d.is_item(v) => {
             d.wrong_type(v, "text in quotes", "Write text in quotes in its place, such as ${rule.example}, or take it out of the list.")
             .None
@@ -1013,13 +1421,19 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
     let kind = d.kind(v)
     if rule.allows_empty && d.raw(v) == "\"\"" { return [] }
     if !rule.spans && kind is .Array | .Object {
-        d.wrong_type(v, "text in quotes", "Write all its words as one text in quotes, such as ${rule.example}. A ${rule.noun} has no styles of its own.")
+        d.wrong_type(v, "text in quotes", "Write all its words as one text in quotes, such as ${rule.example}. A ${rule.noun} has no styles, links or footnotes.")
         return []
     }
     let count = d.count()
     let pieces: Vec<Chunk> = []
-    read_pieces(mut d, v, rule, mut pieces)
-    if pieces.any({ p => has_words(p.span.text) }) {
+    if kind is .Object { read_pieces(mut d, v, TextRule { unlisted: true, ..rule.clone() }, mut pieces) } else { read_pieces(mut d, v, rule, mut pieces) }
+    let bare = bare_links([p.span.clone() for p in pieces])
+    for i in 0..pieces.len() {
+        if !bare[i] || i > 0 && pieces[i - 1].span.link == pieces[i].span.link { continue }
+        let named = Chunk { span: Span { text: "the standard", link: pieces[i].span.link.clone() }, ..pieces[i].clone() }
+        d.mistake(pieces[i].at, .BadText, "This link has no words to click.", "Write the words in \"text\", such as ${fitting(named.json(), MAX_FIXED) ?? LINKED_SPAN}.")
+    }
+    if pieces.any({ p => p.has_words() }) {
         let line = Line { first: rule.item }
         let is_one_string = rule.item && kind is .Array && pieces.len() == 1 && pieces[0].plain
         if is_one_string { pieces[0].at = v }
@@ -1027,25 +1441,30 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
         for i in 0..pieces.len() {
             let spot = Spot { piece: pieces[i].clone(), line, alone: is_alone, last: i + 1 == pieces.len(), after: ranks.clone(), is_item: is_alone && d.is_item(v) }
             let found = flaws(spot.piece.span.text, spot.piece.plain, rule, mut line, spot.last)
-            for flaw in found { spot.report(mut d, flaw, rule) }
+            for flaw in found { if !(bare[i] && flaw is .Empty) { spot.report(mut d, flaw, rule) } }
             if spot.piece.is_break && found.is_empty() {
                 d.mistake(spot.piece.at, .BadValue, "This item stands for a line break, but it holds no text.", if rule.line_breaks { "Write \\n in the text in its place." } else { "Write a space in the text in its place." })
             }
             if spot.piece.plain && rule.line_marks { levels.append_move(marked_levels(spot.piece.span.text, spot.line.start, mut ranks)) }
         }
-    } else if !pieces.is_empty() || d.count() == count {
-        d.mistake(v, .BadText, "${d.subject(v)} holds no text.", rule.empty)
+    } else if !bare.contains(true) && (!pieces.is_empty() || d.count() == count) {
+        let notes = [d.raw(p.at).to_owned() for p in pieces if p.special is .Some(.Footnote(_))]
+        let which = if notes.len() == 1 { "the" } else { "each" }
+        let shown: Option<str> = if d.count() == count { fitting(std.text.join(notes, ", "), MAX_FIXED_PART) } else { .None }
+        let fix = if notes.is_empty() { rule.empty.clone() } else if shown is .Some(json) { "Put $which footnote right after the words it belongs to, such as [${rule.example}, $json]." } else { "Write the words that $which footnote belongs to right before it, as an item of the same list in [ ]." }
+        d.mistake(v, .BadText, "${d.subject(v)} holds no text.", fix)
     }
-    if kind is .Object {
+    let is_listed = rule.links && d.count() > count && !names_like(d, v, NOTE_NAMES).is_empty()
+    if kind is .Object && !is_listed {
         let first = Line { first: true }
         if rule.item && d.count() == count && pieces.len() == 1 && line_mark(pieces[0].span.text, 0, first) is .Some(m) {
             let spot = Spot { piece: pieces[0].clone(), line: first, alone: true, last: true, after: [], is_item: d.is_item(v) }
-            d.wrong_type(v, "text in quotes or a list in [ ]", "Its text holds the mark ${solstice.quoted(pieces[0].span.text[m.from..m.inner])}. ${spot.fix_mark(m, 0, rule, true)}")
+            d.wrong_type(v, "text in quotes or a list in [ ]", "Its text holds the mark ${solstice.quoted(pieces[0].span.text[m.from..m.inner])}. ${spot.fix_mark(d, m, 0, rule, true)}")
             return []
         }
         let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
         let inner = if rule.item && d.is_item(v) { " An item with an inner list needs \"items\", such as $INNER_LIST." } else { "" }
         d.wrong_type(v, "text in quotes or a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json.$inner" } else { "Put [ ] around it.$inner" })
     }
-    [.Span(p.span.clone()) for p in pieces]
+    [p.special.clone() ?? Inline.Span(p.span.clone()) for p in pieces]
 }

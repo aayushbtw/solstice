@@ -21,11 +21,13 @@ priv fn write_span(mut w: WordWriter, span: solstice.word.Span) fails { Refused 
     open_element(mut w.x, "w:r", [])?
     if span != (solstice.word.Span { text: span.text.clone() }) {
         open_element(mut w.x, "w:rPr", [])?
-        if span.code {
-            w.use_font(CODE_FONT)
-            leaf(mut w.x, "w:rStyle", [("w:val", "HTMLCode")])?
-        }
+        if span.code { w.use_font(CODE_FONT) }
+        // A run takes one style, so code in a link gets its looks directly.
+        let is_linked_code = span.code && span.link.is_some()
+        if span.link.is_some() || span.code { leaf(mut w.x, "w:rStyle", [("w:val", if span.link.is_some() { "Hyperlink" } else { "HTMLCode" })])? }
+        if is_linked_code { write_code_fonts(mut w.x)? }
         for (on, name) in [(span.bold, "w:b"), (span.bold, "w:bCs"), (span.italic, "w:i"), (span.italic, "w:iCs"), (span.strike, "w:strike")] { if on { leaf(mut w.x, name, [])? } }
+        if is_linked_code { write_code_fill(mut w.x)? }
         match span.script {
             .Baseline => {},
             .Superscript => leaf(mut w.x, "w:vertAlign", [("w:val", "superscript")])?,
@@ -38,9 +40,18 @@ priv fn write_span(mut w: WordWriter, span: solstice.word.Span) fails { Refused 
 }
 
 priv fn write_runs(mut w: WordWriter, text: Vec<solstice.word.Inline>) fails { Refused } {
+    let open: Option<solstice.word.Link> = .None
     for item in text {
+        let link: Option<solstice.word.Link> = if item is .Span(span) { span.link.clone() } else { .None }
+        if link != open {
+            if open.is_some() { close_element(mut w.x) }
+            if link is .Some(to) { open_link(mut w, to)? }
+            open = link
+        }
         match item {
             .Span(span) => write_span(mut w, span)?,
+            .Footnote(note) => write_footnote(mut w, note)?,
         }
     }
+    if open.is_some() { close_element(mut w.x) }
 }

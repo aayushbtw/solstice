@@ -1,5 +1,37 @@
 namespace solstice
 
+const LINKED_JSON: str = r##"{
+  "format": "word/1", "title": "Harbour survey", "subtitle": "The walls and the gate in May", "language": "en-GB",
+  "content": [
+    {"type": "heading", "level": 1, "text": "Summary", "id": "summary"},
+    {"type": "paragraph", "text": ["The north wall leaks", {"footnote": "Measured at low tide."}, ". Read the ", {"text": "next steps", "link": "#next_steps"}, " first."]},
+    {"type": "heading", "level": 1, "text": "Findings", "id": "findings-größe"},
+    {"type": "paragraph", "text": [
+      "The ", {"text": "tide tables", "link": "https://example.com/tides"}, " and the ", {"text": "same tables", "bold": true, "link": "https://example.com/tides"},
+      " show the height. The ", {"text": "map of the quay", "link": "https://example.com/maps/quay_(north)?year=2026&view=plan%20A&tag='old'#key"}, " shows the place."
+    ]},
+    {"type": "paragraph", "text": [
+      "Run ", {"text": "drain --all", "code": true, "link": "https://example.com/tools/drain"}, " or see the ",
+      {"text": "pump ", "link": "https://example.com/pump"}, {"text": "manual", "italic": true, "link": "https://example.com/pump"}, ".\nThe gate is shut", {"footnote": [
+        "See the ", {"text": "gate log", "link": "https://example.com/tides"}, " of ", {"text": "May", "bold": true}, ", or the ", {"text": "summary", "link": "#summary"}, ".\nThe log uses ", {"text": "UTC", "code": true}, "."
+      ]}, "."
+    ]},
+    {"type": "list", "style": "number", "items": [
+      ["Close the ", {"text": "gate", "link": "https://example.com/gate"}, {"footnote": "At high tide."}, "."],
+      {"text": ["Check the ", {"text": "findings", "link": "#findings-größe"}, {"footnote": ["See the ", {"text": "check list", "link": "https://example.com/checks"}, "."]}], "style": "bullet", "items": [
+        [{"text": "The hatch", "bold": true, "link": "https://example.com/hatch"}, {"footnote": "It is heavy."}], "The seal"
+      ]}
+    ]},
+    {"type": "table", "caption": "The walls in May", "header": ["Wall", [{"text": "Length", "link": "https://example.com/length"}, {"footnote": "In metres."}]], "rows": [
+      [[{"text": "North", "link": "#summary"}], ["120", {"footnote": "At low tide."}]], ["East", [{"text": "85.50", "link": "https://example.com/east"}]]
+    ]},
+    {"type": "quote", "text": ["The gate is ", {"text": "shut", "link": "https://example.com/gate"}, {"footnote": "In winter."}, "."]},
+    {"type": "page_break"},
+    {"type": "heading", "level": 1, "text": "Next steps", "id": "next_steps"},
+    {"type": "paragraph", "text": ["Write to ", {"text": "the harbour office", "link": "mailto:office@example.com,gate@example.com?subject=North%20wall%20%26%20gate"}, ", or go back to the ", {"text": "findings", "link": "#findings-größe"}, "."]}
+  ]
+}"##
+
 fn describe(fields: str, content: str) -> str { "{\"format\": \"word/1\", \"title\": \"Kite club\", \"language\": \"en-GB\", $fields\"content\": [$content]}" }
 
 fn new_build() -> BuildReport { BuildReport { file: "in.json", output: "out.docx" } }
@@ -14,10 +46,12 @@ fn build_here(json: str) -> BuiltWord needs { std.test.Asserts, std.sys.Fs } fai
     build_word(it, pictures)?
 }
 
-fn body_of(json: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } {
-    let xml = part_text(build_text(json)?.package, "word/document.xml")?
+fn body_in(p: Package) -> str fails { Fault, std.NotFound, std.Malformed } {
+    let xml = part_text(p, "word/document.xml")?
     xml[std.text.find(xml, "<w:body>")? + 8..std.text.find(xml, "<w:sectPr>")?].clone()
 }
+
+fn body_of(json: str) -> str needs { std.test.Asserts } fails { Fault, Refused, std.NotFound, std.Malformed } { body_in(build_text(json)?.package)? }
 
 test "a span's styles become run properties in the order of the schema" {
     let cases: Vec<(str, str)> = [
@@ -124,4 +158,17 @@ test "size, orientation and margins set the page" {
 test "the theme and the accent colour reach the styles" {
     let package = build_text(describe(r##""theme": "classic", "accent": "#0A5C36", "##, r#"{"type": "paragraph", "text": "a"}"#))?.package
     assert part_text(package, "word/theme/theme1.xml")?.contains("Georgia") && part_text(package, "word/styles.xml")?.contains("0A5C36")
+}
+
+test "a description with every kind of link and footnote becomes a file that passes the checks" {
+    let word = build_text(LINKED_JSON)?
+    assert_checks("links", word.package, "")
+    assert check("links.docx", word.package.archive.to_bytes()).exit == 0
+    std.r#test.assert_eq_str("counts", word.counts.line(), "A4 portrait, 3 headings, 4 paragraphs, 1 list, 1 table, 1 quote, 0 code blocks, 0 images, 18 links, 8 footnotes.")
+    let quay = "https://example.com/maps/quay_(north)?year=2026&view=plan%20A&tag='old'#key"
+    let mail = "mailto:office@example.com,gate@example.com?subject=North%20wall%20%26%20gate"
+    let found = std.text.join(addresses_of(word.package, "word/document.xml")?, "\n")
+    for address in ["https://example.com/tides", quay, "https://example.com/tools/drain", "https://example.com/pump", "https://example.com/gate", "https://example.com/hatch", "https://example.com/length", "https://example.com/east", mail] { std.r#test.assert_msg(found.contains(" $address"), "$address is not in:\n$found") }
+    std.r#test.assert_eq_str("notes", std.text.join(addresses_of(word.package, "word/footnotes.xml")?, "\n"), "link2 https://example.com/checks\nlink1 https://example.com/tides")
+    std.r#test.assert_eq_str("found", "${found.split("\n").len()}", "9")
 }

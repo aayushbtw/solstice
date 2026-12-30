@@ -31,8 +31,8 @@ pub fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unre
 /// A zip package. The archive keeps every part's compressed bytes.
 pub struct Package { archive: zip.Archive }
 
-/// A link inside the package. `kind` is the full Type address and `target` is the part's name.
-pub struct Relationship { pub id: str, pub kind: str, pub target: str }
+/// A link from a part or the package. `kind` is the full Type address. `target` is the part's name, or a whole address when the link is `external`.
+pub struct Relationship { pub id: str, pub kind: str, pub target: str, pub external: bool = false }
 
 fn limits(part_bytes: u64) -> zip.Options {
     zip.Options {
@@ -395,7 +395,7 @@ priv fn add_part(mut p: Package, name: str, content_type: str, data: [u8]) fails
     replace_part(mut p, types, listed)?
 }
 
-/// Links `source` to other parts of the package. The package itself is source "". The caller picks ids that `source` does not use yet.
+/// Links `source` to other parts of the package, or to outside addresses, which are written as given. The package itself is source "". The caller picks ids that `source` does not use yet.
 priv fn add_relationships(mut p: Package, source: str, links: Vec<Relationship>) fails { Fault, Refused } {
     if links.is_empty() { return }
     let index = p.find(rels_of(source))
@@ -405,8 +405,10 @@ priv fn add_relationships(mut p: Package, source: str, links: Vec<Relationship>)
     for l in links {
         if ids.contains(l.id) { fail repeated_id(part, l.id) }
         ids.insert(l.id.clone())
-        let target = uri_path(std.path.relative_in(.Posix, folder_of(source), l.target))
-        rows.push([("Id", l.id.clone()), ("Type", l.kind.clone()), ("Target", target)])
+        let target = if l.external { l.target.clone() } else { uri_path(std.path.relative_in(.Posix, folder_of(source), l.target)) }
+        let row: Vec<(str, str)> = [("Id", l.id.clone()), ("Type", l.kind.clone()), ("Target", target)]
+        if l.external { row.push(("TargetMode", "External")) }
+        rows.push(row)
     }
     let data = if index is .Some(i) { p.read_xml(i)? } else { empty_relationships()? }
     let linked_up = with_rows(part, move data, "Relationship", rows) { tag =>

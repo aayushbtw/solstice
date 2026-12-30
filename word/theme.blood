@@ -29,9 +29,10 @@ priv struct Look {
     headings: Vec<TextLook>
     caption: TextLook
     quote: TextLook
+    footnote: TextLook
 }
 
-priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, num: Option<u64> = .None, frame: StyleFrame = .Plain }
+priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, num: Option<u64> = .None, frame: StyleFrame = .Plain, is_note: bool = false }
 
 priv fn rgb(hex: u64) -> solstice.word.Color { solstice.word.Color { r: (hex >> 16).to_u8(), g: (hex >> 8 & 0xFF).to_u8(), b: (hex & 0xFF).to_u8() } }
 
@@ -65,6 +66,7 @@ priv fn theme_look(theme: solstice.word.Theme) -> Look {
             ],
             caption: TextLook { half_points: 18, ink: .Some(.Muted), points_after: 8 },
             quote: TextLook { half_points: 22, ink: .Some(.Muted), points_after: 8 },
+            footnote: TextLook { half_points: 18, points_after: 2 },
         },
         .Classic => Look {
             name: "Classic", font: "Georgia", panose: "02040502050405020303", family: "roman",
@@ -82,6 +84,7 @@ priv fn theme_look(theme: solstice.word.Theme) -> Look {
             ],
             caption: TextLook { half_points: 18, italic: true, ink: .Some(.Muted), points_after: 8 },
             quote: TextLook { half_points: 21, ink: .Some(.Muted), points_after: 8 },
+            footnote: TextLook { half_points: 18, points_after: 2 },
         },
     }
 }
@@ -100,6 +103,7 @@ priv fn style_rows(look: Look) -> Vec<StyleRow> {
     rows.push(StyleRow { id: "ListNumber", name: "List Number", priority: 36, look: item, num: .Some(NUMBER_NUM) })
     rows.push(StyleRow { id: "Quote", name: "Quote", priority: 29, look: look.quote, frame: .Bar })
     rows.push(StyleRow { id: "HTMLPreformatted", name: "HTML Preformatted", priority: 99, look: TextLook { half_points: 19, points_after: 8 }, single_line: true, frame: .Code })
+    rows.push(StyleRow { id: "FootnoteText", name: "footnote text", priority: 99, look: look.footnote, single_line: true, is_note: true })
     rows
 }
 
@@ -148,9 +152,9 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
     let own = row.look
     open_style(mut x, "paragraph", row.id, row.name)?
     leaf(mut x, "w:basedOn", [("w:val", "Normal")])?
-    leaf(mut x, "w:next", [("w:val", if row.num is .Some(_) { row.id.clone() } else { "Normal" })])?
+    if !row.is_note { leaf(mut x, "w:next", [("w:val", if row.num is .Some(_) { row.id.clone() } else { "Normal" })])? }
     leaf(mut x, "w:uiPriority", [("w:val", "${row.priority}")])?
-    leaf(mut x, "w:qFormat", [])?
+    leaf(mut x, if row.is_note { "w:unhideWhenUsed" } else { "w:qFormat" }, [])?
     open_element(mut x, "w:pPr", [])?
     if row.keep_next { leaf(mut x, "w:keepNext", [])? }
     if row.level.is_some() { leaf(mut x, "w:keepLines", [])? }
@@ -182,6 +186,12 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
     close_element(mut x)
 }
 
+/// The looks of code, in two parts because the schema puts bold and italic between them.
+priv fn write_code_fill(mut x: XmlWriter) fails { Refused } {
+    leaf(mut x, "w:noProof", [])?
+    write_light_fill(mut x)?
+}
+
 priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     let x = word_part("w:styles")?
     open_element(mut x, "w:docDefaults", [])?
@@ -201,6 +211,14 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     default_styles(mut x)?
     for row in style_rows(look) { write_style(mut x, look, row)? }
     write_table_style(mut x, look)?
+    open_style(mut x, "character", "FootnoteReference", "footnote reference")?
+    leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
+    leaf(mut x, "w:uiPriority", [("w:val", "99")])?
+    leaf(mut x, "w:unhideWhenUsed", [])?
+    open_element(mut x, "w:rPr", [])?
+    leaf(mut x, "w:vertAlign", [("w:val", "superscript")])?
+    close_element(mut x)
+    close_element(mut x)
     open_style(mut x, "character", "Hyperlink", "Hyperlink")?
     leaf(mut x, "w:basedOn", [("w:val", "DefaultParagraphFont")])?
     leaf(mut x, "w:uiPriority", [("w:val", "99")])?
@@ -216,13 +234,12 @@ priv fn themed_styles(look: Look, language: str) -> Vec<u8> fails { Refused } {
     leaf(mut x, "w:unhideWhenUsed", [])?
     open_element(mut x, "w:rPr", [])?
     write_code_fonts(mut x)?
-    leaf(mut x, "w:noProof", [])?
-    write_light_fill(mut x)?
+    write_code_fill(mut x)?
     finish_xml(move x)
 }
 
-priv fn themed_settings(language: str) -> Vec<u8> fails { Refused } {
-    let x = open_settings()?
+priv fn themed_settings(language: str, has_notes: bool) -> Vec<u8> fails { Refused } {
+    let x = open_settings(has_notes)?
     // `w:val` also picks the font for Latin text, so a language with its own script font would replace the theme's Latin font.
     leaf(mut x, "w:themeFontLang", [("w:val", "en-US"), ("w:eastAsia", language.clone()), ("w:bidi", language.clone())])?
     let mapping: Vec<(str, str)> = [("w:bg1", "light1"), ("w:t1", "dark1"), ("w:bg2", "light2"), ("w:t2", "dark2")]
@@ -297,7 +314,7 @@ priv fn themed(title: str, language: str, theme: solstice.word.Theme, accent: Op
     let p = blank(title, language)?
     apply_changes(mut p, [
         Change { part: "word/styles.xml", data: .Some(themed_styles(look, language)?) },
-        Change { part: "word/settings.xml", data: .Some(themed_settings(language)?) },
+        Change { part: "word/settings.xml", data: .Some(themed_settings(language, false)?) },
         Change { part: "word/fontTable.xml", data: .Some(font_table(fonts)?) },
     ])?
     add_part(mut p, "word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme_part(look)?)?

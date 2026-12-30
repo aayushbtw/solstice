@@ -84,7 +84,18 @@ struct Node {
 struct Placed { offset: u64, mistake: Mistake }
 
 /// A JSON file, and the mistakes found in it so far.
-pub struct Description { source: str, nodes: Vec<Node>, placed: Vec<Placed>, uncounted: u64 }
+pub struct Description {
+    source: str
+    nodes: Vec<Node>
+    placed: Vec<Placed>
+    uncounted: u64
+    /// The ids that a link may lead to, as written and as their fixes write them.
+    pub link_ids: std.BTreeSet<str> = std.BTreeSet.new()
+    /// The valid ones that are short enough for fixes to show, in the order of the file.
+    pub listed_ids: Vec<str> = []
+    /// How many valid ones are too long to show.
+    pub long_ids: u64 = 0
+}
 
 /// Fails when the file cannot be read as JSON at all.
 pub fn Description.parse(data: [u8]) -> Description fails { Mistake } {
@@ -276,7 +287,7 @@ pub fn shown_part(json: str, limit: u64) -> (str, bool) {
     (out, false)
 }
 
-priv fn is_hidden(c: std.text.Char) -> bool {
+fn is_hidden(c: std.text.Char) -> bool {
     std.text.is_term_hazard(c) || c > ' ' && std.text.is_whitespace(c) || c == 0xad || c == 0x180e || c >= 0x200b && c <= 0x200d
         || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c >= 0xfff9 && c <= 0xfffb || c >= 0xe0000 && c <= 0xe007f
 }
@@ -407,7 +418,7 @@ priv fn plain(name: str) -> str {
 priv fn digits(text: str) -> Vec<u8> { [text.byte(i) for i in 0..text.len() if std.text.is_ascii_digit(text.byte(i))] }
 
 /// The names that `word` is most likely a slip of. More than one is a tie. Another digit is another name, not a slip.
-priv fn closest(word: str, names: Vec<str>) -> Vec<str> {
+fn closest(word: str, names: Vec<str>) -> Vec<str> {
     let best: Vec<str> = []
     if word.len() > MAX_SHOWN { return best }
     let written = plain(word)

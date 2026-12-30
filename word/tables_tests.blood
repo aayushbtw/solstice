@@ -91,6 +91,7 @@ test "a column is right when every filled cell is a number, and align overrides 
     let cases: Vec<(str, str)> = [
         (r#"["1.200,50 €"], ["CHF 1,200"], ["(1,200)"]"#, "right"), (r#"["5"], [""], ["-"], ["–"], ["—"], ["−"], ["N/A"], ["n/a"]"#, "right"), (r#"["5"], ["555 0100"]"#, "left"),
         (r#"[""], ["-"]"#, "left"), (r#"["5\n6"]"#, "left"), (r#"["5"], ["five"]"#, "left"), (r#"[["1,", {"text": "200", "bold": true}]]"#, "right"),
+        (r#"[["120", {"footnote": "At low tide."}]], ["5"]"#, "right"), (r#"[[{"text": "120", "link": "https://example.com"}]], ["5"]"#, "right"), (r#"[["a", {"footnote": "5"}]], ["5"]"#, "left"),
     ]
     for (rows, want) in cases {
         std.r#test.assert_eq_str(rows, shown_columns("\"header\": [\"Length\"], \"rows\": [$rows]", "")?, "$want 9026")
@@ -233,6 +234,8 @@ test "a header inside a second list is one mistake, and no row is blamed for it"
         Row { json: "\"header\": [[\"$long\", \"$long\"]], \"rows\": [[\"Bolt\", \"5\"]]", want: r#"wrong_type content[0].header[0] This item must be text in quotes, not a list. | Take out the outer [ ] of "header", so that each name is an item of its own."# },
         Row { json: r#""header": [["Item", " Qty"]], "rows": [["Bolt"], [["Nut", "s"]]]"#, want: "" },
         Row { json: r#""header": [["Item"]], "rows": [["Bolt"]]"#, want: "" },
+        Row { json: r#""header": [["Item", {"footnote": "x"}]], "rows": [["Bolt", "5"]]"#, want: r#"bad_value content[0].rows[0] This row has 2 cells, but "header" has 1 cell. | Take out the cells that are too many, or add a name for each of them to "header"."# },
+        Row { json: r#""header": [["Item", {"footnote": "x"}]], "rows": [["Bolt"]]"#, want: "" },
     ], "$BEFORE{\"type\": \"table\", ", "}]}")?
 }
 
@@ -242,12 +245,14 @@ test "a row written as an object gets a fix that is accepted, or the general one
     let cases: Vec<(str, str)> = [
         (r#"{"Length": {"text": "95", "bold": true}, "Wall": "North"}"#, r#"Write it like this: ["North", [{"text": "95", "bold": true}]]."#),
         (r#"{"Wall": ["a ", {"text": "b", "bold": true}], "Length": null}"#, r#"Write it like this: [["a ", {"text": "b", "bold": true}], ""]."#),
+        (r##"{"Wall": {"text": "a", "link": "#gate"}, "Length": ["95", {"footnote": "x"}]}"##, r##"Write it like this: [[{"text": "a", "link": "#gate"}], ["95", {"footnote": "x"}]]."##), (r##"{"Wall": [{"text": "a", "link": "#gone"}], "Length": "95"}"##, GENERAL_ROW),
         (r#"{"Wall": {"glow": true}, "Length": "95"}"#, GENERAL_ROW), (r#"{"Wall": "**b**", "Length": "95"}"#, GENERAL_ROW),
         (r#"{"Wall": [], "Length": "95"}"#, GENERAL_ROW), (r#"{"Wall": [null], "Length": "95"}"#, GENERAL_ROW),
     ]
     for (row, want) in cases {
         let start = "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\", \"Length\"], \"rows\": ["
-        std.r#test.assert_eq_str(row, problems("$start$row]}]}")?, "wrong_type content[0].rows[0] This item must be a list in [ ], not an object. | $want")
-        if shown_after(want, "like this: ") is .Some(json) { std.r#test.assert_eq_str(json, problems("$start$json]}]}")?, "") }
+        let after = "]}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"gate\"}]}"
+        std.r#test.assert_eq_str(row, problems("$start$row$after")?, "wrong_type content[0].rows[0] This item must be a list in [ ], not an object. | $want")
+        if shown_after(want, "like this: ") is .Some(json) { std.r#test.assert_eq_str(json, problems("$start$json$after")?, "") }
     }
 }

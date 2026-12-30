@@ -9,6 +9,20 @@ const PAGE_PLACES: Vec<str> = ["page", "pagesize", "size", "orientation", "margi
 const PUT_IN_SUBTITLE: str = "Write it in the subtitle, such as \"subtitle\": \"Harbour office, May 2026\"."
 const PUT_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"The north wall is \", {\"text\": \"unsafe\", \"bold\": true}, \".\"]."
 const PUT_IN_QUOTE: str = "Write it in \"text\" after the words, on a new line, such as \"text\": \"The north wall is dry.\\nHarbour office, May 2026\"."
+const PUT_ON_HEADING: str = "Links lead to headings only. Put it on the heading that you mean, such as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": \"findings\"}."
+const PUT_LINK_ON_SPAN: str = "Put it on a span inside \"text\", such as \"text\": [\"See \", $LINKED_SPAN, \".\"]."
+const PUT_LINK_IN_ITEM: str = "Put it on a span inside an item, such as \"items\": [[\"See \", $LINKED_SPAN, \".\"]]."
+const PUT_LINK_IN_CELL: str = "Put it on a span inside a cell, such as \"rows\": [[\"North\", [\"See \", $LINKED_SPAN, \".\"]]]."
+const PUT_LINK_IN_PARAGRAPH: str = "A heading holds no link. Put it in a paragraph block, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}."
+const PUT_NOTE_IN_TEXT: str = "Put it inside \"text\", right after the words it belongs to, such as \"text\": $NOTED_TEXT."
+const PUT_NOTE_IN_ITEM: str = "Put it inside an item, right after the words it belongs to, such as \"items\": [$NOTED_TEXT]."
+const PUT_NOTE_IN_CELL: str = "Put it inside a cell, right after the words it belongs to, such as \"rows\": [[\"North\", [\"120\", {\"footnote\": \"Measured at low tide.\"}]]]."
+const PUT_NOTE_IN_PARAGRAPH: str = "A heading holds no footnote. Put it in a paragraph block, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}."
+const PUT_IMAGE_LINK: str = "An image and its caption hold no link. Put it in a paragraph block, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}."
+const PUT_IMAGE_NOTE: str = "An image and its caption hold no footnote. Put it in a paragraph block, right after the words it belongs to, such as {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}."
+const ID_NAMES: Vec<str> = ["id", "anchor", "slug", "bookmark"]
+const LINK_NAMES: Vec<str> = ["link", "url", "href", "address", "hyperlink"]
+const NOTE_NAMES: Vec<str> = ["footnote", "note", "fn", "footnotes"]
 const NO_STYLE: str = "For a heading, write this block as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"} with its own text. For other looks, the theme decides."
 const MAX_LANGUAGE: u64 = 84
 // From Unicode CLDR 49: likelySubtags, scriptMetadata and aliases.
@@ -58,7 +72,7 @@ pub fn Page.sheet(p: Page) -> Sheet {
 pub fn Page.text_width(p: Page) -> u64 { p.sheet().width - 2 * p.sheet().sides }
 
 @derive(Eq)
-pub struct HeadingBlock { pub level: u64, pub text: Vec<Inline> }
+pub struct HeadingBlock { pub level: u64, pub text: Vec<Inline>, pub id: Option<str> = .None }
 
 @derive(Eq)
 pub struct ParagraphBlock { pub text: Vec<Inline> }
@@ -130,11 +144,11 @@ priv fn text_hints() -> Vec<solstice.Hint> {
 
 priv fn block_shapes() -> Vec<solstice.Shape> {
     [
-        solstice.Shape { name: "heading", fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true)], hints: all_hints([renamed(["depth", "heading_level"], "level"), renamed(["heading"], "text"), advised(["style"], LOOKS), text_hints()]) },
-        solstice.Shape { name: "paragraph", fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)], hints: all_hints([advised(["style", "heading", "level"], NO_STYLE), text_hints()]) },
-        solstice.Shape { name: "quote", fields: [field("type", "\"quote\"", true), field("text", quote_rule().example, true)], hints: all_hints([renamed(["quote"], "text"), advised(["author", "source", "cite", "citation", "attribution", "by"], PUT_IN_QUOTE), advised(["style"], LOOKS), text_hints()]) },
+        solstice.Shape { name: "heading", fields: [field("type", "\"heading\"", true), field("level", "1", true), field("text", "\"Findings\"", true), field("id", "\"findings\"", false)], hints: all_hints([renamed(["depth", "heading_level"], "level"), renamed(["heading"], "text"), renamed(["anchor", "slug", "bookmark"], "id"), advised(["style"], LOOKS), advised(LINK_NAMES, PUT_LINK_IN_PARAGRAPH), advised(NOTE_NAMES, PUT_NOTE_IN_PARAGRAPH), text_hints()]) },
+        solstice.Shape { name: "paragraph", fields: [field("type", "\"paragraph\"", true), field("text", "\"The north wall is dry.\"", true)], hints: all_hints([advised(["style", "heading", "level"], NO_STYLE), advised(ID_NAMES, PUT_ON_HEADING), advised(LINK_NAMES, PUT_LINK_ON_SPAN), advised(NOTE_NAMES, PUT_NOTE_IN_TEXT), text_hints()]) },
+        solstice.Shape { name: "quote", fields: [field("type", "\"quote\"", true), field("text", quote_rule().example, true)], hints: all_hints([renamed(["quote"], "text"), advised(["author", "source", "cite", "citation", "attribution", "by"], PUT_IN_QUOTE), advised(["style"], LOOKS), advised(ID_NAMES, PUT_ON_HEADING), advised(LINK_NAMES, PUT_LINK_ON_SPAN), advised(NOTE_NAMES, PUT_NOTE_IN_TEXT), text_hints()]) },
         solstice.Shape { name: "code", fields: [field("type", "\"code\"", true), field("text", CODE_TEXT, true)], hints: code_hints() },
-        solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: advised(["text", "content"], "Put the text in a paragraph block after the page break.") },
+        solstice.Shape { name: "page_break", fields: [field("type", "\"page_break\"", true)], hints: all_hints([advised(["text", "content"], "Put the text in a paragraph block after the page break."), advised(ID_NAMES, PUT_ON_HEADING)]) },
         list_shape(),
         table_shape(),
         image_shape(),
@@ -145,7 +159,49 @@ priv fn block_shapes() -> Vec<solstice.Shape> {
 @derive(Copy)
 priv struct Step { block: solstice.Value, at: solstice.Value, level: u64, to: u64, above: u64 = 0, is_wrong: bool = false, is_misread: bool = false }
 
-priv struct Outline { steps: Vec<Step> = [], ranks: Vec<Rank> = [] }
+/// `ids` holds each good id in the file and each one given out by a fix, and whether a heading before this place has it.
+/// `numbers` holds the next number to try after a repeated id.
+priv struct Outline { steps: Vec<Step> = [], ranks: Vec<Rank> = [], ids: std.BTreeMap<str, bool> = std.BTreeMap.new(), numbers: std.BTreeMap<str, u64> = std.BTreeMap.new() }
+
+/// Links may come before their headings, so this runs before any text is read.
+priv fn Outline.find_ids(mut s: Outline, mut d: solstice.Description, blocks: Vec<solstice.Value>) {
+    for block in blocks {
+        if !(d.kind(block) is .Object) { continue }
+        for field in d.children(block) {
+            if !ID_NAMES.contains(known_name(d, field, []).lower()) { continue }
+            let written = if d.kind(field) is .Number { d.raw(field).to_owned() } else { d.string(field) ?? "" }
+            let id = id_of(written)
+            if id != "" && id == written { s.ids.insert(id.clone(), false) }
+            if written != "" && id != written { d.link_ids.insert(written) }
+            if id != "" && d.link_ids.insert(id.clone()) { if std.text.char_count(id) <= MAX_FIXED_PART { d.listed_ids.push(id) } else { d.long_ids += 1 } }
+        }
+    }
+    for block in blocks { allow_ids(mut d, block, false) }
+}
+
+/// Lets links lead to each id at any depth in `v`, because the heading of an id in the wrong place or of the wrong type is there.
+priv fn allow_ids(mut d: solstice.Description, v: solstice.Value, is_id: bool) {
+    match d.kind(v) {
+        .Array | .Object => for child in d.children(v) { allow_ids(mut d, child, is_id || ID_NAMES.contains(name_of(d, child).lower())) },
+        .Null => {},
+        _ if is_id => {
+            let written = d.string(v) ?? d.raw(v).to_owned()
+            for id in [id_of(written), written] { if id != "" { d.link_ids.insert(id.clone()) } }
+        },
+        _ => {},
+    }
+}
+
+priv fn Outline.free_id(mut s: Outline, d: solstice.Description, id: str) -> str {
+    if !s.ids.contains(id) {
+        s.ids.insert(id.clone(), true)
+        return id.clone()
+    }
+    let number = s.numbers.get_cloned(id) ?? 2
+    while d.link_ids.contains("$id-$number") { number += 1 }
+    s.numbers.insert(id.clone(), number + 1)
+    "$id-$number"
+}
 
 priv fn Outline.add(mut s: Outline, block: solstice.Value, at: solstice.Value, level: u64, is_misread: bool) {
     let above = last_rank(s.ranks)
@@ -197,13 +253,34 @@ priv fn Outline.report(s: Outline, mut d: solstice.Description) {
     }
 }
 
+priv fn read_id(mut d: solstice.Description, o: solstice.Object, mut outline: Outline) -> Option<str> {
+    let v = o.get("id")?
+    let written = d.text_at(v, o.example("id"))?
+    let id = id_of(written)
+    let is_good = id != "" && id == written
+    if is_good && !(outline.ids.get_cloned(id) ?? false) {
+        outline.ids.insert(id.clone(), true)
+        return .Some(id)
+    }
+    let free = outline.free_id(d, if id == "" { "findings" } else { id })
+    let new = fitting(std.json.encode(free), MAX_FIXED_PART)
+    let link = std.json.encode("#$free")
+    if is_good {
+        d.mistake(v, .BadValue, "Another heading before this one has the id ${solstice.quoted(id)}.", if new is .Some(json) { "Write \"id\": $json instead, and $link in the links to this heading." } else { "Write another id that no heading has." })
+    } else {
+        d.mistake(v, .BadValue, "${d.subject(v)} must be letters, digits, \"-\" and \"_\" only, not ${solstice.quoted(written)}.", if new is .Some(json) { "Write \"id\": $json instead, and $link in the links to this heading." } else { "Write a short id of letters, digits, \"-\" and \"_\" that no other heading has." })
+    }
+    .None
+}
+
 priv fn read_heading(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, mut outline: Outline) -> Option<Body> {
     let at = o.get("level")
     let meant: Option<u64> = if at is .Some(found) { d.meant_whole(found, 1, 4) } else { .None }
     let level = if meant is .Some(_) { meant } else { d.whole(o, "level", 1, 4) }
+    let id = read_id(mut d, o, mut outline)
     let text = if o.get("text") is .Some(at) { read_inline(mut d, at, heading_rule()) } else { [] }
     if level is .Some(n) && at is .Some(found) { outline.add(v, found, n, !d.in_digits(found)) } else { outline.miss() }
-    .Some(.Heading(HeadingBlock { level: level?, text }))
+    .Some(.Heading(HeadingBlock { level: level?, text, id }))
 }
 
 priv fn read_paragraph(mut d: solstice.Description, v: solstice.Value, o: solstice.Object, mut outline: Outline) -> Option<Body> {
@@ -220,17 +297,16 @@ priv fn read_code_block(mut d: solstice.Description, o: solstice.Object) -> Opti
 
 priv fn refuse_loose_item(mut d: solstice.Description, v: solstice.Value, after: Vec<Rank>) {
     let fix = match d.kind(v) {
-        .Str => if blocks_for(v, d.string(v) ?? "", after) is .Some(json) { "Write it as a block: $json." } else if has_inner_marks(d.string(v) ?? "") { NESTED_LINES } else { "Put it in a paragraph block, such as $PARAGRAPH." },
+        .Str => if blocks_for(d, v, d.string(v) ?? "", after) is .Some((json, more)) { "Write it as a block: $json.$more" } else if has_inner_marks(d.string(v) ?? "") { NESTED_LINES } else { "Put it in a paragraph block, such as $PARAGRAPH." },
         .Array => "Put its blocks in the outer list, in its place.",
         _ => "Write a block in its place, such as $PARAGRAPH.",
     }
     d.wrong_type(v, "an object in { }", fix)
 }
 
-priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>) -> Vec<Block> {
+priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>, mut outline: Outline) -> Vec<Block> {
     let shapes = block_shapes()
     let blocks: Vec<Block> = []
-    let outline = Outline {}
     let page_break: Option<solstice.Value> = .None
     let is_page_empty = !show_title
     for v in items {
@@ -271,24 +347,24 @@ priv fn read_blocks(mut d: solstice.Description, items: Vec<solstice.Value>, sho
     blocks
 }
 
-priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>) -> Vec<Block> {
+priv fn read_content(mut d: solstice.Description, v: solstice.Value, show_title: bool, page: Option<Page>, mut images: Vec<ImageRequest>, mut outline: Outline) -> Vec<Block> {
     let example = "[$PARAGRAPH]"
     let count = d.count()
     match d.kind(v) {
         .Array => {
             let items = d.children(v)
             if items.is_empty() { d.mistake(v, .BadValue, "${d.subject(v)} holds no blocks.", "Write at least one block, such as $example.") }
-            read_blocks(mut d, items, show_title, page, mut images)
+            read_blocks(mut d, items, show_title, page, mut images, mut outline)
         },
         .Object => {
-            let blocks = read_blocks(mut d, [v], show_title, page, mut images)
+            let blocks = read_blocks(mut d, [v], show_title, page, mut images, mut outline)
             let shown: Option<str> = if d.count() == count { fitting("[${d.raw(v)}]", MAX_FIXED) } else { .None }
             d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Put [ ] around it: $json." } else { "Put [ ] around it." })
             blocks
         },
         _ => {
-            let shown: Option<str> = if d.string(v) is .Some(text) { blocks_for(v, text, []) } else { .None }
-            d.wrong_type(v, "a list in [ ]", if shown is .Some(json) { "Write a list of blocks: [$json]." } else { "Write a list of blocks, such as $example." })
+            let shown: Option<(str, str)> = if d.string(v) is .Some(text) { blocks_for(d, v, text, []) } else { .None }
+            d.wrong_type(v, "a list in [ ]", if shown is .Some((json, more)) { "Write a list of blocks: [$json].$more" } else { "Write a list of blocks, such as $example." })
             []
         },
     }
@@ -443,6 +519,8 @@ priv fn read_page(mut d: solstice.Description, v: solstice.Value) -> Page {
 pub fn read_document(mut d: solstice.Description, mut images: Vec<ImageRequest>) -> Option<Document> {
     let o = d.object(d.root(), document_shape())?
     d.choice(o, "format", ["word/1"])
+    let outline = Outline {}
+    if o.get("content") is .Some(v) { outline.find_ids(mut d, if d.kind(v) is .Array { d.children(v) } else { [v] }) }
     let title_rule = TextRule { noun: "title", example: o.example("title").to_owned(), empty: "Write the title of the document, such as ${o.example("title")}.", spans: false }
     let title = if o.get("title") is .Some(v) { read_inline(mut d, v, title_rule) } else { [] }
     let show_title = d.flag(o, "show_title") ?? true
@@ -458,8 +536,8 @@ pub fn read_document(mut d: solstice.Description, mut images: Vec<ImageRequest>)
     let before = d.count()
     let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
     let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at.lower().replace("_", "")) })
-    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }, mut images) } else { [] }
+    let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }, mut images, mut outline) } else { [] }
     if d.count() > 0 { return .None }
-    let .Span(name) = title[0]
+    let .Span(name) = title[0] else { return .None }
     .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, content })
 }

@@ -69,8 +69,13 @@ priv fn blank_styles(language: str) -> Vec<u8> fails { Refused } {
 }
 
 /// Without mode 15 Word opens the file in Compatibility Mode.
-priv fn open_settings() -> XmlWriter fails { Refused } {
+priv fn open_settings(has_notes: bool) -> XmlWriter fails { Refused } {
     let x = word_part("w:settings")?
+    if has_notes {
+        open_element(mut x, "w:footnotePr", [])?
+        for (_, id) in SEPARATORS { leaf(mut x, "w:footnote", [("w:id", id.clone())])? }
+        close_element(mut x)
+    }
     open_element(mut x, "w:compat", [])?
     for (name, value) in [
         ("compatibilityMode", "15"), ("overrideTableStyleFontSizeAndJustification", "1"), ("enableOpenTypeFeatures", "1"),
@@ -113,7 +118,7 @@ priv fn blank(title: str, language: str) -> Package fails { Fault, Refused } {
     let p = empty_package()?
     add_part(mut p, "word/document.xml", "$WORD_TYPE.document.main+xml", blank_document()?)?
     add_part(mut p, "word/styles.xml", "$WORD_TYPE.styles+xml", blank_styles(language)?)?
-    add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", finish_xml(open_settings()?))?
+    add_part(mut p, "word/settings.xml", "$WORD_TYPE.settings+xml", finish_xml(open_settings(false)?))?
     // Times New Roman is what Word uses when no font is set.
     add_part(mut p, "word/fontTable.xml", "$WORD_TYPE.fontTable+xml", font_table([FontRow { name: "Times New Roman", panose: "02020603050405020304", family: "roman" }])?)?
     add_part(mut p, "docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml", core_properties(title, language)?)?

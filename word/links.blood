@@ -1,0 +1,46 @@
+namespace solstice
+
+/// A Word part whose root element is open and that can hold relationship ids.
+priv fn linkable_part(root: str) -> XmlWriter fails { Refused } {
+    let x = start_xml()
+    open_element(mut x, root, [("xmlns:w", WORD_NS), ("xmlns:r", OFFICE_LINK)])?
+    x
+}
+
+/// The bookmark of a heading. `number` counts from 1 over the headings of the document.
+priv fn bookmark_name(number: u64) -> str { "_Heading$number" }
+
+priv fn heading_numbers(blocks: Vec<solstice.word.Block>) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let number: u64 = 0
+    for block in blocks {
+        let .Heading(heading) = block.body else { continue }
+        number += 1
+        if heading.id is .Some(id) { out.insert(id.clone(), number) }
+    }
+    out
+}
+
+/// Opens a `w:hyperlink`. An id that no heading has makes the build fail at its end.
+priv fn open_link(mut w: WordWriter, link: solstice.word.Link) fails { Refused } {
+    w.counts.links += 1
+    let place: (str, str) = match link {
+        .Web(address) => {
+            let id = w.addresses.get_cloned(address) ?? "link${w.addresses.len() + 1}"
+            w.addresses.insert(address.clone(), id.clone())
+            ("r:id", id)
+        },
+        .Heading(id) => {
+            let number = w.headings.get_cloned(id) ?? 0
+            if number == 0 { w.lost_link = .Some(id.clone()) }
+            ("w:anchor", bookmark_name(number))
+        },
+    }
+    open_element(mut w.x, "w:hyperlink", [place, ("w:history", "1")])?
+}
+
+priv fn web_links(addresses: std.BTreeMap<str, str>) -> Vec<Relationship> {
+    let out: Vec<Relationship> = []
+    addresses.for_each { address, id => out.push(Relationship { id: id.clone(), kind: "$OFFICE_LINK/hyperlink", target: address.clone(), external: true }) }
+    out
+}

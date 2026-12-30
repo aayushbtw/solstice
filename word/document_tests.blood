@@ -37,7 +37,7 @@ test "each mistake in a document field has a place, a message and a fix" {
         Row { json: r#"{"format": "word/1", "title": "**Harbour** survey", "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"markdown title "title" holds Markdown, which would print with its marks: "**Harbour**". | Write it without the marks: "Harbour survey"."# },
         Row { json: r#"{"format": "word/1", "title": "Harbour\nsurvey", "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"bad_text title "title" has a line break, but a title is one line. | Write a space in its place: "Harbour survey"."# },
         Row { json: r#"{"format": "word/1", "title": "", "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"bad_text title "title" holds no text. | Write the title of the document, such as "Harbour survey"."# },
-        Row { json: r#"{"format": "word/1", "title": ["Harbour ", "survey"], "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"wrong_type title "title" must be text in quotes, not a list. | Write all its words as one text in quotes, such as "Harbour survey". A title has no styles of its own."# },
+        Row { json: r#"{"format": "word/1", "title": ["Harbour ", "survey"], "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"wrong_type title "title" must be text in quotes, not a list. | Write all its words as one text in quotes, such as "Harbour survey". A title has no styles, links or footnotes."# },
         Row { json: r#"{"format": "word/1", "title": "Harbour\tsurvey", "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"bad_text title "title" holds a tab. | Write a space in its place: "Harbour survey". If it stands for a backslash and the letter t, write \\t."# },
         Row { json: r#"{"format": "word/1", "title": 2026, "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"wrong_type title "title" must be text in quotes, not a number. | Put quotes around it: "2026"."# },
         Row { json: r#"{"format": "word/1", "title": "See [the harbour](https://example.com)", "language": "en-GB", "content": [{"type": "paragraph", "text": "Dry."}]}"#, want: r#"markdown title "title" holds Markdown, which would print with its marks: "[the harbour](https://example.com)". | Write it without the marks: "See the harbour (https://example.com)"."# },
@@ -157,6 +157,71 @@ test "wrong fields of quotes and code blocks say where the content goes" {
     ], BEFORE, "]}")?
 }
 
+test "a heading id is checked once, and links to it are right" {
+    check_rows([
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Gate", "id": "gate"}, {"type": "heading", "level": 1, "text": "Gate", "id": "Gate-2_ß日"}"#, want: "" },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Gate", "id": "gate"}, {"type": "heading", "level": 1, "text": "Gate", "id": "gate"}, {"type": "heading", "level": 1, "text": "Gate", "id": "gate"}, {"type": "heading", "level": 1, "text": "Gate", "id": "gate-2"}"#, want: r##"bad_value content[1].id Another heading before this one has the id "gate". | Write "id": "gate-3" instead, and "#gate-3" in the links to this heading.
+bad_value content[2].id Another heading before this one has the id "gate". | Write "id": "gate-4" instead, and "#gate-4" in the links to this heading."## },
+        Row { json: r##"{"type": "heading", "level": 1, "text": "Gate", "id": "#gate"}, {"type": "heading", "level": 1, "text": "Gate", "id": "gate"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#gate"}]}"##, want: r##"bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "#gate". | Write "id": "gate-2" instead, and "#gate-2" in the links to this heading."## },
+        Row { json: r##"{"type": "heading", "level": 1, "text": "Gate", "id": "next  steps!"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#next steps!"}]}, {"type": "paragraph", "text": [{"text": "wall", "link": "#next-steps"}]}"##, want: r##"bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "next  steps!". | Write "id": "next-steps" instead, and "#next-steps" in the links to this heading.
+bad_link content[1].text[0].link No heading has the id "next steps!". | Write "link": "#next-steps" instead. If you mean another heading, add "id": "next-steps-2" to it, and write "link": "#next-steps-2" here."## },
+        Row { json: r##"{"type": "heading", "level": 1, "text": "Gate", "id": "next  steps!"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#next  steps!"}]}, {"type": "paragraph", "text": [{"text": "wall", "link": "#next-steps"}]}"##, want: r##"bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "next  steps!". | Write "id": "next-steps" instead, and "#next-steps" in the links to this heading."## },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Gate", "id": ""}"#, want: r##"bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "". | Write "id": "findings" instead, and "#findings" in the links to this heading."## },
+        Row { json: r##"{"type": "heading", "level": 1, "text": "Gate", "id": 3}, {"type": "paragraph", "text": [{"text": "wall", "link": "#3"}]}"##, want: r#"wrong_type content[0].id "id" must be text in quotes, not a number. | Put quotes around it: "3"."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Gate", "id": null}"#, want: r#"wrong_type content[0].id "id" must be a value, not null. | Leave "id" out, or give it a value, such as "id": "findings"."# },
+        Row { json: r##"{"type": "heading", "level": 1, "text": "Gate", "anchor": "gate"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#gate"}]}"##, want: r#"unknown_field content[0].anchor This heading has no field "anchor". | Rename it to "id"."# },
+        Row { json: r#"{"type": "heading", "level": 7, "text": "Gate", "id": "a b"}"#, want: r##"bad_value content[0].level "level" must be from 1 to 4, not 7. | Write a whole number from 1 to 4, such as "level": 1 here.
+bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "a b". | Write "id": "a-b" instead, and "#a-b" in the links to this heading."## },
+        Row { json: r##"{"type": "chart", "id": "gate"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#gate"}]}"##, want: r#"bad_value content[0].type There is no type "chart". | Write "type" as "heading", "paragraph", "quote", "code", "page_break", "list", "table" or "image"."# },
+        Row { json: r##"{"type": "paragraph", "text": "Dry.", "id": "gate"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#gate"}]}"##, want: r#"unknown_field content[0].id This paragraph has no field "id". | Links lead to headings only. Put it on the heading that you mean, such as {"type": "heading", "level": 1, "text": "Findings", "id": "findings"}."# },
+        Row { json: r##"{"type": "page_break", "anchor": "gate"}, {"type": "paragraph", "text": [{"text": "wall", "link": "#gate"}]}"##, want: r#"unknown_field content[0].anchor This page_break has no field "anchor". | Links lead to headings only. Put it on the heading that you mean, such as {"type": "heading", "level": 1, "text": "Findings", "id": "findings"}."# },
+        Row { json: r#"{"type": "paragraph", "text": "Dry.", "link": "https://example.com", "note": "x"}"#, want: r#"unknown_field content[0].link This paragraph has no field "link". | Put it on a span inside "text", such as "text": ["See ", {"text": "the standard", "link": "https://example.com"}, "."].
+unknown_field content[0].note This paragraph has no field "note". | Put it inside "text", right after the words it belongs to, such as "text": ["The north wall is dry.", {"footnote": "Measured at low tide."}]."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Dry.", "url": "https://example.com", "footnote": "x"}"#, want: r#"unknown_field content[0].url This heading has no field "url". | A heading holds no link. Put it in a paragraph block, such as {"type": "paragraph", "text": [{"text": "the standard", "link": "https://example.com"}]}.
+unknown_field content[0].footnote This heading has no field "footnote". | A heading holds no footnote. Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "Measured at low tide."}]}."# },
+        Row { json: r#"{"type": "heading", "level": 1, "text": "Gate", "id": "a ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba b"}"#, want: r#"bad_value content[0].id "id" must be letters, digits, "-" and "_" only, not "a ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba ba …". | Write a short id of letters, digits, "-" and "_" that no other heading has."# },
+        Row { json: r##"{"type": "paragraph", "text": [{"text": "wall", "link": "#gone"}]}, {"type": "heading", "level": 1, "text": "Gate", "id": "g0"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g1"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g2"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g3"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g4"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g5"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g6"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g7"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g8"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g9"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g10"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g11"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g12"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g13"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g14"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g15"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g16"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g17"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g18"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g19"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g20"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g21"}, {"type": "heading", "level": 1, "text": "Gate", "id": "g22"}"##, want: r##"bad_link content[0].text[0].link No heading has the id "gone". | Write an id that exists: "#g0", "#g1", "#g2", "#g3", "#g4", "#g5", "#g6", "#g7", "#g8", "#g9", "#g10", "#g11", "#g12", "#g13", "#g14", "#g15", "#g16", "#g17", "#g18", "#g19" and 3 more. Or add "id": "gone" to the heading that you mean."## },
+    ], BEFORE, "]}")?
+}
+
+test "a link in the title or the subtitle finds the ids of the headings after it" {
+    let heading = r#"{"type": "heading", "level": 1, "text": "Gate", "id": "gate"}"#
+    let rest = r#""format": "word/1", "language": "en-GB""#
+    let moved = r##"put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "the gate", "link": "#gate"}]}."##
+    for content in ["\"content\": [$heading]", "\"body\": [$heading]", "\"content\": $heading"] {
+        for (fields, want) in [
+            (r#""title": "Walls", "subtitle": "See [the gate](#gate)""#, r##"markdown subtitle "subtitle" holds Markdown, which would print with its marks: "[the gate](#gate)". | Write it like this: "See the gate". A subtitle holds no link, so MOVED To print the marks as they are, write [{"text": "See [the gate](#gate)"}]."##.replace("MOVED", moved)),
+            (r#""title": "See [the gate](#gate)""#, r##"markdown title "title" holds Markdown, which would print with its marks: "[the gate](#gate)". | Write it without the marks: "See the gate". A title holds no link, so MOVED"##.replace("MOVED", moved)),
+            (r##""title": "Walls", "subtitle": ["May", {"footnote": [{"text": "x", "link": "#gate"}]}]"##, r##"bad_value subtitle[1] A subtitle cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": [{"text": "x", "link": "#gate"}]}]}."##),
+            (r##""title": "Walls", "subtitle": [{"text": "See the gate", "link": "#gate"}]"##, r##"bad_link subtitle[0].link A subtitle cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "See the gate", "link": "#gate"}]}."##),
+        ] {
+            let found = problems("{$rest, $fields, $content}")?.split("\n")
+            std.r#test.assert_eq_str(fields, found[0], want)
+            assert found.len() == if content == "\"content\": [$heading]" { 1 } else { 2 }
+        }
+    }
+}
+
+test "an id, a link or a footnote on a list, a table or an image says where it belongs, and links to that id are not blamed" {
+    let id = r#"Links lead to headings only. Put it on the heading that you mean, such as {"type": "heading", "level": 1, "text": "Findings", "id": "findings"}."#
+    let quoted = r##"[{"text": "wall", "link": "#gate"}]"##
+    check_rows([
+        Row { json: "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [$quoted], \"id\": \"gate\", \"url\": \"#gate\", \"note\": \"x\"}", want: "unknown_field content[0].id This list has no field \"id\". | $id\nunknown_field content[0].url This list has no field \"url\". | $PUT_LINK_IN_ITEM\nunknown_field content[0].note This list has no field \"note\". | $PUT_NOTE_IN_ITEM" },
+        Row { json: "{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[$quoted]], \"anchor\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}", want: "unknown_field content[0].anchor This table has no field \"anchor\". | $id\nunknown_field content[0].link This table has no field \"link\". | $PUT_LINK_IN_CELL\nunknown_field content[0].footnote This table has no field \"footnote\". | $PUT_NOTE_IN_CELL" },
+        Row { json: "{\"type\": \"image\", $WALL, \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}, {\"type\": \"paragraph\", \"text\": $quoted}", want: "unknown_field content[0].id This image has no field \"id\". | $id\nunknown_field content[0].link This image has no field \"link\". | $PUT_IMAGE_LINK\nunknown_field content[0].footnote This image has no field \"footnote\". | $PUT_IMAGE_NOTE" },
+        Row { json: "{\"type\": \"quote\", \"text\": $quoted, \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": \"x\"}", want: "unknown_field content[0].id This quote has no field \"id\". | $id\nunknown_field content[0].link This quote has no field \"link\". | $PUT_LINK_ON_SPAN\nunknown_field content[0].footnote This quote has no field \"footnote\". | $PUT_NOTE_IN_TEXT" },
+        Row { json: "{\"type\": \"list\", \"style\": \"bullet\", \"items\": [{\"text\": \"a\", \"id\": \"gate\", \"link\": \"#gate\", \"footnote\": [\"x\"], \"items\": [$quoted]}]}", want: "unknown_field content[0].items[0].id This list item has no field \"id\". | $id\nunknown_field content[0].items[0].link This list item has no field \"link\". | $PUT_LINK_ON_SPAN\nunknown_field content[0].items[0].footnote This list item has no field \"footnote\". | $PUT_NOTE_IN_TEXT" },
+        Row { json: r##"{"type": "table", "header": ["Wall"], "rows": [[[{"text": "wall", "link": "#gate", "id": "gate"}]]]}"##, want: "unknown_field content[0].rows[0][0][0].id This span has no field \"id\". | $id" },
+    ], BEFORE, "]}")?
+    for fix in [PUT_LINK_IN_ITEM, PUT_NOTE_IN_ITEM] {
+        std.r#test.assert_eq_str(fix, problems("$BEFORE{\"type\": \"list\", \"style\": \"bullet\", \"items\": ${shown_after(fix, "\"items\": ") ?? fix}}]}")?, "")
+    }
+    for fix in [PUT_IMAGE_LINK, PUT_IMAGE_NOTE] { std.r#test.assert_eq_str(fix, problems("$BEFORE${shown_after(fix, "such as ") ?? fix}]}")?, "") }
+    for fix in [PUT_LINK_IN_CELL, PUT_NOTE_IN_CELL] {
+        std.r#test.assert_eq_str(fix, problems("$BEFORE{\"type\": \"table\", \"header\": [\"Wall\", \"Length\"], \"rows\": ${shown_after(fix, "\"rows\": ") ?? fix}}]}")?, "")
+    }
+}
+
 test "page breaks and headings keep their order" {
     check_rows([
         Row { json: r#"{"type": "page_break"}"#, want: r#"bad_value content[0] This page break has nothing after it, which would leave an empty last page. | Put the blocks of the next page after it. If there are none, the document ends without a page break."# },
@@ -222,6 +287,7 @@ test "the whole shapes that fixes show are accepted" {
     }
     let span = problems("$BEFORE{\"type\": \"paragraph\", \"text\": [{\"text\": \"wet\", \"glow\": true}]}]}")?
     assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": [${shown_after(span, "full shape is ") ?? ""}]}]}")? == ""
+    assert problems("$BEFORE{\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}, {\"type\": \"paragraph\", \"text\": $NOTED_TEXT}]}")? == ""
 }
 
 priv fn numbers(text: str) -> Vec<u64> {
@@ -404,10 +470,54 @@ test "following every fix of one report leaves no mistake in a random outline" {
     }
 }
 
+test "an id that cannot be read keeps its links right, but is not listed" {
+    let link = "{\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", \"link\": \"#findings\"}]}"
+    let heading = "{\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"findings\"}"
+    for (block, at) in [
+        ("[$heading]", "wrong_type content[0] "), ("{\"type\": \"section\", \"content\": [$heading]}", "bad_value content[0].type "), ("${"[".repeat(97)}$heading${"]".repeat(97)}", "wrong_type content[0] "),
+        (heading.replace("\"findings\"", "[\"findings\"]"), "wrong_type content[0].id "), (heading.replace("\"findings\"", "{\"name\": \"#findings\"}"), "wrong_type content[0].id "),
+    ] {
+        let found = problems("$BEFORE$block, $link]}")?
+        assert found.starts_with(at) && found.split("\n").len() == 1
+        let lost = problems("$BEFORE$block, ${link.replace("#findings", "#gone")}, ${heading.replace("\"findings\"", "\"gate\"")}]}")?
+        assert lost.contains("Write an id that exists: \"#gate\". Or add")
+        assert problems("$BEFORE$block, ${link.replace("#findings", "#gone")}, $heading]}")?.contains("Write an id that exists: \"#findings\". Or add")
+        assert problems("$BEFORE$block, ${link.replace("#findings", "#gone")}]}")?.contains("| Write an id that exists, or add \"id\": \"gone\" to the heading that you mean.")
+    }
+    let found = problems("$BEFORE${heading.replace("\"findings\"", "true")}, ${link.replace("#findings", "#true")}]}")?
+    assert found.starts_with("wrong_type content[0].id ") && found.split("\n").len() == 1
+    let words = problems("$BEFORE{\"type\": \"section\", \"text\": \"findings\"}, $link]}")?
+    assert words.contains("No heading has the id \"findings\".")
+}
+
+test "fixes show ids whole up to 200 characters, and count the longer ones" {
+    let lost = "{\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", \"link\": \"#gone\"}, \"[a](#lost)\"]}"
+    let (first, second, third) = ("a".repeat(100), "é".repeat(200), "c".repeat(201))
+    let headings = ["{\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"$id\"}" for id in [third, first.clone(), second.clone()]]
+    let all = problems("$BEFORE$lost, ${std.text.join(headings, ", ")}]}")?
+    assert all.contains("Write an id that exists: \"#$first\", \"#$second\" and 1 more. Or add") && all.contains(" Ids that exist: \"#$first\", \"#$second\" and 1 more.")
+    let long = problems("$BEFORE$lost, ${headings[0]}]}")?
+    assert long.contains("Write an id that exists, or add \"id\": \"gone\"") && !long.contains("Ids that exist") && !long.contains("more")
+}
+
+test "a link to an id that is too long says to change the link as well" {
+    let lost = problems("$BEFORE{\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", \"link\": \"#${"a".repeat(201)}\"}]}]}")?
+    assert lost.ends_with("such as {\"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": \"findings\"}, and write \"link\": \"#findings\" here.")
+}
+
+test "an id of one or two characters gets no near one" {
+    for (written, is_near) in [("ac", false), ("a!", false), ("gats", true)] {
+        let found = problems("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"ab\"}, {\"type\": \"heading\", \"level\": 1, \"text\": \"Gate\", \"id\": \"gates\"}, {\"type\": \"paragraph\", \"text\": [{\"text\": \"wall\", \"link\": \"#$written\"}]}]}")?
+        assert found.contains("| Write \"link\": ") == is_near
+    }
+}
+
+const NOTE_STYLE: str = "Put it on the words of the note, such as {\"footnote\": [{\"text\": \"Measured at low tide.\", \"bold\": true}]}."
+
 test "each wrong name gets a fix that works, also next to the right field" {
     let groups = [
         (document_shape(), "", ", \"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": \"en-GB\", \"theme\": \"clean\", \"accent\": \"#1F4E79\", \"page\": {\"size\": \"A4\"}, \"subtitle\": \"May 2026\", \"content\": [$PARAGRAPH]}"),
-        (block_shapes()[0].clone(), BEFORE, ", \"type\": \"heading\", \"level\": 1, \"text\": \"Findings\"}]}"),
+        (block_shapes()[0].clone(), BEFORE, ", \"type\": \"heading\", \"level\": 1, \"text\": \"Findings\", \"id\": \"findings\"}]}"),
         (block_shapes()[1].clone(), BEFORE, ", \"type\": \"paragraph\", \"text\": \"The wall is dry.\"}]}"),
         (block_shapes()[2].clone(), BEFORE, ", \"type\": \"quote\", \"text\": \"The wall is dry.\"}]}"),
         (block_shapes()[3].clone(), BEFORE, ", \"type\": \"code\", \"text\": \"open_gate()\"}]}"),
@@ -416,10 +526,12 @@ test "each wrong name gets a fix that works, also next to the right field" {
         (table_shape(), BEFORE, ", \"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": \"Walls\", \"columns\": [{}]}]}"),
         (column_shape(), "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"columns\": [", ", \"align\": \"left\", \"width_percent\": 100}]}]}"),
         (image_shape(), BEFORE, ", \"type\": \"image\", \"path\": \"wall.png\", \"alt\": \"A wall\", \"caption\": \"May\", \"width_percent\": 50, \"align\": \"left\"}]}"),
-        (span_shape(), "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true}]}]}"),
+        (span_shape(), "$BEFORE{\"type\": \"paragraph\", \"text\": [", ", \"text\": \"wet\", \"bold\": true, \"italic\": true, \"strike\": true, \"superscript\": true, \"code\": true, \"link\": \"https://example.com\"}]}]}"),
+        (note_shape("footnote", NOTE_STYLE, "Put it on the words of the note, such as $LINKED_NOTE."), "$BEFORE{\"type\": \"paragraph\", \"text\": [\"Dry.\", ", ", \"footnote\": \"At low tide.\"}]}]}"),
     ]
     for group in groups {
         for hint in group.0.hints {
+            if group.0.name == "span" && hint.instead == "footnote" { continue }
             let found = problems("${group.1}{\"${hint.name}\": 1${group.2}")?
             let want = if hint.instead == "" || hint.name == "sub" { hint.fix.clone() } else { "Move what it holds into \"${hint.instead}\", which is already there." }
             assert found.starts_with("unknown_field ") && found.split("\n")[0].ends_with(want)

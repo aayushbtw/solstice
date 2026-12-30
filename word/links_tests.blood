@@ -1,0 +1,105 @@
+namespace solstice
+
+const LINK_RUN: str = "<w:rStyle w:val=\"Hyperlink\"/>"
+
+fn doc_with(content: Vec<solstice.word.Block>) -> solstice.word.Document {
+    solstice.word.Document { title: "Kite club", show_title: false, subtitle: [], language: "en-GB", theme: .Clean, accent: .None, page: solstice.word.Page {}, content: content.clone() }
+}
+
+fn paragraph_with(text: Vec<solstice.word.Inline>) -> solstice.word.Block { solstice.word.Block { starts_page: false, body: .Paragraph(solstice.word.ParagraphBlock { text: text.clone() }) } }
+
+fn heading_with(text: str, id: Option<str>) -> solstice.word.Block { solstice.word.Block { starts_page: false, body: .Heading(solstice.word.HeadingBlock { level: 1, text: [text_item(text)], id: id.clone() }) } }
+
+fn text_item(text: str) -> solstice.word.Inline { .Span(solstice.word.Span { text: text.clone() }) }
+
+fn web_span(text: str, address: str) -> solstice.word.Span { solstice.word.Span { text: text.clone(), link: .Some(.Web(address.clone())) } }
+
+fn heading_span(text: str, id: str) -> solstice.word.Span { solstice.word.Span { text: text.clone(), link: .Some(.Heading(id.clone())) } }
+
+fn good_build(content: Vec<solstice.word.Block>) -> BuiltWord needs { std.test.Asserts } fails { Fault, Refused } {
+    let word = build_word(doc_with(content), Pictures { by_path: std.BTreeMap.new() })?
+    assert_checks("built", word.package, "")
+    word
+}
+
+/// The external relationships of a part, as "id target".
+fn addresses_of(p: Package, source: str) -> Vec<str> fails { Fault, std.NotFound, std.Malformed } {
+    let r = reader(part_text(p, rels_of(source))?)?
+    let out: Vec<str> = []
+    while !(r.next()? is .End) {
+        if r.element() is .Some(el) && el.tag.attr(.None, "TargetMode") == "External" { out.push("${el.tag.attr(.None, "Id")} ${el.tag.attr(.None, "Target")}") }
+    }
+    out
+}
+
+test "an address is read back exactly, with its special characters" {
+    for address in ["https://example.com/a?b=1&c=(2)#d", "https://example.com/it's%20here;x=1", "http://example.com/Größe/日本", "mailto:a@example.com?subject=Kites%20%26%20knots"] {
+        let p = good_build([paragraph_with([.Span(web_span("a", address))])])?.package
+        std.r#test.assert_eq_str("target", std.text.join(addresses_of(p, "word/document.xml")?, "\n"), "link1 $address")
+        std.r#test.assert_eq_str("body", body_in(p)?, "<w:p><w:hyperlink r:id=\"link1\" w:history=\"1\"><w:r><w:rPr>$LINK_RUN</w:rPr><w:t>a</w:t></w:r></w:hyperlink></w:p>")
+    }
+}
+
+test "links to one address share a relationship, and spans of one link share an element" {
+    let one = "https://example.com/1"
+    let two = "https://example.com/2"
+    let word = good_build([
+        paragraph_with([.Span(web_span("a", two)), .Span(solstice.word.Span { bold: true, ..web_span("b", two) }), .Span(web_span("c", one)), text_item("d"), .Span(web_span("e", two))]),
+        paragraph_with([.Span(web_span("f", two))]),
+    ])?
+    assert addresses_of(word.package, "word/document.xml")? == ["link2 $one", "link1 $two"]
+    let run = "<w:r><w:rPr>$LINK_RUN"
+    let first = "<w:hyperlink r:id=\"link1\" w:history=\"1\">"
+    std.r#test.assert_eq_str("body", body_in(word.package)?, "<w:p>$first$run</w:rPr><w:t>a</w:t></w:r>$run<w:b/><w:bCs/></w:rPr><w:t>b</w:t></w:r></w:hyperlink><w:hyperlink r:id=\"link2\" w:history=\"1\">$run</w:rPr><w:t>c</w:t></w:r></w:hyperlink><w:r><w:t>d</w:t></w:r>$first$run</w:rPr><w:t>e</w:t></w:r></w:hyperlink></w:p><w:p>$first$run</w:rPr><w:t>f</w:t></w:r></w:hyperlink></w:p>")
+    assert word.counts.links == 4 && word.counts.footnotes == 0
+}
+
+test "a link leads to a heading before it or after it, by the number of the heading" {
+    let word = good_build([
+        paragraph_with([.Span(heading_span("down", "next-steps"))]), heading_with("a", .None), heading_with("b", .Some("next-steps")), heading_with("c", .Some("_Heading2")),
+        paragraph_with([.Span(heading_span("up", "next-steps")), .Span(heading_span("own", "_Heading2"))]),
+    ])?
+    let body = body_in(word.package)?
+    let run = "<w:r><w:rPr>$LINK_RUN</w:rPr><w:t>"
+    assert body.starts_with("<w:p><w:hyperlink w:anchor=\"_Heading2\" w:history=\"1\">${run}down</w:t></w:r></w:hyperlink></w:p>")
+    assert body.contains("</w:pPr><w:r><w:t>a</w:t></w:r></w:p>")
+    assert body.contains("</w:pPr><w:bookmarkStart w:id=\"2\" w:name=\"_Heading2\"/><w:r><w:t>b</w:t></w:r><w:bookmarkEnd w:id=\"2\"/></w:p>")
+    assert body.contains("<w:bookmarkStart w:id=\"3\" w:name=\"_Heading3\"/><w:r><w:t>c</w:t></w:r><w:bookmarkEnd w:id=\"3\"/>")
+    assert body.ends_with("<w:p><w:hyperlink w:anchor=\"_Heading2\" w:history=\"1\">${run}up</w:t></w:r></w:hyperlink><w:hyperlink w:anchor=\"_Heading3\" w:history=\"1\">${run}own</w:t></w:r></w:hyperlink></w:p>")
+    assert addresses_of(word.package, "word/document.xml")?.is_empty() && word.counts.links == 3 && word.not_checked.len() == 2
+}
+
+test "a link to an id that no heading has is a fault, also inside a note" {
+    let lost = heading_span("a", "gone")
+    for text in [solstice.word.Inline.Span(lost.clone()), .Footnote([lost.clone()])] {
+        let why = try { let _ = build_word(doc_with([heading_with("a", .Some("here")), paragraph_with([text.clone()])]), Pictures { by_path: std.BTreeMap.new() })?; "" } catch { Fault { why, .. } => why, _ => ? }
+        std.r#test.assert_eq_str("why", why, "A link leads to the heading id \"gone\", which no heading has.")
+    }
+}
+
+test "a link keeps its other styles, and code in a link looks like code" {
+    let code = "<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>"
+    let fill = "<w:noProof/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F2F2F2\" w:themeFill=\"background2\"/>"
+    let link = web_span("a", "https://example.com")
+    let cases: Vec<(solstice.word.Span, str)> = [
+        (solstice.word.Span { bold: true, ..link.clone() }, "<w:b/><w:bCs/>"),
+        (solstice.word.Span { italic: true, ..link.clone() }, "<w:i/><w:iCs/>"),
+        (solstice.word.Span { code: true, ..link.clone() }, "$code$fill"),
+        (solstice.word.Span { code: true, bold: true, italic: true, strike: true, script: .Superscript, ..link.clone() }, "$code<w:b/><w:bCs/><w:i/><w:iCs/><w:strike/>$fill<w:vertAlign w:val=\"superscript\"/>"),
+    ]
+    for (span, want) in cases {
+        let word = good_build([paragraph_with([.Span(span.clone())])])?
+        std.r#test.assert_eq_str("run", body_in(word.package)?, "<w:p><w:hyperlink r:id=\"link1\" w:history=\"1\"><w:r><w:rPr>$LINK_RUN$want</w:rPr><w:t>a</w:t></w:r></w:hyperlink></w:p>")
+        assert word.not_checked[1].reason.contains("Consolas") == span.code
+        assert part_text(word.package, "word/styles.xml")?.contains("$code$fill")
+    }
+}
+
+test "links are listed as not checked only when there is a web or mail address" {
+    let web = web_span("a", "mailto:a@example.com")
+    for (text, count) in [(text_item("a"), 2u64), (.Footnote([solstice.word.Span { text: "a" }]), 2), (.Span(web.clone()), 3), (.Footnote([web.clone()]), 3)] {
+        let list = good_build([paragraph_with([text.clone()])])?.not_checked
+        assert list.len() == count
+        if count == 3 { std.r#test.assert_eq_str("line", list[2].line(), "not checked: links: Solstice does not visit web and mail addresses, so it cannot tell whether they work.") }
+    }
+}

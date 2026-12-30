@@ -255,10 +255,14 @@ Example description:
   "language": "en-GB",
   "theme": "clean",
   "content": [
-    {"type": "heading", "level": 1, "text": "Findings"},
+    {"type": "heading", "level": 1, "id": "findings", "text": "Findings"},
     {"type": "paragraph", "text": [
       "The north wall is ",
       {"text": "dry", "bold": true},
+      ".",
+      {"footnote": "Measured at low tide."},
+      " See ",
+      {"text": "the standard", "link": "https://example.com"},
       "."
     ]},
     {"type": "table", "header": ["Wall", "Length (m)"], "rows": [["North", "120"], ["East", "85.50"]]}
@@ -284,16 +288,16 @@ Blocks supported today:
 
 | Block | Fields | Notes |
 | --- | --- | --- |
-| `heading` | `type`, `level`, `text` | `level` is `1` to `4`. The first heading must be level `1`, and levels cannot skip a step. `text` is a string or list of spans without line breaks. |
-| `paragraph` | `type`, `text` | `text` is a string or list of spans. Single `\n` line breaks are allowed. Empty lines are refused. |
-| `quote` | `type`, `text` | `text` is a string or list of spans, with the same rules for line breaks as `paragraph`. To name a source, write it in `text` on a new line after the words. |
+| `heading` | `type`, `level`, `text`, optional `id` | `level` is `1` to `4`. The first heading must be level `1`, and levels cannot skip a step. `text` is a string or list of spans without line breaks, links, or footnotes. `id` is a unique string of letters, digits, `-`, and `_`. Repeated ids are refused. |
+| `paragraph` | `type`, `text` | `text` is a string or list of spans and footnotes. Single `\n` line breaks are allowed. Empty lines are refused. |
+| `quote` | `type`, `text` | `text` is a string or list of spans and footnotes, with the same rules for line breaks as `paragraph`. To name a source, write it in `text` on a new line after the words. |
 | `code` | `type`, `text` | `text` is one plain string. Spaces, tabs, empty lines, and Markdown marks print as written. `\r\n` becomes `\n`. Other control characters are refused. |
 | `list` | `type`, `style`, `items`, optional `start` | `style` is `"bullet"` or `"number"`. `start` is `1` to `32767`, for `"number"` lists only, and defaults to `1`. |
 | `page_break` | `type` | Starts the next block on a new page. Refused at the start of an empty page, after another `page_break`, or at the end of `content`. |
-| `table` | `type`, `header`, `rows`, optional `caption`, optional `columns` | `header` lists one non-empty string or list of spans per column. `rows` holds at least one row with as many cells as `header`. Header cells and body cells allow `\n` line breaks. Use `""` for an empty cell, and put numbers in quotes so `95.50` keeps its trailing zero. `caption` is a single-line string or list of spans printed above the table and kept with it. |
-| `image` | `type`, `path`, `alt`, optional `caption`, optional `width_percent`, optional `align` | `path` names a PNG or JPEG file. `alt` is a non-empty plain string without line breaks that says what the image shows, for people who cannot see it. `caption` is a single-line string or list of spans printed below the image and kept with it. `width_percent` is a whole number from `1` to `100`. `align` is `"left"` (default), `"center"`, or `"right"`, and also places the caption. |
+| `table` | `type`, `header`, `rows`, optional `caption`, optional `columns` | `header` lists one non-empty string or list of spans and footnotes per column. `rows` holds at least one row with as many cells as `header`. Each cell is a string or list of spans and footnotes. Header cells and body cells allow `\n` line breaks. Use `""` for an empty cell, and put numbers in quotes so `95.50` keeps its trailing zero. `caption` is a single-line string or list of spans without links or footnotes, printed above the table and kept with it. |
+| `image` | `type`, `path`, `alt`, optional `caption`, optional `width_percent`, optional `align` | `path` names a PNG or JPEG file. `alt` is a non-empty plain string without line breaks that says what the image shows, for people who cannot see it. `caption` is a single-line string or list of spans without links or footnotes, printed below the image and kept with it. `width_percent` is a whole number from `1` to `100`. `align` is `"left"` (default), `"center"`, or `"right"`, and also places the caption. |
 
-Each entry in `items` is a string, a list of strings and spans, or an object with `text` and `items` for an inner list. That object also accepts optional `style` and `start`, and `style` defaults to the style of the list around it. Lists nest up to 3 levels, and each `"number"` list starts again at `1` or at `start`. Put `[ ]` around a single span object. Single `\n` line breaks are allowed in an item. Empty lines, empty items, and empty lists are refused.
+Each entry in `items` is a string, a list of strings, spans, and footnotes, or an object with `text` and `items` for an inner list. That object also accepts optional `style` and `start`, and `style` defaults to the style of the list around it. Lists nest up to 3 levels, and each `"number"` list starts again at `1` or at `start`. Put `[ ]` around a single span object. Single `\n` line breaks are allowed in an item. Empty lines, empty items, and empty lists are refused.
 
 ```json
 {
@@ -317,9 +321,13 @@ In a `table`, `columns` holds one object per column with optional `align` (`"lef
 
 In an `image`, a relative `path` starts at the folder of `IN`, and an absolute path is used as it is. Web addresses, `data:` and `file:` addresses, paths that start with `~/`, and control characters are refused. Solstice tells the kind of an image by its content, not its name, and refuses files that are not PNG or JPEG, damaged images, and JPEG files that rely on a rotation tag. It also refuses an image that is the same file as `OUT`. An image keeps its shape. Without `width_percent`, its width is its pixels at 96 per inch, reduced to fit the text width and 85% of the text height, and never enlarged. With `width_percent`, its width is that share of the text width, which can enlarge it. A `width_percent` that makes the image taller than 85% of the text height is refused, and the fix gives the largest one that fits. Files with equal content are stored once. One image may have at most 67,108,864 pixels. All images together may have at most 256 MiB, and Solstice refuses a file that is over the rest of that limit before it reads it.
 
-Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including links, footnotes, headers, footers, and tables of contents.
+Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including headers, footers, and tables of contents.
 
-Where spans are allowed (`subtitle`, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, and table captions, header cells, and cells), the value accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax (such as `**bold**` or `` `code` ``) are refused. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+Where spans are allowed (`subtitle`, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, table captions, header cells, cells, and footnotes), the value accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax, such as `**bold**`, `` `code` ``, or `[text](https://example.com)`, are refused, and the fix shows the span. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+
+In paragraphs, quotes, list items, header cells, cells, and footnotes, a span may also have `link`. Its value is an `http`, `https`, or `mailto` address, or `#id` for a heading before or after it. Other schemes, spaces, badly formed addresses, addresses over 2,083 characters, and links to missing heading ids are refused. When an address can be corrected, the fix shows the corrected address, such as `https://www.example.com` for `www.example.com`. Neighbouring spans with the same link become one link.
+
+In paragraphs, quotes, list items, header cells, and cells, `{"footnote": ...}` is an item in the list at the place of its mark, right after the words it belongs to. It holds a string or a list of strings and spans, with links and single `\n` line breaks, but no footnotes. Text that holds only a footnote is refused. A number with a footnote after it still counts as a number when a table column is aligned. Word numbers the notes. Titles, subtitles, headings, table captions, and image captions take neither links nor footnotes.
 
 Exit codes:
 
@@ -330,12 +338,12 @@ Exit codes:
 JSON fields:
 
 - `schema`, `file`, `output`, `exit`: format version (`1`), input path, output path, and exit status.
-- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `tables`, `quotes`, `code_blocks`, `images`, excluding the title and subtitle). `lists` counts `list` blocks, not inner lists, and `images` counts `image` blocks, not files. Absent when nothing was written.
+- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `tables`, `quotes`, `code_blocks`, `images`, `links`, `footnotes`, excluding the title and subtitle). `lists` counts `list` blocks, not inner lists, and `images` counts `image` blocks, not files. `links` includes links in footnotes. Absent when nothing was written.
 - `problems`: items with `kind`, `at` (path in the description such as `content[0].text`, or `""` for the whole file), optional 1-based `line`, `message`, and `fix`.
 - `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
-- `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown) and `fonts` (names the fonts used and states that none are embedded). With images, it also lists `alt_text` (Solstice checks that it is there, not that it fits the picture) and `image_metadata` (images are copied as they are, with any location, camera, or author data inside them).
+- `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown), `fonts` (names the fonts used and states that none are embedded), and `links` when the file has a web or mail address (Solstice does not visit them). With images, it also lists `alt_text` (Solstice checks that it is there, not that it fits the picture) and `image_metadata` (images are copied as they are, with any location, camera, or author data inside them).
 
-Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, `bad_image`, and `too_large`. `bad_image` means that an image file is missing or cannot be used. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB (above 256 MiB the kind is `unreadable`) or nests deeper than 100 levels, and exits `1` when an image is too large or the finished file would be too large to read back.
+Problem kinds from reading the description are `not_json`, `unknown_field`, `repeated_field`, `missing_field`, `wrong_type`, `bad_value`, `bad_text`, `markdown`, `heading_order`, `bad_link`, `bad_image`, and `too_large`. `bad_image` means that an image file is missing or cannot be used. Build-only kinds are `unreadable`, `not_writable`, and `broken_build`. `too_large` exits `2` when the description exceeds 16 MiB (above 256 MiB the kind is `unreadable`) or nests deeper than 100 levels, and exits `1` when an image is too large or the finished file would be too large to read back.
 
 ## `diff`
 
