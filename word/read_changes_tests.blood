@@ -1,0 +1,131 @@
+namespace solstice.word
+
+/// A run with these properties.
+priv fn looking(properties: str, text: str) -> str { "<w:r><w:rPr>$properties</w:rPr><w:t$KEEP>$text</w:t></w:r>" }
+
+priv fn in_style(id: str, text: str) -> str { looking("<w:rStyle w:val=\"$id\"/>", text) }
+
+priv fn under(id: str, runs: str) -> str { p("<w:pPr><w:pStyle w:val=\"$id\"/></w:pPr>$runs") }
+
+priv fn look_style(kind: str, id: str, base: str, properties: str) -> str { "<w:style w:type=\"$kind\" w:styleId=\"$id\"><w:basedOn w:val=\"$base\"/><w:rPr>$properties</w:rPr></w:style>" }
+
+priv fn look_defaults(properties: str) -> str { "<w:docDefaults><w:rPrDefault><w:rPr>$properties</w:rPr></w:rPrDefault></w:docDefaults>" }
+
+/// Checks what the comment after the text of a paragraph says about looks. Nothing is named as not read.
+priv fn assert_looks(styles: str, cases: Vec<(str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (body, want) in cases {
+        let got = read_pages(word_file(body, [styles_of(styles)])?)?
+        std.r#test.assert_eq_str(body, got.markdown[(std.text.rfind(got.markdown, "<!-- ") ?? 0)..].trim(), "<!-- p1${if want == "" { "" } else { ", $want" }} -->")
+        std.r#test.assert_eq_str("named in $body", named_of(got.survey), "")
+    }
+}
+
+const FONT: str = "<w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\"/>"
+
+test "a look that a run has itself is named with its text" {
+    assert_looks("", [
+        (p("${r("a")}${looking("<w:vanish/>", "b c")}"), "hidden \"b c\""), (p("${r("a")}${looking("<w:specVanish/>", "b")}"), ""),
+        (p("${r("a")}${looking("<w:strike/>", "b")}"), "struck through \"b\""), (p(looking("<w:dstrike w:val=\"1\"/>", "b")), "struck through \"b\""),
+        (p("${r("low m")}${looking("<w:vertAlign w:val=\"superscript\"/>", "2")}"), "raised \"2\" after \"m\""), (p("${r("H")}${looking("<w:vertAlign w:val=\"subscript\"/>", "2")}${r("O")}"), "lowered \"2\" after \"H\""),
+        (p("${r("a")}${looking("<w:position w:val=\"6\"/>", "b")}"), "raised \"b\" after \"a\""), (p("${r("a")}${looking("<w:position w:val=\"-6\"/>", "b")}"), "lowered \"b\" after \"a\""),
+        (p("${r("a")}${looking("<w:position w:val=\"-6\"/><w:vertAlign w:val=\"superscript\"/>", "b")}"), "raised \"b\" after \"a\""),
+        (p(looking("<w:vertAlign w:val=\"superscript\"/>", "all")), ""), (p("${r("a")}${looking(FONT, "abg")}"), "\"abg\" in symbol font Symbol"),
+        (p("${r("a")}${looking("<w:strike/><w:vanish/>", "b")}"), "struck through \"b\", hidden \"b\""), (p("${r("a")}${looking("<w:strike/>", " ")}"), ""),
+        (p("<w:r><w:t>a</w:t><w:rPr><w:strike/></w:rPr></w:r>"), "struck through \"a\""), (p("<w:pPr><w:rPr><w:strike/><w:vanish/></w:rPr></w:pPr>${r("a")}"), ""),
+    ])?
+}
+
+test "a look comes from the paragraph style, the character style or the defaults, also through the styles they are based on" {
+    for (look, named) in [
+        ("<w:vanish/>", "hidden \"b\""), ("<w:strike/>", "struck through \"b\""), ("<w:dstrike/>", "struck through \"b\""), (FONT, "\"b\" in symbol font Symbol"),
+    ] {
+        let styles = "${look_style("paragraph", "Par", "", look)}${look_style("paragraph", "ParChild", "Par", "<w:b/>")}${look_style("character", "Letter", "", look)}${look_style("character", "LetterChild", "Letter", "")}"
+        assert_looks(styles, [(under("Par", r("b")), named.clone()), (under("ParChild", r("b")), named.clone()), (p("${r("a ")}${in_style("Letter", "b")}"), named.clone()), (p("${r("a ")}${in_style("LetterChild", "b")}"), named.clone()), (p(r("b")), "")])?
+        assert_looks(look_defaults(look), [(p(r("b")), named.clone())])?
+    }
+    for (look, named) in [("<w:vertAlign w:val=\"superscript\"/>", "raised"), ("<w:position w:val=\"-3\"/>", "lowered")] {
+        let level = looking("<w:vertAlign w:val=\"baseline\"/><w:position w:val=\"0\"/>", "a")
+        let styles = "${look_style("paragraph", "Par", "", look)}${look_style("paragraph", "ParChild", "Par", "")}${look_style("character", "Letter", "", look)}${look_style("character", "LetterChild", "Letter", "")}"
+        let want = "$named \"b\" after \"a\""
+        assert_looks(styles, [(under("Par", "$level${r("b")}"), want.clone()), (under("ParChild", "$level${r("b")}"), want.clone()), (p("${r("a")}${in_style("Letter", "b")}"), want.clone()), (p("${r("a")}${in_style("LetterChild", "b")}"), want.clone())])?
+        assert_looks(look_defaults(look), [(p("$level${r("b")}"), want.clone())])?
+    }
+}
+
+test "hiding or striking in both styles cancels out, and the other looks do not" {
+    for (look, named) in [("<w:vanish/>", "hidden"), ("<w:strike/>", "struck through")] {
+        let styles = "${look_style("paragraph", "Par", "", look)}${look_style("character", "Letter", "", look)}${look_style("character", "Plain", "", "<w:b/>")}"
+        let runs = "${in_style("Letter", "a")}${in_style("Plain", "b")}"
+        assert_looks(styles, [(under("Par", runs), "$named \"b\"")])?
+        assert_looks("${look_defaults(look)}$styles", [(under("Par", runs), "$named \"ab\"")])?
+    }
+    let twice = "${look_style("paragraph", "Par", "", "<w:dstrike/>")}${look_style("character", "Letter", "", "<w:dstrike/>")}${look_style("character", "Off", "", "<w:dstrike w:val=\"0\"/>")}"
+    assert_looks(twice, [(under("Par", "${in_style("Letter", "a")}${in_style("Off", "b")}"), "struck through \"a\"")])?
+}
+
+test "a run can switch off the look of its style" {
+    let styles = look_style("paragraph", "Par", "", "<w:vanish/><w:strike/><w:dstrike/><w:position w:val=\"4\"/>$FONT")
+    let off = "<w:vanish w:val=\"0\"/><w:strike w:val=\"false\"/><w:dstrike w:val=\"off\"/><w:position w:val=\"0\"/><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/>"
+    assert_looks(styles, [(under("Par", looking(off, "a")), "")])?
+}
+
+test "runs beside each other with the same look are named together" {
+    let gone = looking("<w:vanish/><w:strike/>", "b")
+    assert_looks("", [
+        (p("${r("a")}$gone<w:bookmarkStart w:name=\"x\"/>${looking("<w:vanish/>", " c")}<w:r><w:rPr><w:vanish/></w:rPr><w:tab/><w:t>d</w:t></w:r>${r("e")}"), "struck through \"b\", hidden \"b c\td\""),
+        (p("$gone${r("a")}$gone"), "struck through \"b\", hidden \"b\", struck through \"b\", hidden \"b\""),
+        (p("${r("x")}<w:hyperlink w:anchor=\"_top\">${looking("<w:strike/>", "a")}</w:hyperlink>${looking("<w:strike/>", "b")}"), "struck through \"ab\""),
+    ])?
+}
+
+test "each character takes the font of its script" {
+    let font: fn(str) -> str = { slots => "<w:rFonts $slots/>" }
+    let sea = "a é 海"
+    assert_looks(look_style("paragraph", "Par", "", "<w:rFonts w:asciiTheme=\"minorHAnsi\" w:hAnsi=\"Wingdings 2\"/>"), [
+        (p(looking(font("w:ascii=\"Webdings\""), "aé")), "\"a\" in symbol font Webdings"), (p(looking(font("w:hAnsi=\"wingdings 3\""), "aé")), "\"é\" in symbol font wingdings 3"),
+        (p(looking(font("w:eastAsia=\"Symbol\""), sea)), "\"海\" in symbol font Symbol"), (p(looking(font("w:cs=\"Symbol\""), sea)), ""),
+        (p(looking(font("w:ascii=\"Symbol\" w:asciiTheme=\"minorHAnsi\" w:hAnsi=\"Symbol\""), "aé")), "\"é\" in symbol font Symbol"),
+        (p(looking("${font("w:ascii=\"Symbol\"")}${font("w:hAnsi=\"Arial\"")}", "aé")), "\"a\" in symbol font Symbol"),
+        (under("Par", r("aé")), "\"é\" in symbol font Wingdings 2"), (under("Par", looking(font("w:ascii=\"Symbol\" w:hAnsiTheme=\"minorHAnsi\""), "aé")), "\"a\" in symbol font Symbol"),
+        (p("${r("a\u{F0B7}\u{F0FF}")}"), "\"\u{F0B7}\u{F0FF}\" in symbol font unknown"), (p(looking(font("w:hAnsi=\"Harbour Signs\""), "a\u{F020}b")), "\"\u{F020}\" in symbol font Harbour Signs"),
+        (p(looking(font("w:hAnsiTheme=\"minorHAnsi\""), "\u{F0B7}")), "\"\u{F0B7}\" in symbol font unknown"), (p(looking(FONT, "a\u{F0B7}")), "\"a\u{F0B7}\" in symbol font Symbol"),
+    ])?
+}
+
+test "looks in tables, notes and headers are named, and the hidden texts of the file are counted" {
+    let hidden = looking("<w:vanish/>", "key")
+    let body = "${p("${r("a")}$hidden${to_foot("1")}${r("b")}$hidden")}${table_with([row_of([p("${r("c")}$hidden")])])}${p("${r("d")}${to_comment("1")}")}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header1\"/></w:sectPr>"
+    let got = read_pages(noted(body, [("footnotes", footnote("1", p("${r("one")}$hidden"))), ("header1", p("${r("top")}$hidden")), ("comments", "<w:comment w:id=\"1\">${p("${r("why")}$hidden")}</w:comment>")])?)?
+    let look = "\"looks\": [{\"kind\": \"hidden\", \"text\": \"key\"}]"
+    for line in [
+        "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"akeybkey\", \"notes\": [\"footnotes.p1\"], ${look.replace("}]", "}, {\"kind\": \"hidden\", \"text\": \"key\"}]")}}",
+        "\"on\": \"p1\", \"mark\": \"1\", \"text\": \"onekey\", $look}", "{\"A\": [{\"at\": \"p2\", \"text\": \"ckey\", $look}]}",
+        "{\"type\": \"comment\", \"on\": \"p3\", \"text\": \"whykey\", \"edit\": false}", "{\"at\": \"header1.p1\", \"type\": \"paragraph\", \"text\": \"topkey\", $look}",
+    ] { std.r#test.assert_msg(got.json.contains(line), "$line\n${got.json}") }
+    std.r#test.assert_eq_str("holds", holds_of(got.survey), "1 tables, 1 footnotes, 5 hidden texts, 1 comments, 1 headers")
+    std.r#test.assert_eq_str("named", named_of(got.survey), "comments.xml w:p 1 0")
+}
+
+test "the looks of a reading aid are named, and those of the text below it too" {
+    let got = read_body(p("${r("a")}${ruby(looking("<w:strike/>", "umi"), looking("<w:vanish/>", "海"))}"))?
+    let .Paragraph(paragraph) = got.blocks[0].body else { std.r#test.fail_msg("no paragraph"); return }
+    assert [(l.kind, l.text.clone()) for l in paragraph.looks] == [(solstice.LookKind.Reading, "海"), (solstice.LookKind.Hidden, "海")]
+    assert got.named == ["w:p 1 0"] && got.survey.not_checked[0].reason == READING_LOOK_REASON
+}
+
+test "a table style that hides text is named once" {
+    let styles = look_style("table", "Grid", "", "<w:vanish/>")
+    let got = read_pages(word_file("${p(r("a"))}${p(r("b"))}", [styles_of("$styles${look_style("table", "Grid2", "Grid", "<w:vanish/>")}")])?)?
+    std.r#test.assert_eq_str("named", std.text.join(["${u.part} ${u.element} ${u.count}: ${u.reason}" for u in got.survey.not_checked], "\n"), "word/styles.xml w:style 1: $TABLE_STYLE_REASON")
+}
+
+test "the looks in a table count for its size, and a long font name is cut" {
+    let font = "<w:rFonts w:hAnsi=\"${std.text.repeat("x", 129)}\"/>"
+    let one = read_body(p(looking(font, "\u{F0B7}")))?
+    let .Paragraph(paragraph) = one.blocks[0].body else { std.r#test.fail_msg("no paragraph"); return }
+    std.r#test.assert_eq_str("font", paragraph.looks[0].with, std.text.repeat("x", 128))
+    let many = table_with([row_of([p(looking(font, std.text.repeat("\u{F0B7}a", 420_000)))])])
+    let file = word_file(many, [])?
+    let got = try { let _ = read_file(file)?; "" } catch { solstice.Fault { part, why, .. } => "$part: $why" }
+    std.r#test.assert_eq_str("size", got, "word/document.xml: One table takes more than 67108864 bytes with its texts, links and inner tables. Solstice stopped at t1.")
+}

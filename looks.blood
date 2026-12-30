@@ -18,6 +18,29 @@ priv fn marks_end(marks: Vec<LookMark>, at: u64, is_same: (LookMark, LookMark) -
     marks[end - 1].to
 }
 
+/// Reads a baseline or a position such as `30000`, `-25%`, `-6` or `0`.
+pub fn shift_of(value: str) -> Shift {
+    if !std.bytes.of_str(value).any({ b => b >= '1' && b <= '9' }) { .Level } else if value.trim().starts_with("-") { .Lowered } else { .Raised }
+}
+
+/// Adds the marks of a text that starts at `look.from`, one for each stretch with the same font. `font_of` gives the font to name for a character.
+pub fn add_marks(text: str, look: LookMark, mut marks: Vec<LookMark>, font_of: u32 -> Option<str>) {
+    let start: u64 = 0
+    let at: u64 = 0
+    let font: Option<str> = .None
+    while at < text.len() {
+        let c = text.decode_char(at)
+        let next = font_of(c.c)
+        if at > start && next != font {
+            marks.push(LookMark { from: look.from + start, to: look.from + at, font: font.clone(), ..look.clone() })
+            start = at
+        }
+        font = next
+        at += c.len
+    }
+    marks.push(LookMark { from: look.from + start, to: look.from + at, font, ..look.clone() })
+}
+
 priv fn word_before(text: str, at: u64) -> str {
     let word = ""
     for c in text[text.floor_char_boundary(at - std.num.min(at, MAX_BESIDE))..at].trim().chars() {

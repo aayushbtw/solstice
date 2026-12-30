@@ -1,7 +1,8 @@
 namespace solstice.word
 
 const CHANGE_REASON: str = "Solstice does not read tracked changes in Word files yet."
-const HIDDEN_REASON: str = "Solstice does not say yet which text is hidden."
+const TABLE_STYLE_REASON: str = "A table style hides text, and Solstice does not work out which text."
+const READING_LOOK_REASON: str = "Solstice prints the reading aids of this paragraph without their looks."
 
 struct Changes {}
 
@@ -15,41 +16,55 @@ fn ReadStory.read_deletion(mut s: ReadStory) fails { solstice.Fault } { s.leave_
 /// Notes an insertion or the new place of moved text. The caller reads its text.
 fn ReadStory.name_insertion(mut s: ReadStory) { s.name_here(CHANGE_REASON) }
 
-/// Why this property changes the meaning of the text, or "" when it is off.
-priv fn look_reason(tag: solstice.Tag) -> str {
-    let value = tag.attr(.Word, "val")
-    match tag.local {
-        "vanish" | "specVanish" => if is_on(value) { HIDDEN_REASON } else { "" },
-        "strike" | "dstrike" => if is_on(value) { "Solstice does not say yet which text is struck through." } else { "" },
-        "vertAlign" => if value == "" || value == "baseline" { "" } else { "Solstice does not say yet which text is raised or lowered." },
-        "position" => if value == "" || value == "0" { "" } else { "Solstice does not say yet which text is raised or lowered." },
-        "rFonts" => if has_symbol_font(tag) { "Solstice does not say yet which text is in a symbol font." } else { "" },
-        _ => CHANGE_REASON,
-    }
-}
+/// Whether one of the fonts of a w:rFonts is a symbol font.
+fn has_symbol_font(tag: solstice.Tag) -> bool { ["ascii", "hAnsi", "eastAsia", "cs"].any({ slot => is_symbol_font(tag.attr(.Word, slot).to_owned()) }) }
 
-fn has_symbol_font(tag: solstice.Tag) -> bool {
-    ["ascii", "hAnsi", "eastAsia", "cs"].any({ slot =>
-        let font = std.text.ascii_lower_str(tag.attr(.Word, slot).to_owned())
-        font == "symbol" || font == "webdings" || font.starts_with("wingdings")
-    })
-}
-
-/// Reads a property that changes the meaning of the text, or a tracked change in properties.
-fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
+/// Reads a tracked change in properties.
+fn ReadStory.read_property_change(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
-    if tag.local == "vanish" && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") { s.draft.run.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
-    if tag.local == "vanish" && s.is_of_mark() { s.draft.mark.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
     if (tag.named(.Word, "del") || tag.named(.Word, "moveFrom")) && s.is_of_mark() { s.draft.is_mark_deleted = true }
-    let reason = look_reason(tag)
-    if reason != "" { return s.leave_out(reason)? }
-    let depth = s.reader.depth()
-    while s.next_open(depth)? { s.read_property()? }
+    s.leave_out(CHANGE_REASON)?
 }
 
 /// Whether the current element is a property of the paragraph mark.
 fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
+/// Whether the current element is a property of a run.
+fn ReadStory.is_of_run(s: ReadStory) -> bool { s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") }
+
+fn ReadStory.keep_look(mut s: ReadStory) {
+    if s.is_of_run() { s.draft.run.look.read(s.reader.tag()) }
+    if s.is_of_mark() { s.draft.mark.look.read(s.reader.tag()) }
+}
+
+/// The scripts that take the font of `w:eastAsia`.
+priv fn is_east_asian(c: u32) -> bool {
+    c >= 0x1100 && c <= 0x11FF || c >= 0x2E80 && c <= 0xA4CF || c >= 0xAC00 && c <= 0xD7FF || c >= 0xF900 && c <= 0xFAFF || c >= 0xFE30 && c <= 0xFE4F || c >= 0xFF00 && c <= 0xFFEF || c >= 0x20000 && c <= 0x3FFFF
+}
+
+/// Marks the texts of the current run with their look. Its properties can stand after them.
 fn ReadStory.close_run(mut s: ReadStory) {
-    if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(if s.in_comment() { solstice.powerpoint.COMMENT_LOOK_REASON } else { HIDDEN_REASON }) }
+    if s.draft.run.texts.is_empty() { return }
+    let look = s.draft.run.look.or(s.styles.look(s.draft.style, s.draft.run.style))
+    let baseline = look.baseline ?? .Level
+    let shift = if baseline is .Level { look.position ?? .Level } else { baseline }
+    let high_name = look.high.clone() ?? ""
+    let of_code = if high_name == "" { "unknown" } else { high_name }
+    let font_of: fn(Option<str>) -> Option<str> = { font => if font is .Some(name) && is_symbol_font(name) { .Some(name.clone()) } else { .None } }
+    let ascii = font_of(look.ascii)
+    let high = font_of(look.high)
+    let east_asian = font_of(look.east_asian)
+    for t in s.draft.run.texts {
+        let mark = solstice.LookMark { from: t.from, to: t.from, is_struck: (look.strike ?? false) || (look.dstrike ?? false), is_hidden: look.vanish ?? false, shift }
+        solstice.add_marks(t.text, mark, mut s.draft.marks, { c => if solstice.is_symbol_code(c) { .Some(of_code.clone()) } else if c < 0x80 { ascii.clone() } else if is_east_asian(c) { east_asian.clone() } else { high.clone() } })
+    }
+}
+
+/// Ends the text of the draft. Returns the looks of its text, without the readings.
+fn ReadStory.close_text(mut s: ReadStory) -> Vec<solstice.NamedLook> {
+    s.draft.end_text()
+    s.close_run()
+    // A run can stand inside another one, which closes later.
+    s.draft.marks.sort_by({ a, b => a.from.cmp(b.from) })
+    solstice.looks_of(s.draft.words(0), s.draft.marks)
 }

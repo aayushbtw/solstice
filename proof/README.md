@@ -65,7 +65,7 @@ The exit status is `0` when at least one file is the same, none is different and
 - The number of `header` and `footer` lines, and the order of WordArt blocks
 - Attributes that no standard has
 - Places in `places` besides those of the main part, and a report without `places`
-- The exact count of `w:p`, `w:r`, `w:rFonts`, `w:numPr` and `w:hyperlink` in `not_checked`. It cannot be more than the file has.
+- The exact count of `w:p`, `w:r`, `w:rFonts`, `w:numPr`, `w:hyperlink` and `w:style` in `not_checked`. It cannot be more than the file has.
 - Names of content controls, items of drop-down lists, the state of check boxes, and tips of links
 - Titles and alt text of shapes that are not pictures, pictures that only the second copy has, and pictures, links, readings, WordArt, symbols and tables in comments
 - Links on pictures and shapes, the place in a document that `w:docLocation` names, and picture fills

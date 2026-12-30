@@ -92,6 +92,12 @@ For footnotes, endnotes, and comments of Word files:
 - The text of a comment is plain. The addresses of its links, its field codes, and its lists and looks, such as headings and readings, are named under `not_checked`.
 - A mark without a note is named under `not_checked`. So is text in the same part that is outside every note and comment, and the text of the lines that Word puts between the body and its notes, when they hold any.
 
+For looks of text in Word files that change its meaning:
+
+- Hidden, struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a style or the defaults of the document give that look. An example is `<!-- p3, hidden "key under the mat" -->`. The second line of the output counts the hidden texts.
+- Text that is raised or lowered names the word before it, as in `raised "2" after "m"`. A paragraph that is all raised or all lowered is not marked.
+- Characters that only a symbol font has are always named, with `unknown` when the file gives no font for them.
+
 In tables of Word files:
 
 - The comment above a table has its place, such as `t1`, its number of rows, and its merged ranges, such as `A2:A3`. Columns have letters and rows have numbers, as in Excel.
@@ -105,7 +111,7 @@ For Word files, `read` does not read these items yet and names them under `not_c
 - The title and description of a table, which are its alt text.
 - Building blocks, with their headers and footers.
 - Tracked changes. Inserted text is printed, and deleted text is not.
-- Hidden, struck-through, raised, and lowered text, and text in a symbol font, which are all still printed. Apart from hidden text, they are named only when the text itself has that setting, not when a style gives it.
+- Text that a table style hides. It is still printed, and only the style is named.
 - Pictures, text boxes, symbols, equations, and form fields.
 - Field codes, second copies stored for older programs, and any element that Solstice does not know.
 
@@ -142,7 +148,7 @@ JSON fields:
   - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
   - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
   - A `comment` has `on`, `author`, `date`, `text`, `replies` (`author`, `date`, `text`), and `resolved` when it is done. In a Word file, `about` has the words that it is about, and `"about_cut": true` means that `about` is only the start of the words. A comment in a Word file has `at` when nothing refers to it.
-- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
+- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_texts`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 

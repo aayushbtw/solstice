@@ -144,7 +144,7 @@ test "styles of two types can share an id" {
     let hidden = style("character", "<w:rPr><w:vanish/></w:rPr>")
     for styles in ["$heading$hidden${style("table", "")}", "${style("table", "")}$hidden$heading"] {
         let got = read_file(word_file(p("<w:pPr><w:pStyle w:val=\"One\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"One\"/></w:rPr><w:t>a</w:t></w:r>"), [styles_of(styles)])?)?
-        assert got.lines == ["p1 h2 a"] && got.named == ["w:r 1 0"]
+        assert got.lines == ["p1 h2 a"] && got.survey.holds.any({ h => h.one == "hidden text" && h.count == 1 })
     }
 }
 
@@ -285,8 +285,6 @@ test "each kind of content that is not read yet is named with its reason" {
         (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the comment"),
         ("<w:ins>${p("")}</w:ins>", "w:ins", "tracked changes"), (p("<w:moveTo/>"), "w:moveTo", "tracked changes"), (p("<w:moveFrom/>"), "w:moveFrom", "tracked changes"), (p("<w14:conflictDel/>"), "w14:conflictDel", "tracked changes"),
         (p("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"), "w:del", "tracked changes"), (look("<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"), "w:rPrChange", "tracked changes"), ("<w:sectPr><w:sectPrChange/></w:sectPr>", "w:sectPrChange", "tracked changes"),
-        (look("<w:vanish/>"), "w:vanish", "hidden"), (look("<w:specVanish/>"), "w:specVanish", "hidden"), (look("<w:strike/>"), "w:strike", "struck through"), (look("<w:dstrike w:val=\"1\"/>"), "w:dstrike", "struck through"),
-        (look("<w:vertAlign w:val=\"superscript\"/>"), "w:vertAlign", "raised or lowered"), (look("<w:position w:val=\"-6\"/>"), "w:position", "raised or lowered"), (look("<w:rFonts w:hAnsi=\"Wingdings 2\"/>"), "w:rFonts", "symbol font"),
         (run("<w:drawing/>"), "w:drawing", "drawings"), (run("<w:pict/>"), "w:pict", "drawings"), (run("<w:object/>"), "w:object", "drawings"), (run("<w14:contentPart/>"), "w14:contentPart", "drawings"), ("<w:background/>", "w:background", "drawings"),
         (run("<w:sym/>"), "w:sym", "symbols"), (p("<m:oMath/>"), "m:oMath", "equations"), ("<m:oMathPara/>", "m:oMathPara", "equations"), (control("<w:dropDownList/>"), "w:dropDownList", "choices"), (control("<w:comboBox/>"), "w:comboBox", "choices"), (run("<w:control/>"), "w:control", "form fields"),
         ("<w:altChunk/>", "w:altChunk", "imports"), (p("<w:subDoc/>"), "w:subDoc", "subdocuments"), (run("<w:pgNum/>"), "w:pgNum", "page numbers and dates"), (run("<w:yearLong/>"), "w:yearLong", "page numbers and dates"),
@@ -304,16 +302,13 @@ test "properties that are off, and all others, are not named" {
     assert_reads([("<w:permStart/>${p("<w:pPr><w:tabs><w:tab/></w:tabs><w:pBdr><w:top/></w:pBdr><w:sectPr><w:pgSz/></w:sectPr></w:pPr><w:r>$run<w:t>a</w:t></w:r>$control")}<w:sectPr>\n<w:cols><w:col/></w:cols>\n</w:sectPr>", "p1 a", "")])?
 }
 
-test "styles that hide a run or number a paragraph are named" {
+test "styles that number a paragraph are named" {
     let numbered = "<w:style w:type=\"paragraph\" w:styleId=\"List\"><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Child\"><w:basedOn w:val=\"List\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Off\"><w:basedOn w:val=\"List\"/><w:pPr><w:numPr><w:numId w:val=\"0\"/></w:numPr></w:pPr></w:style>"
-    let hiding = "<w:style w:type=\"character\" w:styleId=\"Gone\"><w:rPr><w:vanish/></w:rPr></w:style>"
-    let hidden = "<w:r><w:rPr><w:rStyle w:val=\"Gone\"/></w:rPr><w:t>a</w:t></w:r>"
     for (body, named) in [
         (paragraph_in("Child", "a"), ["w:p 1 0"].to_vec()), (paragraph_in("Off", "a"), []), (p("<w:pPr><w:pStyle w:val=\"List\"/><w:numPr/></w:pPr>"), ["w:p 1 0"]),
         (p("<w:pPr><w:pStyle w:val=\"List\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr>"), []),
-        (p(hidden), ["w:r 1 0"]), (p(hidden.replace("<w:t>a</w:t>", "")), []), (p(hidden.replace("</w:rPr>", "<w:vanish w:val=\"0\"/></w:rPr>")), []),
     ] {
-        std.r#test.assert_eq_str(body, std.text.join(read_file(word_file(body, [styles_of("$numbered$hiding")])?)?.named, ", "), std.text.join(named, ", "))
+        std.r#test.assert_eq_str(body, std.text.join(read_file(word_file(body, [styles_of(numbered)])?)?.named, ", "), std.text.join(named, ", "))
     }
 }
 

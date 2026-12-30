@@ -48,17 +48,12 @@ priv fn font_of(tag: solstice.Tag) -> Option<Font> {
     if name == "" { .None } else { .Some(Font { is_symbol: tag.attr(.None, "charset") == "2" || is_symbol_font(name), name }) }
 }
 
-/// Reads a baseline such as `30000`, `-25%` or `0`.
-priv fn shift_of(value: str) -> solstice.Shift {
-    if !std.bytes.of_str(value).any({ b => b >= '1' && b <= '9' }) { .Level } else if value.trim().starts_with("-") { .Lowered } else { .Raised }
-}
-
 /// Reads the attributes of a:rPr or a:defRPr.
 fn TextStyle.read(mut t: TextStyle, tag: solstice.Tag) {
     let strike = tag.attr(.None, "strike")
     let baseline = tag.attr(.None, "baseline")
     if strike != "" { t.is_struck = .Some(strike != "noStrike") }
-    if baseline != "" { t.shift = .Some(shift_of(baseline)) }
+    if baseline != "" { t.shift = .Some(solstice.shift_of(baseline)) }
 }
 
 /// Reads an element directly in a:rPr or a:defRPr.

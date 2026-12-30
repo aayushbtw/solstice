@@ -76,9 +76,9 @@ AMONG_TEXT = frozenset(f"w:{name}" for name in CONTAINERS - {"drawing", "pict", 
 # Lists of choices are form controls, but the choice that was made is ordinary text.
 MAY_BE_NAMED = frozenset(("w:comboBox", "w:dropDownList"))
 # An entry of these says something about text that is printed. It never excuses text that is missing.
-REMARKS = frozenset("w:ins w:moveTo w:p w:r w:rFonts w:numPr w:hyperlink".split())
+REMARKS = frozenset("w:ins w:moveTo w:p w:r w:rFonts w:numPr w:hyperlink w:style".split())
 MARKS = frozenset(("w:footnoteReference", "w:endnoteReference", "w:commentReference"))
-SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split()) | MARKS
+SPECIAL = MAY_BE_NAMED | frozenset("w:hyperlink w:t w:rt w:style w:footnote w:endnote v:textpath mc:AlternateContent mc:Choice mc:Fallback".split()) | MARKS
 DRAWING_PREFIXES = frozenset("wp wps wpg wpc pic v mc".split())
 OTHER_KINDS = frozenset("""
     equation-text m:t m:r v:shape v:shapetype v:rect v:roundrect v:oval v:line v:polyline v:curve v:arc v:group v:image v:imagedata v:textbox v:textpath v:background

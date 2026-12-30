@@ -198,25 +198,12 @@ fn Draft.content(d: Draft) -> Vec<solstice.Inline> {
     out
 }
 
-/// Splits a text where a character that only a symbol font has meets another one.
 priv fn add_marks(s: Styled, below: TextStyle, from: u64, mut marks: Vec<solstice.LookMark>) {
     let style = s.style.or(below)
     let code_font = if style.symbol is .Some(f) { f.name.clone() } else if style.latin is .Some(f) { f.name.clone() } else { "unknown" }
     let font: Option<str> = if style.latin is .Some(f) && f.is_symbol { .Some(f.name.clone()) } else { .None }
-    let start: u64 = 0
-    let at: u64 = 0
-    let was_code = false
-    while at < s.text.len() {
-        let c = s.text.decode_char(at)
-        let is_code = solstice.is_symbol_code(c.c)
-        if at > start && is_code != was_code {
-            marks.push(solstice.LookMark { from: from + start, to: from + at, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level, font: if was_code { .Some(code_font.clone()) } else { font.clone() } })
-            start = at
-        }
-        was_code = is_code
-        at += c.len
-    }
-    marks.push(solstice.LookMark { from: from + start, to: from + at, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level, font: if was_code { .Some(code_font) } else { font } })
+    let look = solstice.LookMark { from, to: from, is_struck: style.is_struck ?? false, shift: style.shift ?? .Level }
+    solstice.add_marks(s.text, look, mut marks, { c => if solstice.is_symbol_code(c) { .Some(code_font.clone()) } else { font.clone() } })
 }
 
 /// The looks that change the meaning, in the order of the text.

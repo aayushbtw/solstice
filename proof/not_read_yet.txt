@@ -27,13 +27,6 @@ w:moveFromRangeStart #55
 w:moveFromRangeEnd #55
 w:moveToRangeStart #55
 w:moveToRangeEnd #55
-w:vanish #55
-w:strike #55
-w:dstrike #55
-w:vertAlign #55
-w:position #55
-w:rFonts #55
-w:r #55
 
 # Drawings, pictures, objects, symbols, text boxes, WordArt and the text of equations
 w:drawing #56
