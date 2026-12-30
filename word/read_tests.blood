@@ -282,7 +282,7 @@ test "each kind of content that is not read yet is named with its reason" {
     for (body, element, words) in [
         ("<w:tr/>", "w:tr", "in this place"),
         (p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>"), "w:p", "does not define the list"),
-        (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the note"),
+        (run("<w:endnoteReference/>"), "w:endnoteReference", "does not have the note"), (run("<w:commentReference/>"), "w:commentReference", "does not have the comment"),
         ("<w:ins>${p("")}</w:ins>", "w:ins", "tracked changes"), (p("<w:moveTo/>"), "w:moveTo", "tracked changes"), (p("<w:moveFrom/>"), "w:moveFrom", "tracked changes"), (p("<w14:conflictDel/>"), "w14:conflictDel", "tracked changes"),
         (p("<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"), "w:del", "tracked changes"), (look("<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"), "w:rPrChange", "tracked changes"), ("<w:sectPr><w:sectPrChange/></w:sectPr>", "w:sectPrChange", "tracked changes"),
         (look("<w:vanish/>"), "w:vanish", "hidden"), (look("<w:specVanish/>"), "w:specVanish", "hidden"), (look("<w:strike/>"), "w:strike", "struck through"), (look("<w:dstrike w:val=\"1\"/>"), "w:dstrike", "struck through"),

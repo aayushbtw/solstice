@@ -1,6 +1,7 @@
 namespace solstice.word
 
 const MISSING_REASON: str = "The file does not have the note that this mark refers to."
+const MISSING_COMMENT_REASON: str = "The file does not have the comment that this mark refers to."
 const SEPARATOR_REASON: str = "Solstice does not print the lines that Word puts between the text and its notes."
 
 /// The part of the story among those that were scanned, and what it holds. `next` is its next note or comment in the index.
@@ -36,7 +37,7 @@ fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
         _ => .None,
     }
     if kind is .Some(k) {
-        let .Some(item) = s.index.notes.found.get_cloned((k, tag.attr(.Word, "id").to_owned())) else { return s.leave_out(MISSING_REASON)? }
+        let .Some(item) = s.index.notes.found.get_cloned((k, tag.attr(.Word, "id").to_owned())) else { return s.leave_out(if k is .Comment { MISSING_COMMENT_REASON } else { MISSING_REASON })? }
         if !(k is .Comment) && !s.in_comment() {
             let at = s.reader.span().start
             let field = s.map.advance_to(at, s.scope)

@@ -142,6 +142,23 @@ test "a mark of its own is a label, and the numbers go on without it" {
     std.r#test.assert_eq_str("JSON", got.json, "{\"at\": \"p1\", \"type\": \"paragraph\", \"text\": \"a*\", \"notes\": [\"footnotes.p1\", \"footnotes.p3\"]},\n{\"at\": \"footnotes.p1\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"label\": \"*\", \"text\": \"one\"},\n{\"at\": \"footnotes.p2\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"1\", \"text\": \"more\"},\n{\"at\": \"footnotes.p3\", \"type\": \"footnote\", \"on\": \"p1\", \"mark\": \"2\", \"text\": \"two\"}")
 }
 
+test "a mark of its own that is a symbol is a remark, and the next note keeps its own" {
+    let sign = "<w:sym w:font=\"Symbol\" w:char=\"F02A\"/></w:r>"
+    let foot = "<w:r><w:footnoteReference w:customMarkFollows=\"1\" w:id=\"1\"/>$sign"
+    let end = "<w:r><w:endnoteReference w:customMarkFollows=\"1\" w:id=\"1\"/>$sign"
+    let feet = "${footnote("1", p(r("one")))}${footnote("2", p(r("two")))}"
+    let ends = "${endnote("1", p(r("one")))}${endnote("2", p(r("two")))}"
+    let settings = "<w:footnotePr><w:numFmt w:val=\"upperRoman\"/></w:footnotePr>"
+    for (body, want) in [
+        ("$foot${to_foot("2")}", "[^1]: one <!-- footnotes.p1, Word shows a mark of its own -->\n[^2]: two <!-- footnotes.p2, Word shows I, II, III -->\n"),
+        ("$end${to_end("2")}", "[^e1]: one <!-- endnotes.p1, Word shows a mark of its own -->\n[^e2]: two <!-- endnotes.p2, Word shows i, ii, iii -->\n"),
+        ("${to_foot("1")}$foot", "[^1]: one <!-- footnotes.p1, Word shows I, II, III -->\n"),
+    ] {
+        let got = read_pages(noted(p(body), [("footnotes", feet.clone()), ("endnotes", ends.clone()), ("settings", settings.clone())])?)?.markdown
+        std.r#test.assert_eq("$body\n$got", got.contains(want), true)
+    }
+}
+
 test "a remark says how Word numbers the notes" {
     let settings = "<w:footnotePr><w:numStart w:val=\"4\"/></w:footnotePr><w:endnotePr><w:numFmt w:val=\"decimal\"/></w:endnotePr>"
     let body = std.text.join([
@@ -206,6 +223,34 @@ test "a comment is about the words of its range" {
     ])?
     assert_notes([("comments", "${comment("1", "why")}${comment("1", "again")}")], [(p("${r("a")}$end"), "a <!-- p1 -->\n<!-- comment on p1 by Ana, 2026-05-02: why -->\n<!-- comment on p1 by Ana, 2026-05-02: again -->\n")])?
     assert_notes([("comments", comment("1", "why")), ("footnotes", footnote("1", p("$start${r("one")}$end")))], [(p("${r("a")}${to_foot("1")}"), "a[^1] <!-- p1 -->\n[^1]: one <!-- footnotes.p1 -->\n<!-- comment on footnotes.p1 by Ana, 2026-05-02, on \"one\": why -->\n")])?
+}
+
+test "the words of a comment are cut only when more words follow" {
+    let full = "${std.text.join(["tide" for _ in 0..39u64], " ")} north"
+    let whole = "on \"$full\""
+    let cut = "on text that starts with \"$full\""
+    let shorter = "on text that starts with \"${full[..194]}\""
+    std.r#test.assert_eq("characters", full.len(), 200)
+    let blank = "<w:r><w:t xml:space=\"preserve\">   </w:t></w:r>"
+    let start = from_here("1")
+    let end = "${to_here("1")}${to_comment("1")}"
+    for (body, want) in [
+        (p("$start${r(full)}$end"), whole.clone()),
+        ("${p("$start${r(full)}")}${p(end)}", whole.clone()),
+        ("${p("$start${r(full)}$blank")}${p("")}${p("$blank$end${r("more")}")}", whole.clone()),
+        (p("$start${r(full)}${box(p(r("in")))}$end"), whole.clone()),
+        ("${p("$start${r(full)}$blank")}${p("${r("x")}$end")}", cut.clone()),
+        (p("$start${r("$full x")}$end"), cut.clone()),
+        (p("$start${r("${full}x")}$end"), shorter.clone()),
+    ] {
+        let got = read_pages(noted(body, [("comments", comment("1", "why"))])?)?.markdown
+        std.r#test.assert_eq("$body\n$got", got.contains("2026-05-02, $want: why -->"), true)
+    }
+}
+
+test "a mark without its note or comment says which one is not there" {
+    let got = read_pages(noted(p("${r("a")}${to_foot("8")}${to_comment("9")}"), [("footnotes", ""), ("comments", "")])?)?
+    std.r#test.assert_eq_str("reasons", std.text.join([u.reason.clone() for u in got.survey.not_checked], "\n"), "The file does not have the note that this mark refers to.\nThe file does not have the comment that this mark refers to.")
 }
 
 test "a comment keeps the text of its paragraphs and names its links" {
