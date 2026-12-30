@@ -124,6 +124,20 @@ test "a slide has the name of its section" {
     assert got.lines == ["slide1 false", "slide2 false Low tide"] && got.named == ""
 }
 
+test "a section whose name is on no slide is named" {
+    let section: fn(str, str) -> str = { name, ids => "<p14:section name=\"$name\" id=\"{1}\"><p14:sldIdLst>$ids</p14:sldIdLst></p14:section>" }
+    let sea = section("Sea", "<p14:sldId id=\"257\"/>")
+    for (sections, line, named) in [
+        ("${section("Low tide", "")}$sea", "slide2 false Sea", "p14:section 1 0"), ("$sea${section("Low tide", "")}${section("Dock", "")}", "slide2 false Sea", "p14:section 2 0"), ("<p14:section name=\"Low tide\"/>", "slide2 false", "p14:section 1 0"),
+        (section("Low tide", "<p14:sldId id=\"9\"/>"), "slide2 false", "p14:section 1 0"), (section("", ""), "slide2 false", ""),
+    ] {
+        let got = read_file(slide_file("", Setup { presentation: "<p:extLst><p:ext uri=\"{1}\"><p14:sectionLst>$sections</p14:sectionLst></p:ext></p:extLst>" })?)?
+        std.r#test.assert_eq_str(sections, got.lines[1], line)
+        std.r#test.assert_eq_str("named in $sections", got.named, named)
+        assert got.reasons.all({ reason => reason == EMPTY_SECTION_REASON })
+    }
+}
+
 test "the presentation part names its custom shows and what Solstice does not know" {
     for (inner, named) in [
         ("<p:sldSz cx=\"1\"/><p:kinsoku/><p:defaultTextStyle><a:defPPr><a:defRPr/></a:defPPr><a:lvl1pPr><a:defRPr/></a:lvl1pPr></p:defaultTextStyle>", ""), ("<p:custShowLst><p:custShow name=\"x\"/></p:custShowLst>", "p:custShowLst 1 0"),
@@ -385,6 +399,46 @@ test "links go to an address, a slide, a part or an action" {
         std.r#test.assert_eq_str(inner, got.lines[0], "p1 $want")
         std.r#test.assert_eq_str("named in $inner", got.named, named)
     }
+}
+
+test "a link on no text and no shape is named once" {
+    let link = "<a:hlinkClick r:id=\"web\"/>"
+    let look = "<a:defRPr>$link</a:defRPr>"
+    for (shape, named, words) in [
+        (sp(p("<a:pPr>$look</a:pPr>${r("a")}")), "a:hlinkClick 1 0", "in this place"), (sp("${list_style(2, look)}${p(r("a"))}"), "a:hlinkClick 1 0", "in this place"), (sp(p("<a:pPr>${copies(look, look)}</a:pPr>${r("a")}")), "a:hlinkClick 1 0", "in this place"),
+        (sp(p("$link${r("a")}")), "a:hlinkClick 1 0", "in this place"), (sp(p(run_with("<a:rPr><a:ln>$link</a:ln></a:rPr>", "a"))), "a:hlinkClick 1 0", "in this place"), (sp(p("<a:pPr><a:defRPr><a:hlinkClick r:id=\"\"/></a:defRPr></a:pPr>${r("a")}")), "", ""),
+        ("${shape_named("", copies(link, link))}${sp(p(r("a")))}", "a:hlinkClick 1 0", "links on shapes"), ("${shape_named("", copies(copies(link, link), link))}${sp(p(r("a")))}", "a:hlinkClick 1 0", "links on shapes"),
+    ] {
+        let got = read_tree(shape)?
+        std.r#test.assert_eq_str(shape, std.text.join(got.lines, "\n"), "p1 a")
+        std.r#test.assert_eq_str("named in $shape", got.named, named)
+        std.r#test.assert_msg(got.reasons.all({ reason => reason.contains(words) }), shape)
+    }
+    assert read_with("", Setup { presentation: "<p:defaultTextStyle>${list(1, look)}</p:defaultTextStyle>" })?.reasons == ["The file does not have the address of this link."]
+}
+
+test "a link address of more than 4,096 bytes is named and not printed" {
+    for (attributes, start) in [("r:id=\"long\"", "https://example.com/"), ("r:id=\"\" action=\"LONG\"", "ppaction://program?"), ("r:id=\"\" invalidUrl=\"LONG\"", "http://a b/")] {
+        let fits = "$start${std.text.repeat("x", 4_096 - start.len())}"
+        for (address, line) in [(fits.clone(), "p1 [a]($fits)b"), ("${fits}x", "p1 ab")] {
+            let links = "<Relationship Id=\"long\" Type=\"${solstice.REL}/hyperlink\" Target=\"$address\" TargetMode=\"External\"/>"
+            let link = attributes.replace("LONG", address)
+            let got = read_with(tree("${sp(p("${linked(link, "a")}${r("b")}"))}${shape_named("", "<a:hlinkClick $link/>")}"), Setup { links })?
+            std.r#test.assert_eq_str(attributes, got.lines[0], line)
+            std.r#test.assert_eq_str(attributes, std.text.join(got.reasons, " "), if line == "p1 ab" { "Solstice does not print a link address of more than 4,096 bytes." } else { "Solstice does not read links on shapes in PowerPoint files yet." })
+        }
+    }
+}
+
+test "the action of a link that prints its address is named" {
+    let reason = "Solstice prints the address of this link, not its action."
+    for (action, want) in [("ppaction://hlinkpres?slideindex=3&amp;slidetitle=Budget", reason.clone()), ("ppaction://program", reason), ("ppaction://hlinkfile", ""), ("ppaction://hlinksldjump", ""), ("", "")] {
+        let got = read_with(tree(sp(p(linked("r:id=\"web\" action=\"$action\"", "a")))), Setup {})?
+        assert got.lines == ["p1 [a](https://example.com/tide%20x)"]
+        std.r#test.assert_eq_str(action, std.text.join(got.reasons, " "), want)
+    }
+    let silent = read_with(tree(sp(p(linked("r:id=\"web\" action=\"ppaction://program\"", "")))), Setup {})?
+    assert silent.reasons == ["Solstice printed no text of this link, so its address is missing."]
 }
 
 priv fn looks_in(got: ReadResult) -> str {

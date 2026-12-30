@@ -142,20 +142,23 @@ See [the harbour](https://example.com/tide), page 3 <!-- slide1.p2, field sliden
 <!-- slide2, hidden, section "Storage" -->
 ```
 
-- `slide3` is the third slide in the presentation, the same slide that `edit --slide 3` changes. A slide that the presentation lists twice is printed once.
+- `slide3` is the third slide in the presentation, the same slide that `edit --slide 3` changes. When the presentation lists a slide twice, its text is printed at the first place, and `not_checked` names the slide.
 - The title prints first, then the other shapes in file order, with groups opened. Paragraph numbers can be out of order or skip, because every paragraph in the slide XML counts, including paragraphs in tables.
 - List items keep their level. Whether a paragraph has a bullet or a number comes from the slide, its layout, its master, or the presentation.
 - A number such as `1.`, `b)`, or `(iv)` appears as `label` in the comment, because it is not text in the file. Solstice computes Arabic, letter, and roman numbers, and names other kinds under `not_checked`.
-- Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address.
+- Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address. An address of more than 4,096 bytes is named under `not_checked` instead.
 - Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look.
 - Empty placeholders are left out. Other empty paragraphs are printed.
-- `edit --replace` does not find text across an element named under `not_checked`, such as an equation, or the text of a field. In JSON, a paragraph with text that `edit` does not search has `"edit": false`.
+- `edit --replace` does not search the text of fields. It finds no text across a field, a `<br>`, an element named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
+- In JSON, a paragraph has `"edit": false` when all its text is in fields, or when it has other text that `edit` does not search.
 
 For PowerPoint files, `not_checked` names what Solstice does not print yet:
 
 - Tables, speaker notes, comments, pictures, charts, diagrams, equations, ink, controls, sound, and video.
 - Links and alt text on shapes, links that open on mouse over, and tips of links.
-- Custom shows, slides that the presentation does not list, embedded files, and any element that Solstice does not know.
+- Custom shows, sections without slides, slides that the presentation does not list, embedded files, and any element that Solstice does not know.
+- Which shapes are hidden. Their text is printed.
+- Links without text or without an address, and second copies stored for older programs when they have other text.
 
 Text of layouts and masters is named under `not_checked` only when it is outside their placeholders. Placeholder prompts are left out.
 
