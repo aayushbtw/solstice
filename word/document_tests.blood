@@ -93,6 +93,12 @@ test "language must be a well-formed tag of a language that runs from left to ri
         Row { json: r#""en-GB-x-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcd""#, want: "" },
         Row { json: r#""en-GB-x-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcde""#, want: r#"bad_value language Word takes at most 84 characters here, and this language tag has 85. | Write "language": "en-GB" instead."# },
         Row { json: r#""sd-IN""#, want: "" },
+        Row { json: r#""snd-IN""#, want: "" },
+        Row { json: r#""uig-KZ""#, want: "" },
+        Row { json: r#""pan""#, want: "" },
+        Row { json: r#""pan-IN""#, want: "" },
+        Row { json: r#""kmr-TR""#, want: "" },
+        Row { json: r#""pan-Guru-PK""#, want: "" },
         Row { json: r#""acy""#, want: "" },
         Row { json: r#""pga""#, want: "" },
         Row { json: r#""""#, want: r#"bad_value language "language" must be a language tag, not "". | Write a language tag, such as "language": "en-GB" for British English or "language": "de" for German."# },
@@ -100,6 +106,13 @@ test "language must be a well-formed tag of a language that runs from left to ri
         Row { json: r#""en-""#, want: r#"bad_value language "language" must be a language tag, not "en-". | Write a language tag, such as "language": "en-GB" for British English or "language": "de" for German."# },
         Row { json: r#""HE""#, want: r#"bad_value language Solstice cannot set text that runs from right to left yet, and "HE" does. | Write the document in a language that runs from left to right. If its text is in Latin letters already, write "language": "he-Latn"."# },
     ], "{\"format\": \"word/1\", \"title\": \"Harbour survey\", \"language\": ", ", \"content\": [{\"type\": \"paragraph\", \"text\": \"Dry.\"}]}")?
+}
+
+test "each code of a language counts its regions" {
+    for tag in ["aze-IR", "azj-IQ", "hau-SD", "kaz-CN", "kir-CN", "kmr-IQ", "kur-IR", "may-CC", "msa-CC", "pan-PK", "tgk-PK", "uzb-AF", "uzn-AF", "zsm-CC", "snd-PK", "uig-CN"] {
+        let found = problems(r#"{"format": "word/1", "title": "Harbour survey", "language": "TAG", "content": [{"type": "paragraph", "text": "Dry."}]}"#.replace("TAG", tag))?
+        std.r#test.assert_msg(found.contains("${solstice.quoted(tag)} does. | ") && found.ends_with("write \"language\": \"${tag.replace("-", "-Latn-")}\"."), found)
+    }
 }
 
 test "an accent colour must be readable" {
