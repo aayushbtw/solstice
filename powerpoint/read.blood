@@ -7,7 +7,7 @@ const COPY_REASON: str = "Solstice reads only the first copy of content that the
 const NUMBER_REASON: str = "Solstice does not compute this kind of list number."
 const REPEAT_REASON: str = "The presentation lists this slide more than once. Solstice prints its text at its first place."
 const LIST_REASON: str = "Solstice does not read slides that the presentation does not list."
-const EMPTY_SECTION_REASON: str = "This section has no slides, so Solstice does not print its name."
+const EMPTY_SECTION_REASON: str = "Solstice prints no slide of this section, so its name is missing."
 
 /// The most bytes of the word before a raised or lowered text.
 const MAX_BESIDE: u64 = 60
@@ -654,13 +654,14 @@ fn ReadSlide.address(s: ReadSlide) -> Address {
     let tag = s.reader.tag()
     let id = tag.attr(.DocumentRelationships, "id")
     let action = tag.attr(.None, "action")
+    let needs_target = action == "ppaction://hlinkfile" || action == "ppaction://hlinksldjump"
     if action.starts_with("ppaction://noaction") { return Address {} }
     if s.links.get_view(id.to_owned()) is .Some(to) && to != "" {
         let address = address_of(to)
-        address.has_action = action != "" && action != "ppaction://hlinkfile" && action != "ppaction://hlinksldjump"
+        address.has_action = action != "" && !needs_target
         return address
     }
-    if action != "" { return address_of(action) }
+    if action != "" && !(id != "" && needs_target) { return address_of(action) }
     let written = tag.attr(.None, "invalidUrl")
     if id != "" && written == "" { Address { why: "The file does not have the address of this link." } } else { address_of(written) }
 }

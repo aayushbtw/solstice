@@ -385,7 +385,7 @@ test "links go to an address, a slide, a part or an action" {
         (linked("r:id=\"near\"", "a"), "[a](notes.txt)", ""), (linked("r:id=\"spot\"", "a"), "[a](#here)", ""),
         (linked("r:id=\"\" action=\"ppaction://hlinkshowjump?jump=nextslide\"", "a"), "[a](ppaction://hlinkshowjump?jump=nextslide)", ""), (linked("r:id=\"gone\" action=\"ppaction://media\"", "a"), "[a](ppaction://media)", ""),
         (linked("r:id=\"\" action=\"ppaction://noaction\"", "a"), "a", ""), (linked("r:id=\"\"", "a"), "a", ""), (linked("r:id=\"\" invalidUrl=\"http://a b\"", "a"), "[a](http://a b)", ""),
-        (linked("r:id=\"gone\"", "a"), "a", "a:hlinkClick 1 0"), (linked("r:id=\"web\"", ""), "", "a:hlinkClick 1 0"), ("${r("a")}<a:endParaRPr><a:hlinkClick r:id=\"web\"/></a:endParaRPr>", "a", "a:hlinkClick 1 0"),
+        (linked("r:id=\"gone\"", "a"), "a", "a:hlinkClick 1 0"), (linked("r:id=\"gone\" action=\"ppaction://hlinksldjump\"", "a"), "a", "a:hlinkClick 1 0"), (linked("r:id=\"web\"", ""), "", "a:hlinkClick 1 0"), ("${r("a")}<a:endParaRPr><a:hlinkClick r:id=\"web\"/></a:endParaRPr>", "a", "a:hlinkClick 1 0"),
         ("${linked("r:id=\"web\"", "a")}${linked("r:id=\"web\"", "b")}${linked("r:id=\"s\"", "c")}${r("d")}", "[ab](https://example.com/tide%20x)[c](#slide2)d", ""),
         ("${linked("r:id=\"s\"", "a")}<a:br><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr></a:br>${linked("r:id=\"s\"", "b")}", "[a\nb](#slide2)", ""), ("${linked("r:id=\"s\"", "a")}<n:odd/>${linked("r:id=\"s\"", "b")}", "[a|b](#slide2)", "n:odd 1 0"),
         ("<a:fld type=\"x\"><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr><a:t>1</a:t></a:fld>${linked("r:id=\"s\"", "b")}", "[{x 1}b](#slide2)", ""),

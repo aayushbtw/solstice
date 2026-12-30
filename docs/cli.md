@@ -149,7 +149,7 @@ See [the harbour](https://example.com/tide), page 3 <!-- slide1.p2, field sliden
 - Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address. An address of more than 4,096 bytes is named under `not_checked` instead.
 - Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look.
 - Empty placeholders are left out. Other empty paragraphs are printed.
-- `edit --replace` does not search the text of fields. It finds no text across a field, a `<br>`, an element named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
+- `edit --replace` does not search the text of fields. It finds no text across a field, a `<br>`, an element between two pieces of text that is named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
 - In JSON, a paragraph has `"edit": false` when all its text is in fields, or when it has other text that `edit` does not search.
 
 For PowerPoint files, `not_checked` names what Solstice does not print yet:
@@ -158,7 +158,7 @@ For PowerPoint files, `not_checked` names what Solstice does not print yet:
 - Links and alt text on shapes, links that open on mouse over, and tips of links.
 - Custom shows, sections without slides, slides that the presentation does not list, embedded files, and any element that Solstice does not know.
 - Which shapes are hidden. Their text is printed.
-- Links without text or without an address, and second copies stored for older programs when they have other text.
+- Links without text or without an address, actions of links whose address is printed, and second copies stored for older programs when they have other text.
 
 Text of layouts and masters is named under `not_checked` only when it is outside their placeholders. Placeholder prompts are left out.
 
