@@ -864,6 +864,14 @@ class Words(Case):
         moved = word_file(p(link) + p('<w:bookmarkStart w:id="1" w:name="_top"/>' + r("b")))
         self.assert_different(moved, output([top, para("p2", "b")]), 'the link "up" goes to "#p1"')
 
+    def test_right_forms_of_odd_links(self) -> None:
+        away = [para("p1", "away")], [named("w:hyperlink", 1)]
+        gone = word_file(p(f'<w:hyperlink r:id="rId6">{r("away")}</w:hyperlink>'), (("rId6", "hyperlink", "#gone"),))
+        self.assert_same(gone, output(*away))
+        self.assert_different(gone, output(away[0]), 'the link "away" to "#gone" is lost')
+        self.assert_same(word_file(p(f'<w:hyperlink r:id="rId9" w:anchor="_top">{r("away")}</w:hyperlink>')), output(*away))
+        self.assert_same(word_file(p(f'<w:hyperlink w:anchor="_TOP">{r("away")}</w:hyperlink>')), output([para("p1", "away", links=[{"text": "away", "to": "#p1"}])]))
+
     def test_names_with_the_prefix_of_the_file(self) -> None:
         files = {name: text.replace("<w:", "<x1:").replace("</w:", "</x1:").replace(" w:", " x1:").replace("xmlns:w=", "xmlns:x1=") for name, text in word_file(tbl(1, tr(tc(p(r("a"))))) + p(r("b"))).items()}
         self.assert_same(files, output([para("p2", "b")], [named("x1:tbl", 1, 1)]), "w:tbl #52")
@@ -1095,7 +1103,7 @@ class Hostile(Case):
             "line breaks in a text": (word_file(p(f"<w:r><w:t>{chr(10).join('a' * 2_000_000)}</w:t></w:r>")), memory),
             "changes": (word_file(p("".join(changed("del", str(number), "<w:r><w:tab/></w:r>") for number in range(40_000)))), "p1: the text is different"),
             "names": (word_file("".join(f"<x:n{number}/>" for number in range(60_000))), "too many different names"),
-            "long names": (word_file(p(r("a")), (), {f"word/{part}.xml": "<r>" + "".join(f"<e {'A' * (7 << 20)}{number}='1'/>" for number in range(4)) + "</r>" for part in range(3)}), memory),
+            "long names": (word_file(p(r("a")), (), {f"word/{part}.xml": "<r>" + "".join(f"<e {'A' * (7 << 20)}{number}='1'/>" for number in range(4)) + "</r>" for part in range(3)}), "too large to compare: "),
             "one tag": (word_file(f"<w:p {' '.join(f'a{number}=' + chr(39) * 2 for number in range(1_000_000))}/>"), "a tag over 8 MiB"),
             "one long text": (word_file(p(r("\u00e9" * (16 << 20) + "\U0001f600"))), "p1: the text is different"),
             "cells": (word_file(tbl(1, tr("<w:tc/>" * 200_000))), "t1: the table with 1 rows is missing"),

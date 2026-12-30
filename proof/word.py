@@ -1116,7 +1116,7 @@ def on_hyperlink(walk: Walk, attributes: Dict[str, str]) -> Closer:
         walk.lose("w:hyperlink", 0)
     if not paragraph or walk.is_loose() or not (address or anchor or location):
         return None
-    start, is_required = paragraph.words.seal(), walk.is_live() and bool(address or anchor)
+    start, is_required = paragraph.words.seal(), walk.is_live() and bool(address or anchor) and not (attributes.get("r:id") and not relation and walk.kind.entry)
     addresses = frozenset((address, f"{address}#{location}" if location else "")) - {""}
     walk.budget.keep(900 + 4 * len(location))
 

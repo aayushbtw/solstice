@@ -21,3 +21,5 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build solstice.main -o ./solstice
+      - name: Prove that `read` loses nothing from the Word files
+        run: python3 proof/prove.py testdata

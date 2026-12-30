@@ -362,7 +362,7 @@ class Comparison:
                 return True
         if any(not address.startswith("#") for address in link.address):
             return False
-        if to == "#p1" and "_top" in anchors and "_top" not in self.contents.bookmarks:
+        if to == "#p1" and "_top" in map(str.casefold, anchors) and "_top" not in self.contents.bookmarks:
             return True
         for anchor in anchors:
             spots = self.contents.bookmarks.get(anchor.casefold())
@@ -406,7 +406,8 @@ class Comparison:
 
     def has_no_place(self, paragraph: Paragraph, link: Link) -> bool:
         """The link goes to a bookmark that the file does not have, and the output says so."""
-        if link.address or any(anchor.casefold() in self.contents.bookmarks or anchor.casefold() == "_top" for anchor in link.anchor):
+        anchors = {name.lstrip("#").casefold() for name in link.address | link.anchor}
+        if any(not address.startswith("#") for address in link.address) or any(anchor == "_top" or anchor in self.contents.bookmarks for anchor in anchors):
             return False
         return link.field.is_named if link.field else "w:hyperlink" in self.walks[paragraph.story.part].named
 
