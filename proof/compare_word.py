@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 from output import OF_ENTRY, NotCompared, Piece, block_faults, misfits
 from package import Budget, Name, Names, Package, Refused, attributes_of
 from word import (
-    ALWAYS, CODE, DATA_PARTS, DRAWING_PREFIXES, FITS, NO_CONTENT_PARTS, OTHER_KINDS, PART_KINDS, REMARKS, SET_ASIDE_PARTS, SIZE_IN_ATTRIBUTE, SPECIAL, STANDARD, STORIES, Cell, Contents, Deleted,
+    ALWAYS, CODE, DATA_PARTS, DRAWING_PREFIXES, FITS, NO_CONTENT_PARTS, OTHER_KINDS, PART_KINDS, REMARKS, SET_ASIDE_PARTS, SPECIAL, STANDARD, STORIES, Cell, Contents, Deleted,
     Equation, Group, Holder, Link, Paragraph, Part, Picture, Reading, RowChange, Spot, Story, Table, Walk, bare, first_reading, letters, link_of, matches,
 )
 
@@ -362,7 +362,7 @@ class Comparison:
                 return True
         if any(not address.startswith("#") for address in link.address):
             return False
-        if to == "#p1" and "_top" in anchors:
+        if to == "#p1" and "_top" in anchors and "_top" not in self.contents.bookmarks:
             return True
         for anchor in anchors:
             spots = self.contents.bookmarks.get(anchor.casefold())
@@ -406,7 +406,7 @@ class Comparison:
 
     def has_no_place(self, paragraph: Paragraph, link: Link) -> bool:
         """The link goes to a bookmark that the file does not have, and the output says so."""
-        if link.address or any(anchor.casefold() in self.contents.bookmarks for anchor in link.anchor):
+        if link.address or any(anchor.casefold() in self.contents.bookmarks or anchor.casefold() == "_top" for anchor in link.anchor):
             return False
         return link.field.is_named if link.field else "w:hyperlink" in self.walks[paragraph.story.part].named
 
@@ -948,7 +948,9 @@ class Comparison:
         elif walk and name in CODE:
             ways |= self.untold_codes(walk, name)
         fault = "" if walk and name == walk.root and not walk.story and name not in DATA_PARTS else self.permission_fault(name, any(characters for _, characters in ways))
-        if name in SIZE_IN_ATTRIBUTE or name in ("w:ins", "w:moveTo"):
+        if walk and any(characters for _, characters in walk.stray_ways(name)):
+            pass
+        elif name in ("w:fldSimple", "w:ins", "w:moveTo"):
             ways |= {(count, 0) for count, _ in ways}
         elif name in REMARKS and ways:
             ways = {(min(said[0], max(ways)[0]) or 1, 0)}
@@ -963,6 +965,8 @@ class Comparison:
             self.find_fault(part, f"not_checked names {said[0]} {name} with {said[1]} characters, the file has {known}")
 
     def permission_fault(self, name: str, has_text: bool) -> str:
+        if name in DATA_PARTS and f"part:{DATA_PARTS[name]}" not in self.unread:
+            return f"not_checked names {name}, which `read` must read. A line `part:{DATA_PARTS[name]} #<issue>` in not_read_yet.txt would permit it"
         if name in self.unread or name in ALWAYS or name in SPECIAL:
             return ""
         if name in STANDARD or name.split(":")[0] in DRAWING_PREFIXES and has_text:

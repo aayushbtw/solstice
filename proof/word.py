@@ -608,7 +608,7 @@ class Walk:
     def kind_of(self, element: Name) -> Kind:
         name = element.usual
         is_unknown = not element.is_office or name.startswith("w:") and name not in STANDARD
-        if element.is_office and name not in self.named and element.written in self.named:
+        if element.is_office and name not in self.named and element.written in self.named and all(known.entry != element.written for known in self.kinds.values()):
             self.renamed[element.written] = name
             self.named[name] = self.named.pop(element.written)
         entry = name if name in self.named else element.local if not element.is_office and element.local in self.named else None
@@ -657,6 +657,8 @@ class Walk:
         if snapshot and kind.entry:
             sizes, is_outer, own = snapshot
             sizes = [now - then for now, then in zip(self.sizes, sizes)] if own < 0 else [own, 0, own, 0]
+            if kind.name == "v:textpath":
+                sizes = [own + now - then if index % 2 == 0 else now - then for index, (now, then) in enumerate(zip(self.sizes, snapshot[0]))]
             tally = self.tallies[kind.entry]
             tally.open -= 1
             is_skipped = self.context.skip is not None
@@ -1110,6 +1112,8 @@ def on_hyperlink(walk: Walk, attributes: Dict[str, str]) -> Closer:
     paragraph = walk.context.paragraph
     relation = walk.contents.package.relations(walk.part).get(attributes.get("r:id", ""))
     address, anchor, location = relation.target if relation else "", attributes.get("w:anchor", ""), attributes.get("w:docLocation", "")
+    if attributes.get("r:id") and not relation and not anchor and walk.is_live() and not walk.kind.entry:
+        walk.lose("w:hyperlink", 0)
     if not paragraph or walk.is_loose() or not (address or anchor or location):
         return None
     start, is_required = paragraph.words.seal(), walk.is_live() and bool(address or anchor)

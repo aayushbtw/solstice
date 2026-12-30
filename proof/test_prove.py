@@ -830,6 +830,40 @@ class Words(Case):
         self.assert_different(files, output([para("p1", "upaway", links=[up])]), 'the link "away" to "#quay" is lost')
         self.assert_different(files, output([para("p1", "upaway")], [named("w:hyperlink", 2)]), 'the link "up" to "#shore" is lost')
 
+    def test_remarks_do_not_excuse_loose_text(self) -> None:
+        files = word_file(p(f"<w:r>{t('a')}LOST</w:r>"))
+        self.assert_same(files, output([para("p1", "a")], [named("w:r", 1, 4)]), "w:r #55")
+        self.assert_different(files, output([para("p1", "a")], [named("w:r", 1)]), "not_checked names 1 w:r with 0 characters", "w:r #55")
+
+    def test_wordart_does_not_excuse_what_is_inside(self) -> None:
+        files = word_file(p(f'<w:r><w:pict><v:shape><v:textpath string="Fete"><v:textbox><w:txbxContent>{p(r("LOST"))}</w:txbxContent></v:textbox></v:textpath></v:shape></w:pict></w:r>'))
+        self.assert_same(files, output([], [named("v:textpath", 1, 8)]))
+        for characters in (0, 4):
+            self.assert_different(files, output([], [named("v:textpath", 1, characters)]), f"names 1 v:textpath with {characters} characters")
+
+    def test_one_name_for_two_elements(self) -> None:
+        space = OFFICE + "wordprocessingml/2006/main"
+        body = f'<x:tbl xmlns:x="urn:invented:z">LOST</x:tbl><x:tbl xmlns:x="{space}">{tr(tc(p(r("four"))))}</x:tbl>'
+        self.assert_different(word_file(body), output([], [named("x:tbl", 1, 4)]), "t1: the table with 1 rows is missing", "w:tbl #52")
+
+    def test_chart_named_by_its_root(self) -> None:
+        chart = f'<c:chartSpace xmlns:c="{OFFICE}drawingml/2006/chart"><c:v>four</c:v></c:chartSpace>'
+        files = word_file(p(r("a")), (("rId1", "chart", "charts/chart1.xml"),), {"word/charts/chart1.xml": chart})
+        text = output([para("p1", "a")], [named("c:chartSpace", 1, 4, "word/charts/chart1.xml")])
+        self.assert_same(files, text, "part:chart #63")
+        self.assert_different(files, text, "A line `part:chart #<issue>`")
+
+    def test_links_without_a_relationship_and_to_the_top(self) -> None:
+        lost = word_file(p(f'<w:hyperlink r:id="rId9">{r("away")}</w:hyperlink>'))
+        self.assert_same(lost, output([para("p1", "away")], [named("w:hyperlink", 1)]))
+        self.assert_different(lost, output([para("p1", "away")]), "p1: w:hyperlink (1 times, 0 characters) is neither printed nor named")
+        link = f'<w:hyperlink w:anchor="_top">{r("up")}</w:hyperlink>'
+        top = para("p1", "up", links=[{"text": "up", "to": "#p1"}])
+        self.assert_same(word_file(p(link)), output([top]))
+        self.assert_different(word_file(p(link)), output([para("p1", "up")], [named("w:hyperlink", 1)]), 'the link "up" to "#_top" is lost')
+        moved = word_file(p(link) + p('<w:bookmarkStart w:id="1" w:name="_top"/>' + r("b")))
+        self.assert_different(moved, output([top, para("p2", "b")]), 'the link "up" goes to "#p1"')
+
     def test_names_with_the_prefix_of_the_file(self) -> None:
         files = {name: text.replace("<w:", "<x1:").replace("</w:", "</x1:").replace(" w:", " x1:").replace("xmlns:w=", "xmlns:x1=") for name, text in word_file(tbl(1, tr(tc(p(r("a"))))) + p(r("b"))).items()}
         self.assert_same(files, output([para("p2", "b")], [named("x1:tbl", 1, 1)]), "w:tbl #52")
