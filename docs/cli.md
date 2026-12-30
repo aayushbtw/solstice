@@ -254,6 +254,7 @@ Example description:
   "subtitle": "North pier, May 2026",
   "language": "en-GB",
   "theme": "clean",
+  "footer": {"left": "Harbour survey", "right": ["Page ", {"field": "page_number"}, " of ", {"field": "page_count"}]},
   "content": [
     {"type": "heading", "level": 1, "id": "findings", "text": "Findings"},
     {"type": "paragraph", "text": [
@@ -282,6 +283,7 @@ Document fields:
 | `theme` | No | `"clean"` (default) or `"classic"`. |
 | `accent` | No | `#RRGGBB` hex colour with a contrast ratio of at least 4.5 on `#F2F2F2`. |
 | `page` | No | Object with optional `size` (`"A4"` default, `"Letter"`), `orientation` (`"portrait"` default, `"landscape"`), and `margins` (`"normal"` default, `"narrow"`, `"wide"`). |
+| `header`, `footer` | No | Object with optional `left`, `center`, and `right`. At least one is required. Each is a string or list of strings, spans, and page fields without line breaks, links, or footnotes. Shown on every page, including the title page, in Word's Header and Footer styles. |
 | `content` | Yes | Non-empty list of blocks. |
 
 Blocks supported today:
@@ -321,13 +323,15 @@ In a `table`, `columns` holds one object per column with optional `align` (`"lef
 
 In an `image`, a relative `path` starts at the folder of `IN`, and an absolute path is used as it is. Web addresses, `data:` and `file:` addresses, paths that start with `~/`, and control characters are refused. Solstice tells the kind of an image by its content, not its name, and refuses files that are not PNG or JPEG, damaged images, and JPEG files that rely on a rotation tag. It also refuses an image that is the same file as `OUT`. An image keeps its shape. Without `width_percent`, its width is its pixels at 96 per inch, reduced to fit the text width and 85% of the text height, and never enlarged. With `width_percent`, its width is that share of the text width, which can enlarge it. A `width_percent` that makes the image taller than 85% of the text height is refused, and the fix gives the largest one that fits. Files with equal content are stored once. One image may have at most 67,108,864 pixels. All images together may have at most 256 MiB, and Solstice refuses a file that is over the rest of that limit before it reads it.
 
-Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including headers, footers, and tables of contents.
+Block kinds not listed here are refused for now. See [issue 17](https://github.com/aayushbtw/solstice/issues/17) for the planned blocks and features, including tables of contents.
 
-Where spans are allowed (`subtitle`, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, table captions, header cells, cells, and footnotes), the value accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax, such as `**bold**`, `` `code` ``, or `[text](https://example.com)`, are refused, and the fix shows the span. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
+Where spans are allowed (`subtitle`, `header` and `footer` positions, `heading.text`, `paragraph.text`, `quote.text`, list item `text`, image captions, table captions, header cells, cells, and footnotes), the value accepts a string or a list of strings and span objects. Each span requires `text` and accepts optional boolean flags `bold`, `italic`, `strike`, `code`, `superscript`, and `subscript` (set to `true`). A span cannot set both `superscript` and `subscript`. Plain strings with Markdown syntax, such as `**bold**`, `` `code` ``, or `[text](https://example.com)`, are refused, and the fix shows the span. A paragraph or item line that starts with a mark such as `- ` or `# ` is refused, and so is an item that starts with a typed number such as `1. `. Write a span object `{"text": "..."}` to print those characters literally. Tabs and control characters are refused.
 
 In paragraphs, quotes, list items, header cells, cells, and footnotes, a span may also have `link`. Its value is an `http`, `https`, or `mailto` address, or `#id` for a heading before or after it. Other schemes, spaces, badly formed addresses, addresses over 2,083 characters, and links to missing heading ids are refused. When an address can be corrected, the fix shows the corrected address, such as `https://www.example.com` for `www.example.com`. Neighbouring spans with the same link become one link.
 
-In paragraphs, quotes, list items, header cells, and cells, `{"footnote": ...}` is an item in the list at the place of its mark, right after the words it belongs to. It holds a string or a list of strings and spans, with links and single `\n` line breaks, but no footnotes. Text that holds only a footnote is refused. A number with a footnote after it still counts as a number when a table column is aligned. Word numbers the notes. Titles, subtitles, headings, table captions, and image captions take neither links nor footnotes.
+In paragraphs, quotes, list items, header cells, and cells, `{"footnote": ...}` is an item in the list at the place of its mark, right after the words it belongs to. It holds a string or a list of strings and spans, with links and single `\n` line breaks, but no footnotes. Text that holds only a footnote is refused. A number with a footnote after it still counts as a number when a table column is aligned. Word numbers the notes. Titles, subtitles, headers, footers, headings, table captions, and image captions take neither links nor footnotes.
+
+In `header` and `footer`, `left`, `center`, and `right` line up with the page margins. When `center` is used with `left` or `right`, each position gets a third of the text width and long text wraps in it. With `left` and `right` only, they share one line. Page fields are items of their own in the list: `{"field": "page_number"}` and `{"field": "page_count"}`. Word fills in the numbers. A field cannot have styles and is refused outside `header` and `footer`. Typed page numbers in a plain string are refused, such as `Page 1 of 3`, `Page X`, `{page}`, `1 / 3`, or a position that holds only a number of one or two digits. The fix shows the same text with fields. Write a span object such as `{"text": "Page 1"}` to print those words literally. Page numbers typed in other languages, such as `Seite 1 von 3`, are not caught.
 
 Exit codes:
 
@@ -338,7 +342,7 @@ Exit codes:
 JSON fields:
 
 - `schema`, `file`, `output`, `exit`: format version (`1`), input path, output path, and exit status.
-- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `tables`, `quotes`, `code_blocks`, `images`, `links`, `footnotes`, excluding the title and subtitle). `lists` counts `list` blocks, not inner lists, and `images` counts `image` blocks, not files. `links` includes links in footnotes. Absent when nothing was written.
+- `built`: counts of what was written (`page_size`, `orientation`, `headings`, `paragraphs`, `lists`, `tables`, `quotes`, `code_blocks`, `images`, `links`, `footnotes`, excluding the title, subtitle, headers, and footers). `lists` counts `list` blocks, not inner lists, and `images` counts `image` blocks, not files. `links` includes links in footnotes. Absent when nothing was written.
 - `problems`: items with `kind`, `at` (path in the description such as `content[0].text`, or `""` for the whole file), optional 1-based `line`, `message`, and `fix`.
 - `more_problems`: count of mistakes omitted after the first 1,000. Absent when all mistakes are listed.
 - `not_checked`: items with `check` and `reason`. On a successful build, lists `layout` (Word lays out pages, so page breaks and page count are unknown), `fonts` (names the fonts used and states that none are embedded), and `links` when the file has a web or mail address (Solstice does not visit them). With images, it also lists `alt_text` (Solstice checks that it is there, not that it fits the picture) and `image_metadata` (images are copied as they are, with any location, camera, or author data inside them).

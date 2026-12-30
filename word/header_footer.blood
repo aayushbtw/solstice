@@ -1,0 +1,109 @@
+namespace solstice
+
+/// The space between two columns, in twentieths of a point.
+const COLUMN_GAP: str = "120"
+
+/// Opens a paragraph and its properties, so that more of them can follow the style.
+priv fn open_page_paragraph(mut x: XmlWriter, style: str) fails { Refused } {
+    open_element(mut x, "w:p", [])?
+    open_element(mut x, "w:pPr", [])?
+    leaf(mut x, "w:pStyle", [("w:val", style.clone())])?
+}
+
+/// Word replaces the 1 when it lays out the pages.
+priv fn write_page_field(mut x: XmlWriter, field: solstice.word.PageField) fails { Refused } {
+    open_element(mut x, "w:fldSimple", [("w:instr", if field is .PageNumber { " PAGE " } else { " NUMPAGES " })])?
+    open_element(mut x, "w:r", [])?
+    write_lines(mut x, "1")?
+    close_element(mut x)
+    close_element(mut x)
+}
+
+priv fn write_position(mut w: WordWriter, style: str, side: str, text: Vec<solstice.word.Inline>) fails { Refused } {
+    open_page_paragraph(mut w.x, style)?
+    if side != "left" { leaf(mut w.x, "w:jc", [("w:val", side.clone())])? }
+    close_element(mut w.x)
+    write_runs(mut w, text)?
+    close_element(mut w.x)
+}
+
+/// The left and the right text on one line. A long left text takes the room it needs.
+priv fn write_two_sides(mut w: WordWriter, style: str, text: solstice.word.PageText, width: u64) fails { Refused } {
+    open_page_paragraph(mut w.x, style)?
+    open_element(mut w.x, "w:tabs", [])?
+    leaf(mut w.x, "w:tab", [("w:val", "right"), ("w:pos", "$width")])?
+    close_element(mut w.x)
+    close_element(mut w.x)
+    write_runs(mut w, text.left)?
+    open_element(mut w.x, "w:r", [])?
+    leaf(mut w.x, "w:tab", [])?
+    close_element(mut w.x)
+    write_runs(mut w, text.right)?
+    close_element(mut w.x)
+}
+
+priv fn write_columns(mut w: WordWriter, style: str, text: solstice.word.PageText, width: u64) fails { Refused } {
+    let third = width / 3
+    let columns: Vec<(str, u64, Vec<solstice.word.Inline>)> = [("left", third, text.left.clone()), ("center", third, text.center.clone()), ("right", width - 2 * third, text.right.clone())]
+    open_element(mut w.x, "w:tbl", [])?
+    open_element(mut w.x, "w:tblPr", [])?
+    leaf(mut w.x, "w:tblW", [("w:w", "$width"), ("w:type", "dxa")])?
+    leaf(mut w.x, "w:tblInd", [("w:w", "0"), ("w:type", "dxa")])?
+    leaf(mut w.x, "w:tblLayout", [("w:type", "fixed")])?
+    open_element(mut w.x, "w:tblCellMar", [])?
+    for side in ["w:left", "w:right"] { leaf(mut w.x, side, [("w:w", "0"), ("w:type", "dxa")])? }
+    close_element(mut w.x)
+    close_element(mut w.x)
+    open_element(mut w.x, "w:tblGrid", [])?
+    for (_, size, _) in columns { leaf(mut w.x, "w:gridCol", [("w:w", "$size")])? }
+    close_element(mut w.x)
+    open_element(mut w.x, "w:tr", [])?
+    for (side, size, inside) in columns {
+        open_element(mut w.x, "w:tc", [])?
+        open_element(mut w.x, "w:tcPr", [])?
+        leaf(mut w.x, "w:tcW", [("w:w", "$size"), ("w:type", "dxa")])?
+        if side != "center" {
+            open_element(mut w.x, "w:tcMar", [])?
+            leaf(mut w.x, if side == "left" { "w:right" } else { "w:left" }, [("w:w", COLUMN_GAP), ("w:type", "dxa")])?
+            close_element(mut w.x)
+        }
+        close_element(mut w.x)
+        write_position(mut w, style, side, inside)?
+        close_element(mut w.x)
+    }
+    close_element(mut w.x)
+    close_element(mut w.x)
+    // Word needs a paragraph after a table, so this one is as small as Word allows.
+    open_page_paragraph(mut w.x, style)?
+    leaf(mut w.x, "w:spacing", [("w:before", "0"), ("w:after", "0"), ("w:line", "20"), ("w:lineRule", "exact")])?
+    close_element(mut w.x)
+    close_element(mut w.x)
+}
+
+priv fn write_page_text(mut w: WordWriter, style: str, text: solstice.word.PageText, width: u64) fails { Refused } {
+    let has_sides = !text.left.is_empty() || !text.right.is_empty()
+    if !text.center.is_empty() && has_sides { return write_columns(mut w, style, text, width)? }
+    if !text.left.is_empty() && !text.right.is_empty() { return write_two_sides(mut w, style, text, width)? }
+    if !text.center.is_empty() { return write_position(mut w, style, "center", text.center)? }
+    if !text.right.is_empty() { return write_position(mut w, style, "right", text.right)? }
+    write_position(mut w, style, "left", text.left)?
+}
+
+/// Adds the parts for the header and the footer, and returns what `write_section` needs to refer to them.
+priv fn add_page_texts(mut w: WordWriter, doc: solstice.word.Document) -> Vec<(str, str)> fails { Fault, Refused } {
+    let out: Vec<(str, str)> = []
+    let width = doc.page.text_width()
+    for (kind, root, style, given) in [("header", "w:hdr", "Header", doc.header.clone()), ("footer", "w:ftr", "Footer", doc.footer.clone())] {
+        let .Some(text) = given else { continue }
+        let id = "${kind}1"
+        let part = "word/$id.xml"
+        let x = word_part(root)?
+        std.mem.swap(mut w.x, mut x)
+        write_page_text(mut w, style, text, width)?
+        std.mem.swap(mut w.x, mut x)
+        add_part(mut w.package, part, "$WORD_TYPE.$kind+xml", finish_xml(move x))?
+        add_relationships(mut w.package, "word/document.xml", [Relationship { id: id.clone(), kind: "$OFFICE_LINK/$kind", target: part }])?
+        out.push(("w:${kind}Reference", id))
+    }
+    out
+}

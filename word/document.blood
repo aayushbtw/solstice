@@ -98,6 +98,10 @@ pub enum Body {
 @derive(Eq)
 pub struct Block { pub starts_page: bool, pub body: Body }
 
+/// Text at the top or bottom of every page. An empty list is a position without text.
+@derive(Eq)
+pub struct PageText { pub left: Vec<Inline> = [], pub center: Vec<Inline> = [], pub right: Vec<Inline> = [] }
+
 /// `accent` is `.None` for the theme's own colour.
 @derive(Eq)
 pub struct Document {
@@ -108,11 +112,13 @@ pub struct Document {
     pub theme: Theme
     pub accent: Option<Color>
     pub page: Page
+    pub header: Option<PageText>
+    pub footer: Option<PageText>
     pub content: Vec<Block>
 }
 
-priv fn page_shape() -> solstice.Shape {
-    solstice.Shape { name: "page", fields: [field("size", "\"A4\"", false), field("orientation", "\"portrait\"", false), field("margins", "\"normal\"", false)] }
+priv fn page_shape(d: solstice.Description, v: solstice.Value) -> solstice.Shape {
+    solstice.Shape { name: "page", fields: [field("size", "\"A4\"", false), field("orientation", "\"portrait\"", false), field("margins", "\"normal\"", false)], hints: all_hints([put_beside_page(d, v, "header"), put_beside_page(d, v, "footer")]) }
 }
 
 priv fn document_shape() -> solstice.Shape {
@@ -122,13 +128,13 @@ priv fn document_shape() -> solstice.Shape {
             field("format", "\"word/1\"", true), field("title", "\"Harbour survey\"", true), field("show_title", "true", false),
             field("subtitle", "\"The state of the walls\"", false), field("language", "\"en-GB\"", true), field("theme", "\"clean\"", false),
             field("accent", "\"#1F4E79\"", false), field("page", "{\"size\": \"A4\", \"orientation\": \"portrait\", \"margins\": \"normal\"}", false),
-            field("content", "[$PARAGRAPH]", true),
+            field("header", HEADER, false), field("footer", FOOTER, false), field("content", "[$PARAGRAPH]", true),
         ],
         hints: all_hints([
             renamed(["name", "heading"], "title"), renamed(["lang", "locale"], "language"),
             renamed(["body", "blocks", "sections", "children", "elements"], "content"), renamed(["color", "accent_color", "primary_color"], "accent"),
             advised(["page_size", "size", "orientation", "margins"], PUT_ON_PAGE), advised(["font", "fonts", "style", "styles"], PICK_THEME),
-            advised(["author", "date"], PUT_IN_SUBTITLE),
+            advised(["author", "date"], PUT_IN_SUBTITLE), advised(["page_numbers", "page_number"], PUT_IN_FOOTER),
         ]),
     }
 }
@@ -507,7 +513,7 @@ priv fn pick<T: std.Copy>(mut d: solstice.Description, o: solstice.Object, name:
 }
 
 priv fn read_page(mut d: solstice.Description, v: solstice.Value) -> Page {
-    let .Some(o) = d.object(v, page_shape()) else { return Page {} }
+    let .Some(o) = d.object(v, page_shape(d, v)) else { return Page {} }
     Page {
         size: pick(mut d, o, "size", [("A4", PageSize.A4), ("Letter", PageSize.Letter)]) ?? .A4,
         orientation: pick(mut d, o, "orientation", [("portrait", Orientation.Portrait), ("landscape", Orientation.Landscape)]) ?? .Portrait,
@@ -536,8 +542,10 @@ pub fn read_document(mut d: solstice.Description, mut images: Vec<ImageRequest>)
     let before = d.count()
     let page = if o.get("page") is .Some(v) { read_page(mut d, v) } else { Page {} }
     let is_page_known = d.count() == before && !d.mistakes().any({ m => PAGE_PLACES.contains(m.at.lower().replace("_", "")) })
+    let header = read_page_text(mut d, o, "header")
+    let footer = read_page_text(mut d, o, "footer")
     let content = if o.get("content") is .Some(v) { read_content(mut d, v, show_title, if is_page_known { .Some(page) } else { .None }, mut images, mut outline) } else { [] }
     if d.count() > 0 { return .None }
     let .Span(name) = title[0] else { return .None }
-    .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, content })
+    .Some(Document { title: name.text.clone(), show_title, subtitle, language: language?, theme, accent, page, header, footer, content })
 }

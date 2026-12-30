@@ -44,6 +44,7 @@ pub struct Span {
 pub enum Inline {
     Span(Span)
     Footnote(Vec<Span>)
+    Field(PageField)
 }
 
 /// What the text in one place may hold. `example` is valid text as JSON text.
@@ -61,6 +62,7 @@ pub struct TextRule {
     pub allows_empty: bool = false
     pub links: bool = false
     pub footnotes: bool = false
+    pub fields: bool = false
     /// True for a paragraph block, so that a fix may write several blocks in its place.
     pub splits: bool = false
     /// True for a list item, where the list draws the marks and a typed number is refused too.
@@ -115,7 +117,7 @@ priv fn span_shape() -> solstice.Shape {
         fields: [
             field("text", "\"unsafe\"", true), field("bold", "true", false), field("italic", "true", false), field("strike", "true", false),
             field("superscript", "true", false), field("subscript", "true", false), field("code", "true", false),
-            field("link", "\"https://example.com\"", false), field("footnote", "\"Measured at low tide.\"", false),
+            field("link", "\"https://example.com\"", false), field("footnote", "\"Measured at low tide.\"", false), field("field", "\"page_number\"", false),
         ],
         whole: r#"{"text": "unsafe", "bold": true, "italic": true, "strike": true, "superscript": true, "code": true, "link": "https://example.com"}"#,
         hints: all_hints([
@@ -633,6 +635,7 @@ priv fn passes(pieces: Vec<Chunk>, rule: TextRule, line: Line, whole: bool) -> b
 }
 
 priv fn Chunk.json(p: Chunk) -> str {
+    if p.special is .Some(.Field(field)) { return field.json() }
     let text = std.json.encode(p.span.text)
     if p.plain { return text }
     let styles = [
@@ -1348,6 +1351,7 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, before: std.te
     if is_break(d, v) { return .Some([Chunk { at: v, span: Span { text: if rule.line_breaks { "\n" } else { " " } }, plain: false, is_break: true }]) }
     let hints = all_hints([rule.span_hints.clone(), span_shape().hints])
     let count = d.count()
+    if page_field_in(d, v, hints) is .Some(at) { return read_page_field(mut d, v, at, rule) }
     if note_field(d, v, hints) is .Some(at) { return .Some(read_note(mut d, v, at, [], count, before, rule)) }
     if misplaced(d, v, hints) is .Some(m) {
         report_misplaced(mut d, v, mut m, rule, hints)
@@ -1381,6 +1385,7 @@ priv fn read_span(mut d: solstice.Description, v: solstice.Value, before: std.te
         let link = read_link(mut d, at, span, rule)
         if words is .Some(it) { words = .Some([Chunk { span: Span { link, ..span.clone() }, ..it[0].clone() }]) }
     }
+    if o.get("field") is .Some(_) { words = refuse_words_with_field(mut d, v, o, words, count, rule) }
     let read = words.clone()
     for name in note_names {
         let .Some(at) = o.get(name) else { continue }

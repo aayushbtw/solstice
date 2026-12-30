@@ -51,6 +51,7 @@ priv fn write_runs(mut w: WordWriter, text: Vec<solstice.word.Inline>) fails { R
         match item {
             .Span(span) => write_span(mut w, span)?,
             .Footnote(note) => write_footnote(mut w, note)?,
+            .Field(field) => write_page_field(mut w.x, field)?,
         }
     }
     if open.is_some() { close_element(mut w.x) }

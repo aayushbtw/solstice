@@ -1,11 +1,15 @@
 namespace solstice
 
-priv fn write_section(mut x: XmlWriter, page: solstice.word.Page) fails { Refused } {
+/// `references` are the elements for the header and the footer, each with its relationship id.
+priv fn write_section(mut x: XmlWriter, page: solstice.word.Page, references: Vec<(str, str)>) fails { Refused } {
     let sheet = page.sheet()
     let size: Vec<(str, str)> = [("w:w", "${sheet.width}"), ("w:h", "${sheet.height}")]
     if page.orientation is .Landscape { size.push(("w:orient", "landscape")) }
+    // A header at Word's usual distance does not fit in a narrow margin, so Word would push the text down.
+    let distance = if page.margins is .Narrow && !references.is_empty() { "360" } else { "708" }
     open_element(mut x, "w:sectPr", [])?
+    for (name, id) in references { leaf(mut x, name, [("w:type", "default"), ("r:id", id.clone())])? }
     leaf(mut x, "w:pgSz", size)?
-    leaf(mut x, "w:pgMar", [("w:top", "${sheet.ends}"), ("w:right", "${sheet.sides}"), ("w:bottom", "${sheet.ends}"), ("w:left", "${sheet.sides}"), ("w:header", "708"), ("w:footer", "708"), ("w:gutter", "0")])?
+    leaf(mut x, "w:pgMar", [("w:top", "${sheet.ends}"), ("w:right", "${sheet.sides}"), ("w:bottom", "${sheet.ends}"), ("w:left", "${sheet.sides}"), ("w:header", distance.clone()), ("w:footer", distance), ("w:gutter", "0")])?
     close_element(mut x)
 }

@@ -1,0 +1,165 @@
+namespace solstice.word
+
+const HEADER: str = "{\"left\": \"Harbour survey\"}"
+const FOOTER: str = "{\"right\": [\"Page \", {\"field\": \"page_number\"}, \" of \", {\"field\": \"page_count\"}]}"
+const PUT_IN_FOOTER: str = "For page numbers, write \"footer\": $FOOTER."
+const PUT_IN_POSITION: str = "Write it as \"left\", \"center\" or \"right\", for the place where it stands, such as $HEADER."
+const PUT_FIELD_IN_POSITION: str = "Write it in \"left\", \"center\" or \"right\", for the place where it stands, such as {\"right\": [{\"field\": \"page_number\"}]}."
+const FIELD_NAMES: Vec<(str, PageField)> = [("page_number", .PageNumber), ("page_count", .PageCount)]
+
+@derive(Copy, Eq)
+pub enum PageField { PageNumber, PageCount }
+
+fn PageField.json(f: PageField) -> str { if f is .PageNumber { "{\"field\": \"page_number\"}" } else { "{\"field\": \"page_count\"}" } }
+
+/// The hint for a header or footer inside `page`, with the author's own text.
+priv fn put_beside_page(d: solstice.Description, page: solstice.Value, name: str) -> Vec<solstice.Hint> {
+    let own: Option<str> = .None
+    for child in d.children(page) {
+        if own is .Some(_) || known_name(d, child, []).lower() != name { continue }
+        own = match d.kind(child) {
+            .Object => if d.children(child).is_empty() { .None } else { fitting(d.raw(child), MAX_FIXED) },
+            .Str | .Array => in_position(d.raw(child), name),
+            _ => .None,
+        }
+    }
+    let example = own ?? page_text_shape(name).whole
+    advised([name.clone()], "Put it at the top level, next to \"page\", such as \"page\": {\"size\": \"A4\"}, \"$name\": $example.")
+}
+
+priv fn page_text_shape(name: str) -> solstice.Shape {
+    solstice.Shape {
+        name: name.clone(), whole: if name == "header" { HEADER } else { FOOTER },
+        fields: [field("left", "\"Harbour survey\"", false), field("center", "\"Draft\"", false), field("right", "\"May 2026\"", false)],
+        hints: all_hints([renamed(["centre", "middle"], "center"), advised(["text", "content"], PUT_IN_POSITION), advised(["field"], PUT_FIELD_IN_POSITION)]),
+    }
+}
+
+/// `place` is the field that holds the text, and `noun` says whether that is in a header or a footer.
+priv fn position_rule(noun: str, place: str) -> TextRule {
+    TextRule { noun: noun.clone(), example: "\"Harbour survey\"", empty: if place == noun { fill_or_leave_out(noun) } else { "Leave out \"$place\", or write its text." }, fields: true }
+}
+
+priv fn fill_or_leave_out(name: str) -> str { "Leave out \"$name\", or write text in \"left\", \"center\" or \"right\", such as ${page_text_shape(name).whole}." }
+
+priv fn read_position(mut d: solstice.Description, v: solstice.Value, noun: str, place: str) -> Vec<Inline> {
+    let rule = position_rule(noun, place)
+    let count = d.count()
+    let text = read_inline(mut d, v, rule)
+    if d.count() == count { refuse_typed_page(mut d, v, text, rule) }
+    text
+}
+
+/// The object to write for text that stands right in `name`, with fields for its typed page numbers. `.None` when anything else is wrong with it.
+priv fn in_position(raw: str, name: str) -> Option<str> {
+    if raw.len() > 4 * MAX_FIXED { return .None }
+    let d = (try solstice.Description.parse(raw)).ok()?
+    let rule = position_rule(name, name)
+    let text = read_inline(mut d, d.root(), rule)
+    if d.count() > 0 { return .None }
+    let pieces = written_pieces(d, d.root(), text)
+    let parts = typed_parts(whole_text(pieces))
+    if parts.is_empty() { return fitting("{\"left\": $raw}", MAX_FIXED) }
+    let new = with_all_fields(pieces, parts, rule)
+    if passes(new, rule, Line {}, true) { fitting("{\"left\": ${text_json(new)}}", MAX_FIXED) } else { .None }
+}
+
+/// Reports text that stands right in `name`, and the mistakes in the items of a list.
+priv fn refuse_loose_text(mut d: solstice.Description, v: solstice.Value, name: str) {
+    if d.kind(v) is .Array {
+        let text = read_inline(mut d, v, position_rule(name, name))
+        if !text.any({ t => if t is .Span(span) { has_words(span.text) } else { true } }) { return }
+    }
+    d.wrong_type(v, "an object in { }", if in_position(d.raw(v), name) is .Some(json) { "Write it like this: $json. It can also stand in \"center\" or \"right\"." } else { PUT_IN_POSITION })
+}
+
+priv fn read_page_text(mut d: solstice.Description, o: solstice.Object, name: str) -> Option<PageText> {
+    let v = o.get(name)?
+    let is_empty = match d.kind(v) {
+        .Str => !has_words(d.string(v) ?? ""),
+        .Array => d.children(v).all({ item => !has_words(d.string(item) ?? "?") }),
+        .Object => d.children(v).is_empty(),
+        _ => false,
+    }
+    if is_empty {
+        d.mistake(v, .BadValue, "${d.subject(v)} holds no text.", fill_or_leave_out(name))
+        return .None
+    }
+    if d.kind(v) is .Str | .Array {
+        refuse_loose_text(mut d, v, name)
+        return .None
+    }
+    let found = d.object(v, page_text_shape(name))?
+    let texts = [if found.get(place) is .Some(at) { read_position(mut d, at, name, place) } else { [] } for place in ["left", "center", "right"]]
+    .Some(PageText { left: texts[0].clone(), center: texts[1].clone(), right: texts[2].clone() })
+}
+
+/// The page field that an item such as {"page_number": true} or {"type": "page_number"} means by `child`.
+priv fn meant_field(d: solstice.Description, child: solstice.Value) -> Option<PageField> {
+    let name = known_name(d, child, [])
+    match (if name == "type" { d.string(child) ?? "" } else { name }).lower().replace("_", "").replace("-", "") {
+        "pagenumber" => .Some(.PageNumber),
+        "pagecount" => .Some(.PageCount),
+        _ => .None,
+    }
+}
+
+/// The field that makes an item without words of its own a page number or a page count.
+priv fn page_field_in(d: solstice.Description, v: solstice.Value, hints: [solstice.Hint]) -> Option<solstice.Value> {
+    let found: Option<solstice.Value> = .None
+    for child in d.children(v) {
+        let name = known_name(d, child, hints)
+        if name == "text" { return .None }
+        if name == "field" || found is .None && (!solstice.closest(name, ["field"]).is_empty() || meant_field(d, child).is_some()) { found = .Some(child) }
+    }
+    found
+}
+
+priv fn refuse_field(mut d: solstice.Description, item: solstice.Value, rule: TextRule) {
+    d.mistake(item, .BadValue, "A ${rule.noun} cannot hold a field.", "Page numbers and page counts stand in the header or the footer, at the top level next to \"content\", such as \"footer\": $FOOTER.")
+}
+
+priv fn read_page_field(mut d: solstice.Description, item: solstice.Value, at: solstice.Value, rule: TextRule) -> Option<Vec<Chunk>> {
+    if !rule.fields {
+        refuse_field(mut d, item, rule)
+        return .None
+    }
+    if meant_field(d, at) is .Some(meant) {
+        d.mistake(item, .BadValue, "This item stands for a page ${if meant is .PageNumber { "number" } else { "count" }}, but it is not written as a field.", "Write this in its place: ${meant.json()}.")
+        return .Some([Chunk { at: item, span: Span { text: "1" }, plain: false, special: .Some(.Field(meant)) }])
+    }
+    let written = d.string(at) ?? ""
+    let json = if FIELD_NAMES.find_index({ f => f.0 == written }) is .Some(i) { FIELD_NAMES[i].1.json() } else { PageField.PageNumber.json() }
+    let others = [known_name(d, child, []) for child in d.children(item) if child.index != at.index]
+    let shape = solstice.Shape {
+        name: "page field", fields: [field("field", "\"page_number\"", true)],
+        hints: advised(others, "A field cannot have styles of its own and takes the plain look of the ${rule.noun}. Write only $json, and any words for it as text next to it, such as \"Page \", $json."),
+    }
+    let kind = pick(mut d, d.object(item, shape)?, "field", FIELD_NAMES)?
+    .Some([Chunk { at: item, span: Span { text: "1" }, plain: false, special: .Some(.Field(kind)) }])
+}
+
+/// The items for a span whose text is `own` and which also holds the field `f`.
+priv fn words_beside_field(own: Chunk, f: PageField, rule: TextRule) -> Option<str> {
+    let text = own.span.text
+    if !has_words(text) { return .Some(f.json()) }
+    let parts: Vec<TypedPart> = if text.len() <= 4 * MAX_FIXED { stand_ins(text, f) } else { [] }
+    let new: Vec<Chunk> = [own.clone(), Chunk { at: own.at, span: Span { text: "1" }, plain: false, special: .Some(.Field(f)) }]
+    if !parts.is_empty() {
+        new = with_all_fields([Chunk { at: own.at, span: Span { text: text.clone() }, plain: true }], parts, rule)
+        for p in mut new { if p.special is .None { p = as_item(Chunk { span: Span { text: p.span.text.clone(), ..own.span.clone() }, ..p.clone() }, rule) } }
+    }
+    if passes(new, rule, Line { start: false }, false) { fitting(items_json(new), MAX_FIXED) } else { .None }
+}
+
+/// Reports a span that also holds a field, and gives back what stands for its words. `words` is the span itself, and `count` the mistakes before it.
+priv fn refuse_words_with_field(mut d: solstice.Description, item: solstice.Value, o: solstice.Object, words: Option<Vec<Chunk>>, count: u64, rule: TextRule) -> Option<Vec<Chunk>> {
+    if rule.fields {
+        let kind = pick(mut d, o, "field", FIELD_NAMES)
+        let shown: Option<str> = if d.count() == count && words is .Some(own) && kind is .Some(f) { words_beside_field(own[0], f, rule) } else { .None }
+        d.mistake(item, .BadValue, "This span holds a field, but a field is an item of its own.", if shown is .Some(json) { "Write this in its place: $json." } else { "Write the words and the field as two items next to each other, such as \"Page \", {\"field\": \"page_number\"}." })
+    } else {
+        refuse_field(mut d, item, rule)
+    }
+    if words is .Some(own) && has_words(own[0].span.text) { words.clone() } else { .Some([Chunk { at: item, span: Span { text: "?" }, plain: false }]) }
+}

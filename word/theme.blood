@@ -104,6 +104,9 @@ priv fn style_rows(look: Look) -> Vec<StyleRow> {
     rows.push(StyleRow { id: "Quote", name: "Quote", priority: 29, look: look.quote, frame: .Bar })
     rows.push(StyleRow { id: "HTMLPreformatted", name: "HTML Preformatted", priority: 99, look: TextLook { half_points: 19, points_after: 8 }, single_line: true, frame: .Code })
     rows.push(StyleRow { id: "FootnoteText", name: "footnote text", priority: 99, look: look.footnote, single_line: true, is_note: true })
+    for (id, name) in [("Header", "header"), ("Footer", "footer")] {
+        rows.push(StyleRow { id: id.clone(), name: name.clone(), priority: 99, look: TextLook { half_points: 18, ink: .Some(.Muted), points_after: 0 }, single_line: true, is_note: true })
+    }
     rows
 }
 

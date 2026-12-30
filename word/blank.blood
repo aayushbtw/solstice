@@ -17,7 +17,7 @@ priv fn blank_document() -> Vec<u8> fails { Refused } {
     let x = word_part("w:document")?
     open_element(mut x, "w:body", [])?
     leaf(mut x, "w:p", [])?
-    write_section(mut x, solstice.word.Page {})?
+    write_section(mut x, solstice.word.Page {}, [])?
     finish_xml(move x)
 }
 

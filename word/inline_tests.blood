@@ -80,6 +80,7 @@ priv fn printed_text(text: Vec<Inline>) -> str {
         match inline {
             .Span(span) => spans.push(span.clone()),
             .Footnote(note) => spans.append_cloned(note),
+            .Field(_) => {},
         }
     }
     let out = ""
