@@ -183,8 +183,7 @@ fn has_own_text(package: solstice.Package, index: u64) -> bool fails { solstice.
         match event {
             .End => break,
             .Text { text } => {
-                let is_setting = reader.inside(0, .PowerPoint, "attrName") || reader.inside(0, .Drawing, "tableStyleId")
-                if !(last > 0 && is_placeholder[last - 1]) && !is_setting && text.trim() != "" { return true }
+                if !(last > 0 && is_placeholder[last - 1]) && !is_setting(reader) && text.trim() != "" { return true }
             },
             .Open | .Close => if reader.tag().space is .PowerPoint {
                 match reader.tag().local {

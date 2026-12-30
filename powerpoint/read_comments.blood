@@ -1,0 +1,244 @@
+namespace solstice.powerpoint
+
+const PAGE_REASON: str = "Solstice does not print the header, footer, date and number of a notes page."
+const SHARED_REASON: str = "More than one slide has this part. Solstice prints it at the first of them."
+const ANCHOR_REASON: str = "Solstice does not say which shape or words a comment is about."
+const COMMENT_LINK_REASON: str = "Solstice does not print the addresses of links in comments."
+const COMMENT_LOOK_REASON: str = "Solstice prints the text of comments, not its lists and looks."
+const NO_AUTHOR_REASON: str = "The file does not have the author of this comment."
+const UNUSED_AUTHOR_REASON: str = "Solstice prints no comment of this author."
+/// A long name can stand at every comment.
+const MAX_NAME_BYTES: u64 = 67_108_864
+const COMMENT_DRAWING: str = "http://schemas.microsoft.com/office/drawing/2013/main/command"
+const COMMENT_SLIDE: str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command"
+
+struct Author { name: str, part: str, element: str, is_used: bool = false }
+
+/// One comment as it stands in the file. `key` is its author and its number there, and `parent` that of the comment that it is a reply to.
+struct Remark { key: (str, str), parent: Option<(str, str)> = .None, author: str, date: str, lines: Vec<str> = [], replies: Vec<solstice.Reply> = [], is_resolved: bool = false }
+
+priv fn Remark.reply(r: Remark) -> solstice.Reply { solstice.Reply { author: r.author.clone(), date: r.date.clone(), text: std.text.join(r.lines, "\n") } }
+
+/// The text of a paragraph, with that of its links and, unless they are left out, of its fields.
+priv fn words_in(content: Vec<solstice.Inline>, has_fields: bool) -> str {
+    let out = ""
+    for item in content {
+        match item {
+            .Text(text) => out.push(text),
+            .Link { inside, .. } => out.push(words_in(inside, has_fields)),
+            .Field { inside, .. } => if has_fields { out.push(words_in(inside, has_fields)) },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Returns whether a paragraph of the notes has only the header, footer, date or number of the page. What someone typed there is named.
+fn ReadSlide.leave_page_text(mut s: ReadSlide, passage: solstice.Passage) -> bool {
+    if !(s.section is .Notes(_)) || !passage.after.is_empty() { return false }
+    let .Paragraph(p) = passage.block.body else { return false }
+    if !p.content.is_empty() && p.content.all({ item => item is .Field { code, .. } && code == "slidenum" }) { return true }
+    let .Some(holder) = s.shape.holder else { return false }
+    if !["sldNum", "hdr", "ftr", "dt", "sldImg"].any({ kind => kind == holder.kind }) { return false }
+    let typed = words_in(p.content, false)
+    if !is_blank(typed) { s.deck.survey.name(s.part, s.element(), std.text.char_count(typed), PAGE_REASON) }
+    true
+}
+
+/// Whether no slide before had this part. One that another slide has too is named.
+priv fn Deck.open_once(mut d: Deck, package: solstice.Package, index: u64) -> bool {
+    let is_new = d.read.insert(index)
+    if !is_new { d.survey.name(package.name(index), "", 0, SHARED_REASON) }
+    is_new
+}
+
+/// Notes in which no passage has content give nothing.
+fn Deck.read_notes(mut d: Deck, package: solstice.Package, index: u64, number: u64) -> Vec<solstice.Passage> fails { solstice.Fault } {
+    if !d.open_once(package, index) { return [] }
+    let s = ReadSlide.new(std.mem.replace(mut d, Deck {}), package, index, .Notes(number), number)?
+    s.read_inside()?
+    let (deck, texts) = s.finish()
+    d = deck
+    if texts.all({ passage => passage.block.body is .Paragraph(p) && p.content.is_empty() && passage.after.is_empty() }) { return [] }
+    let out: Vec<solstice.Passage> = [solstice.Passage { block: solstice.Block { is_searched: false, body: .SlideNotes(slide_place(number)) } }]
+    out.append_move(texts)
+    out
+}
+
+fn Deck.read_authors(mut d: Deck, file: solstice.Opened) fails { solstice.Fault } {
+    for root in file.roots {
+        let is_modern = root.space is .PowerPointComments
+        if !(is_modern && root.local == "authorLst" || root.space is .PowerPoint && root.local == "cmAuthorLst") { continue }
+        d.read.insert(root.index)
+        let s = ReadSlide.new(std.mem.replace(mut d, Deck {}), file.package, root.index, .Main, 0)?
+        let depth = s.reader.depth()
+        while s.next_open(depth)? {
+            let tag = s.reader.tag()
+            if !tag.named(root.space, if is_modern { "author" } else { "cmAuthor" }) {
+                s.read_beside()?
+                continue
+            }
+            let key = (is_modern, tag.attr(.None, "id").to_owned())
+            let author = Author { name: tag.attr(.None, "name").to_owned(), part: s.part.clone(), element: s.element() }
+            if s.deck.authors.contains(key) { s.name_here("The file has another author of comments with the same id.") } else { s.deck.authors.insert(key, author) }
+        }
+        let (deck, _) = s.finish()
+        d = deck
+    }
+}
+
+fn Deck.name_unused_authors(mut d: Deck) {
+    for (_, author) in d.authors.entries_cloned() {
+        if !author.is_used { d.survey.name(author.part, author.element, 0, UNUSED_AUTHOR_REASON) }
+    }
+}
+
+/// The comment at the top of each thread. Comments whose parents lead back to them are their own.
+fn tops_of(parents: Vec<Option<u64>>) -> Vec<u64> {
+    let tops: Vec<Option<u64>> = [.None for _ in parents]
+    let walk: Vec<u64> = Vec.filled(parents.len(), 0)
+    for i in 0..parents.len() {
+        let path: Vec<u64> = []
+        let at = i
+        while tops[at] is .None && walk[at] != i + 1 {
+            walk[at] = i + 1
+            path.push(at)
+            at = parents[at] ?? at
+        }
+        let is_loop = tops[at] is .None
+        while path.try_pop() is .Some(last) {
+            tops[last] = if is_loop { .Some(last) } else { tops[at] }
+            if last == at { is_loop = false }
+        }
+    }
+    [tops[i] ?? i for i in 0..tops.len()]
+}
+
+/// Reads the comments of one part. The old ones are a flat list, in which a reply names its parent.
+fn Deck.read_comments(mut d: Deck, package: solstice.Package, index: u64, number: u64) -> Vec<solstice.Passage> fails { solstice.Fault } {
+    if !d.open_once(package, index) { return [] }
+    let s = ReadSlide.new(std.mem.replace(mut d, Deck {}), package, index, .Main, number)?
+    let remarks: Vec<Remark> = []
+    let space = s.reader.tag().space
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        if s.reader.tag().named(space, "cm") { remarks.push(s.read_remark()?) } else { s.read_beside()? }
+    }
+    let (deck, _) = s.finish()
+    d = deck
+    let first: std.BTreeMap<(str, str), u64> = std.BTreeMap.new()
+    for i in 0..remarks.len() { add_first(mut first, remarks[i].key.clone(), i) }
+    let tops = tops_of([if r.parent is .Some(key) { first.get_cloned(key) } else { .None } for r in remarks])
+    for i in 0..tops.len() {
+        if tops[i] != i { remarks[tops[i]].replies.push(remarks[i].reply()) }
+    }
+    let out: Vec<solstice.Passage> = []
+    for i in 0..tops.len() {
+        if tops[i] != i { continue }
+        let solstice.Reply { author, date, text } = remarks[i].reply()
+        out.push(solstice.Passage { block: solstice.Block { body: .Comment { on: .Some(slide_place(number)), author, date, text, replies: std.mem.take(mut remarks[i].replies), is_resolved: remarks[i].is_resolved } } })
+    }
+    out
+}
+
+/// Reads p:cm, p188:cm or p188:reply.
+fn ReadSlide.read_remark(mut s: ReadSlide) -> Remark fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    let is_modern = tag.space is .PowerPointComments
+    let is_reply = tag.local == "reply"
+    let status = tag.attr(.None, "status")
+    let author = tag.attr(.None, "authorId").to_owned()
+    let remark = Remark { key: (author.clone(), tag.attr(.None, "idx").to_owned()), author: "", date: tag.attr(.None, if is_modern { "created" } else { "dt" }).to_owned(), is_resolved: status == "resolved" || status == "closed" }
+    let has_more = ["title", "assignedTo", "startDate", "dueDate", "likes", "tags"].any({ name => tag.attr(.None, name) != "" })
+    if has_more { s.name_here("Solstice does not read the tasks, likes and tags of comments.") }
+    if s.deck.authors.remove((is_modern, author.clone())) is .Some(known) {
+        s.name_bytes += known.name.len()
+        if s.name_bytes > MAX_NAME_BYTES { fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "The names of the authors of these comments take more than $MAX_NAME_BYTES bytes." } }
+        remark.author = known.name.clone()
+        known.is_used = true
+        s.deck.authors.insert((is_modern, author), known)
+    } else {
+        s.name_here(NO_AUTHOR_REASON)
+    }
+    let has_anchor = false
+    s.parent = .None
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let inner = s.reader.tag()
+        let address = address_of_space(s.reader)
+        if address == COMMENT_DRAWING || address == COMMENT_SLIDE {
+            if address == COMMENT_DRAWING && !has_anchor {
+                s.name_here(ANCHOR_REASON)
+                has_anchor = true
+            }
+        } else if inner.space != (if is_modern { .PowerPointComments } else { .PowerPoint }) {
+            s.read_beside()?
+        } else {
+            match inner.local {
+                "pos" | "unknownAnchor" => s.read_look()?,
+                "text" if !is_modern => remark.lines.push(s.read_characters()?),
+                "txBody" if is_modern => s.read_remark_text(mut remark.lines)?,
+                "replyLst" if is_modern && !is_reply => {},
+                "reply" if is_modern && !is_reply => {
+                    let reply = s.read_remark()?
+                    remark.replies.push(reply.reply())
+                },
+                _ => s.read_beside()?,
+            }
+        }
+    }
+    remark.parent = std.mem.replace(mut s.parent, .None)
+    remark
+}
+
+/// Reads the text body of a modern comment. Each paragraph is a line.
+priv fn ReadSlide.read_remark_text(mut s: ReadSlide, mut lines: Vec<str>) fails { solstice.Fault } {
+    s.shape = Shape { below: .Some(ListStyle {}) }
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        match meaning_of(s.reader.tag()) {
+            .Paragraph => {
+                let passage = s.read_paragraph()?
+                lines.push(s.remark_line(passage))
+            },
+            .ListStyle => s.read_list_style()?,
+            _ => s.read_beside()?,
+        }
+    }
+}
+
+priv fn ReadSlide.remark_line(mut s: ReadSlide, passage: solstice.Passage) -> str {
+    let .Paragraph(p) = passage.block.body else { return "" }
+    if !(p.kind is .Plain) || p.label != "" || !p.looks.is_empty() { s.name_here(COMMENT_LOOK_REASON) }
+    for item in p.content {
+        if item is .Link { .. } { s.deck.survey.name(s.part, "a:hlinkClick", 0, COMMENT_LINK_REASON) }
+    }
+    let line = words_in(p.content, true)
+    for b in passage.after {
+        if b.body is .Equation { text, .. } { line.push(if line == "" { text } else { "\n$text" }) }
+    }
+    line
+}
+
+/// Whether the current element says which comment an old one is a reply to.
+fn ReadSlide.is_thread(s: ReadSlide) -> bool { s.reader.tag().local == "threadingInfo" && address_of_space(s.reader) == POWERPOINT_2012 && s.reader.inside(s.reader.depth() - 1, .PowerPoint, "cmLst") }
+
+fn ReadSlide.read_thread(mut s: ReadSlide) fails { solstice.Fault } {
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if tag.local == "parentCm" && address_of_space(s.reader) == POWERPOINT_2012 { s.parent = .Some((tag.attr(.None, "authorId").to_owned(), tag.attr(.None, "idx").to_owned())) }
+        s.check_look()?
+    }
+}
+
+/// Why the part with this root element is not read, or "" when it is no notes or comments.
+fn unread_part(root: solstice.Root) -> str {
+    let is_modern = root.space is .PowerPointComments
+    if !is_modern && !(root.space is .PowerPoint) { return "" }
+    match root.local {
+        "notes" if !is_modern => "Solstice reads only the first notes of each slide that the presentation lists.",
+        "cmLst" => "Solstice reads only the comments of slides that the presentation lists.",
+        _ => "",
+    }
+}

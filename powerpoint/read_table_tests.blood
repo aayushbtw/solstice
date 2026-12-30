@@ -1,0 +1,115 @@
+namespace solstice.powerpoint
+
+/// A cell with the attributes `spans`. Without `text` its paragraph is empty.
+priv fn tc(spans: str, text: str) -> str { "<a:tc $spans><a:txBody><a:bodyPr/><a:lstStyle/>${p(if text == "" { "" } else { r(text) })}</a:txBody><a:tcPr/></a:tc>" }
+
+priv fn tr(cells: Vec<str>) -> str { "<a:tr h=\"1\">${std.text.join(cells, "")}</a:tr>" }
+
+priv fn tbl(rows: Vec<str>) -> str { frame_of("<a:tbl><a:tblPr firstRow=\"1\"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid/>${std.text.join(rows, "")}</a:tbl>") }
+
+test "a table gives its rows, its size and its merged cells" {
+    let across = "hMerge=\"1\""
+    let down = "vMerge=\"true\""
+    let both = "hMerge=\"1\" vMerge=\"1\""
+    let cases: Vec<(str, Vec<str>, str)> = [
+        ("plain", [tr([tc("", "a"), tc("", "b")]), tr([tc("", ""), tc("", "d")])], "t1 2x2\nt1!1 A(p1 a) B(p2 b)\nt1!2 B(p4 d)"),
+        ("no rows", [], "t1 0x0"), ("no cells", [tr([])], "t1 1x0\nt1!1"),
+        ("across", [tr([tc("gridSpan=\"2\"", "a"), tc(across, ""), tc("", "c")])], "t1 1x3 merged A1:B1\nt1!1 A(p1 a) C(p3 c)"),
+        ("down", [tr([tc("rowSpan=\"2\"", "a"), tc("", "b")]), tr([tc(down, ""), tc("", "d")]), tr([tc("", "e"), tc("", "f")])], "t1 3x2 merged A1:A2\nt1!1 A(p1 a) B(p2 b)\nt1!2 B(p4 d)\nt1!3 A(p5 e) B(p6 f)"),
+        ("both", [tr([tc("gridSpan=\"2\" rowSpan=\"2\"", "a"), tc("rowSpan=\"2\" hMerge=\"1\"", ""), tc("", "c")]), tr([tc("gridSpan=\"2\" vMerge=\"1\"", ""), tc(both, ""), tc("", "d")])], "t1 2x3 merged A1:B2\nt1!1 A(p1 a) C(p3 c)\nt1!2 C(p6 d)"),
+        ("text in covered cells", [tr([tc("gridSpan=\"2\" rowSpan=\"2\"", "a"), tc(across, "b")]), tr([tc(down, "c"), tc(both, "d")])], "t1 2x2 merged A1:B2\nt1!1 A(p1 a) B(p2 b)\nt1!2 A(p3 c) B(p4 d)"),
+        ("covered cells left out", [tr([tc("gridSpan=\"2\"", "a"), tc("", "c")]), tr([tc("", "d"), tc("gridSpan=\"3\"", "e")])], "t1 2x4 merged A1:B1 B2:D2\nt1!1 A(p1 a) C(p2 c)\nt1!2 A(p3 d) B(p4 e)"),
+        ("one of two left out", [tr([tc("gridSpan=\"3\"", "a"), tc(across, "b"), tc("", "c")])], "t1 1x4 merged A1:C1\nt1!1 A(p1 a) B(p2 b) D(p3 c)"),
+        ("more than the span", [tr([tc("gridSpan=\"2\"", "a"), tc(across, ""), tc(across, "c")])], "t1 1x3 merged A1:B1\nt1!1 A(p1 a) C(p3 c)"),
+        ("covered by nothing", [tr([tc("$across gridSpan=\"3\" rowSpan=\"2\"", "a"), tc("vMerge=\"1\"", "b")]), tr([tc("vMerge=\"0\"", "c"), tc(down, "d")])], "t1 2x2\nt1!1 A(p1 a) B(p2 b)\nt1!2 A(p3 c) B(p4 d)"),
+        ("covered by nothing with a span", [tr([tc("vMerge=\"1\" gridSpan=\"2\"", "a"), tc(across, "")])], "t1 1x2 merged A1:B1\nt1!1 A(p1 a)"),
+        ("fewer rows than it says", [tr([tc("rowSpan=\"9\"", "a")]), tr([tc(down, "")]), tr([tc("", "c")]), tr([tc(down, "d")])], "t1 4x1 merged A1:A2\nt1!1 A(p1 a)\nt1!2\nt1!3 A(p3 c)\nt1!4 A(p4 d)"),
+        ("more rows than it says", [tr([tc("rowSpan=\"2\"", "a")]), tr([tc(down, "")]), tr([tc(down, "c")])], "t1 3x1 merged A1:A2\nt1!1 A(p1 a)\nt1!2\nt1!3 A(p3 c)"),
+        ("cut by another cell", [tr([tc("gridSpan=\"2\" rowSpan=\"3\"", "a"), tc(across, "")]), tr([tc(down, "b"), tc("", "c")]), tr([tc(down, "d"), tc(both, "")])], "t1 3x2 merged A1:B1\nt1!1 A(p1 a)\nt1!2 A(p3 b) B(p4 c)\nt1!3 A(p5 d)"),
+        ("cut by a span", [tr([tc("", "a"), tc("rowSpan=\"2\"", "b")]), tr([tc("gridSpan=\"2\"", "c"), tc(both, "")])], "t1 2x2 merged A2:B2\nt1!1 A(p1 a) B(p2 b)\nt1!2 A(p3 c)"),
+        ("two side by side", [tr([tc("rowSpan=\"2\"", "a"), tc("rowSpan=\"3\"", "b")]), tr([tc(down, ""), tc(down, "")]), tr([tc("", "c"), tc(down, "")])], "t1 3x2 merged A1:A2 B1:B3\nt1!1 A(p1 a) B(p2 b)\nt1!2\nt1!3 A(p5 c)"),
+        ("odd spans", [tr([tc("gridSpan=\"0\" rowSpan=\"-1\"", "a"), tc("gridSpan=\"x\"", "b"), tc("gridSpan=\" +2 \"", "c")])], "t1 1x4 merged C1:D1\nt1!1 A(p1 a) B(p2 b) C(p3 c)"),
+        ("huge spans", [tr([tc("gridSpan=\"99999999999999999999999\" rowSpan=\"99999999999999999999999\"", "a"), tc("", "b")]), tr([tc(down, ""), tc("", "d")])], "t1 2x2 merged A1:A2\nt1!1 A(p1 a) B(p2 b)\nt1!2 B(p4 d)"),
+    ]
+    for (label, rows, want) in cases {
+        let got = read_tree(tbl(rows))?
+        std.r#test.assert_eq_str(label, std.text.join(got.lines, "\n"), want)
+        std.r#test.assert_eq_str("named in $label", got.named, "")
+    }
+}
+
+test "the columns of the grid count, and a table needs none" {
+    let one = tr([tc("", "a")])
+    assert_reads([
+        (frame_of("<a:tbl><a:tblGrid><a:gridCol w=\"1\"/><a:gridCol w=\"1\"><a:extLst><a:ext uri=\"{9D8B030D-6E8A-4147-A177-3AD203B41FA5}\"/></a:extLst></a:gridCol></a:tblGrid>$one</a:tbl>"), "t1 1x2\nt1!1 A(p1 a)", ""),
+        (frame_of("<a:tbl>$one</a:tbl>"), "t1 1x1\nt1!1 A(p1 a)", ""), (frame_of("<a:tbl/>"), "t1 0x0", ""), (frame_of("<a:tbl><a:tblGrid>${std.text.repeat("<a:gridCol/>", 16_385)}</a:tblGrid></a:tbl>"), "t1 0x16384", ""),
+    ])?
+}
+
+@timeout(ms: 5000)
+test "a row that is too wide with its spans gives each cell one column" {
+    let wide = tr([tc("gridSpan=\"16384\"", "a"), tc("hMerge=\"1\"", "b"), tc("", "c")])
+    let got = read_large(tree(tbl([wide, many(200) { _ => tr([tc("gridSpan=\"16384\"", "")]) }])), Setup {})?
+    std.r#test.assert_eq_str("wide", got.lines[0].split(" merged ")[0], "t1 201x16384")
+    std.r#test.assert_eq_str("wide", got.lines[1], "t1!1 A(p1 a) B(p2 b) C(p3 c)")
+    assert got.lines[0].split(" ").len() == 203
+}
+
+@timeout(ms: 5000)
+test "many merged cells take no time that grows with their square" {
+    let across = tr([many(20_000) { _ => "<a:tc rowSpan=\"9\"/>" }])
+    let more = tr([many(20_000) { _ => "<a:tc vMerge=\"1\"/>" }])
+    let got = read_large(tree(tbl([across, more.clone(), more])), Setup {})?
+    std.r#test.assert_msg(got.lines[0].starts_with("t1 3x20000 merged A1:A3 B1:B3 "), got.lines[0][..60].clone())
+    let long = read_large(tree(tbl([tr(["<a:tc rowSpan=\"60000\"/>"]), many(59_999) { _ => tr(["<a:tc vMerge=\"1\"/>"]) }])), Setup {})?
+    std.r#test.assert_eq_str("long", long.lines[0], "t1 60000x1 merged A1:A60000")
+}
+
+priv fn table_of(inner: str) -> str { tbl([tr(["<a:tc><a:txBody>$inner</a:txBody></a:tc>", tc("", "z")])]) }
+
+test "a cell keeps its paragraphs, lists, links and what belongs to them" {
+    let numbered = item("><a:buAutoNum type=\"arabicPeriod\"/>", "a")
+    let equation = "<a14:m><m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath></a14:m>"
+    assert_reads([
+        (table_of("$numbered$numbered${p("")}"), "t1 1x2\nt1!1 A(p1 -1 \"1.\" a; p2 -1 \"2.\" a; p3 ) B(p4 z)", ""),
+        (table_of("${list_style(1, "<a:buChar/>")}${p(r("a"))}"), "t1 1x2\nt1!1 A(p1 -1 a) B(p2 z)", ""),
+        (table_of(p(linked("r:id=\"web\"", "a"))), "t1 1x2\nt1!1 A(p1 [a](https://example.com/tide%20x)) B(p2 z)", ""),
+        (table_of(p("${r("a")}$equation")), "t1 1x2\nt1!1 A(p1 a) B(p2 z)\nequation on p1: x+1", "a14:m 1 0"), (table_of(p(equation)), "t1 1x2\nt1!1 A(p1 ) B(p2 z)\nequation on p1: x+1", "a14:m 1 0"),
+        (table_of("${p("")}${p(r(""))}"), "t1 1x2\nt1!1 B(p3 z)", ""), (table_of(p("<a:fld type=\"slidenum\"/>")), "t1 1x2\nt1!1 A(p1 {slidenum }) B(p2 z)", ""),
+        ("${sp(numbered)}${table_of(numbered)}${sp(numbered)}", "p1 -1 \"1.\" a\nt1 1x2\nt1!1 A(p2 -1 \"1.\" a) B(p3 z)\np4 -1 \"1.\" a", ""),
+    ])?
+}
+
+test "a table in a title placeholder comes first, and its cells are no headings" {
+    let frame = tbl([tr([tc("", "a")])]).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"title\"/></p:nvPr>")
+    assert_reads([("${sp(p(r("x")))}$frame", "t1 1x1\nt1!1 A(p2 a)\np1 x", "")])?
+}
+
+test "a table in a paragraph or in another table is named with its characters" {
+    let inner = "<a:tbl>${tr([tc("", "sea")])}</a:tbl>"
+    let after = tbl([tr([tc("", "b")])])
+    assert_reads([
+        ("${sp(p("${r("a")}$inner"))}$after", "p1 a\nt2 1x1\nt2!1 A(p3 b)", "a:tbl 1 3"),
+        ("${tbl([tr(["<a:tc><a:txBody>${p(r("a"))}$inner</a:txBody></a:tc>"])])}$after", "t1 1x1\nt1!1 A(p1 a)\nt3 1x1\nt3!1 A(p3 b)", "a:tbl 1 3"),
+        (tbl([tr([tc("", "a")]), "<a:tr>$inner</a:tr>", inner.clone()]), "t1 2x1\nt1!1 A(p1 a)\nt1!2", "a:tbl 2 6"),
+    ])?
+}
+
+test "copies in a table are read once" {
+    let row = tr([tc("", "a")])
+    let other = tr([tc("", "gate")])
+    let after = tbl([tr([tc("", "z")])])
+    assert_reads([
+        ("${tbl([copies(row, other), tr([copies(tc("", "b"), tc("", "b"))])])}$after", "t1 2x1\nt1!1 A(p1 a)\nt1!2 A(p3 b)\nt2 1x1\nt2!1 A(p5 z)", "mc:Fallback 1 4"),
+        ("${copies(tbl([row.clone()]), tbl([row.clone()]))}$after", "t1 1x1\nt1!1 A(p1 a)\nt2 1x1\nt2!1 A(p3 z)", ""), ("${copies("", tbl([row]))}$after", "t1 1x1\nt1!1 A(p2 z)", "mc:Fallback 1 1"),
+    ])?
+}
+
+test "what does not belong in a table is named" {
+    let cell = tc("", "a")
+    let known = "<a:extLst><a:ext uri=\"{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}\"><n:rowId/></a:ext></a:extLst>"
+    assert_reads([
+        (tbl([tr([cell.clone(), known])]), "t1 1x1\nt1!1 A(p1 a)", ""), (tbl([tr([cell.clone(), "<n:odd>sea</n:odd>"]), "<a:odd/>"]), "t1 1x1\nt1!1 A(p1 a)", "n:odd 1 3, a:odd 1 0"),
+        (tbl([tr([cell, p(r("sea"))]), "gate"]), "t1 1x1\nt1!1 A(p1 a)", "a:p 1 3, a:tbl 1 4"), (tbl([tr(["<a:tc>${p(r("a"))}<n:odd/><a:tcPr><a:lnL><a:solidFill/></a:lnL><n:odd/></a:tcPr></a:tc>"])]), "t1 1x1\nt1!1 A(p1 a)", "n:odd 2 0"),
+    ])?
+}

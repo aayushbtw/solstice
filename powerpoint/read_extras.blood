@@ -1,17 +1,124 @@
 namespace solstice.powerpoint
 
-fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read tables in PowerPoint files yet.")? }
+const PICTURE_REASON: str = "Solstice does not read text in pictures."
+const NO_PICTURE_REASON: str = "The file does not have this picture."
+const FILL_REASON: str = "Solstice does not print pictures that fill shapes or backgrounds."
+const COPIED_PICTURE_REASON: str = "Solstice does not print a picture or its alt text when only a copy for older programs has it."
+const EQUATION_REASON: str = "Solstice prints only the text of equations, not their structure."
+
+fn Use.reason(u: Use) -> str {
+    if u.is_printed { return PICTURE_REASON }
+    let names = ["slide$number${if is_notes { ".notes" } else { "" }}" for (number, is_notes) in u.places.to_vec_cloned()]
+    "${u.what} ${std.text.join(names, ", ")} ${if names.len() == 1 { "uses" } else { "use" }} it."
+}
+
+/// Keeps that this part of the file uses `part`. The parts that only the presentation part uses keep the reason of `solstice.shared_role`.
+priv fn ReadSlide.add_use(mut s: ReadSlide, part: str, what: str, is_printed: bool) {
+    if s.number == 0 { return }
+    let name = solstice.same_name(part)
+    let use = s.deck.uses.remove(name) ?? Use { what: what.clone(), places: std.BTreeSet.new() }
+    use.is_printed = use.is_printed || is_printed
+    use.places.insert((s.number, s.section is .Notes(_)))
+    s.deck.uses.insert(name, use)
+}
+
+/// Keeps that the current element uses the part behind the relationship `id`. Returns "", or what to say about the element when the file does not have that part.
+fn ReadSlide.use_file(mut s: ReadSlide, id: str, what: str) -> str {
+    let target = s.target(id)
+    if target.part != "" {
+        s.add_use(target.part, what, false)
+        return ""
+    }
+    if target.is_long { return "$what ${solstice.word.LONG_REASON}" }
+    if !target.is_outside || target.to == "" { "$what The file does not have it." } else { "$what Its address is ${target.to}" }
+}
+
+fn ReadSlide.name_file(mut s: ReadSlide, id: str, what: str) {
+    let why = s.use_file(id, what)
+    if why != "" { s.name_here(why) }
+}
+
+/// The relationship that leads to the picture, sound or video of an element. One in the file comes before a linked one.
+priv fn ReadSlide.file_id(s: ReadSlide) -> str {
+    let embed = s.reader.tag().attr(.DocumentRelationships, "embed").to_owned()
+    let link = s.reader.tag().attr(.DocumentRelationships, "link").to_owned()
+    if link == "" || s.target(embed).part != "" { embed } else { link }
+}
+
+/// Where a relationship goes, without an address that is too long to print. One element after another can lead to it.
+priv fn ReadSlide.target(s: ReadSlide, id: str) -> Target {
+    let .Some(target) = s.links.get_view(id.clone()) else { return Target { to: "" } }
+    if target.to.len() > solstice.word.MAX_LINK_BYTES { Target { to: "", part: target.part.clone(), is_long: true } } else { Target { to: target.to.clone(), part: target.part.clone(), is_outside: target.is_outside } }
+}
 
 /// Reads p:pic. The sound, video and links in it are named on their own.
 fn ReadSlide.read_picture(mut s: ReadSlide) fails { solstice.Fault } {
-    s.name_here("Solstice does not read pictures in PowerPoint files yet.")
     s.read_inside()?
+    if s.shape.why != "" { s.name_here(s.shape.why.clone()) }
+    if s.shape.alt == "" && s.shape.picture == "" { return }
+    for i in 0..s.copies.len() { s.copies[i].has_picture = true }
+    s.push(solstice.Passage { block: solstice.Block { is_searched: s.section is .Slide(_), body: .Picture { on: .Some(s.whole()), alt: s.shape.alt.clone(), part: s.shape.picture.clone() } } })
+}
+
+/// The slide or its notes.
+fn ReadSlide.whole(s: ReadSlide) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Whole } }
+
+/// Reads the p:cNvPr of a picture.
+fn ReadSlide.read_alt(mut s: ReadSlide) {
+    let alt = s.reader.tag().attr(.None, "descr").to_owned()
+    let title = s.reader.tag().attr(.None, "title").to_owned()
+    if is_blank(alt) { alt = title.clone() }
+    if is_blank(alt) { return }
+    s.shape.alt = alt.clone()
+    if !is_blank(title) && title != alt { s.name_here("Solstice prints the description of this picture, not its title.") }
+}
+
+/// Reads a:blip, which is the picture of a p:pic or fills something.
+fn ReadSlide.read_blip(mut s: ReadSlide) fails { solstice.Fault } {
+    let id = s.file_id()
+    if s.shape.has_blip || !s.is_in(["blipFill", "pic"]) {
+        s.name_file(id, FILL_REASON)
+        return s.read_look()?
+    }
+    s.shape.has_blip = true
+    let link = s.reader.tag().attr(.DocumentRelationships, "link")
+    let has_both = link != "" && id != link.to_owned()
+    if has_both { s.name_here("Solstice prints the picture in the file, not the address that it is linked to.") }
+    let target = s.target(id)
+    if target.part != "" {
+        s.add_use(target.part, PICTURE_REASON, true)
+        s.shape.picture = target.part
+        s.shape.why = ""
+    } else if target.is_long {
+        s.shape.why = solstice.word.LONG_REASON
+    } else if target.to != "" {
+        s.shape.picture = target.to
+        if target.is_outside { s.shape.why = "" }
+    }
+    s.read_look()?
+}
+
+/// Keeps the current element of a later copy when it leads to a picture or has its alt text.
+fn ReadSlide.note_skipped(mut s: ReadSlide) {
+    let tag = s.reader.tag()
+    let top = s.copies.len() - 1
+    if tag.named(.Drawing, "blip") && !s.shape.has_blip && s.is_in(["blipFill", "pic"]) { s.copies[top].skipped.push(s.file_id()) }
+    let has_alt = tag.named(.PowerPoint, "cNvPr") && (!is_blank(tag.attr(.None, "descr").to_owned()) || !is_blank(tag.attr(.None, "title").to_owned()))
+    if has_alt && s.is_in(["nvPicPr", "pic"]) { s.copies[top].skipped.push("") }
+}
+
+/// Names the pictures of a later copy when no earlier one has a picture, such as the preview of an embedded file.
+fn ReadSlide.name_skipped(mut s: ReadSlide, top: u64) {
+    let ids = std.mem.take(mut s.copies[top].skipped)
+    if s.copies[top].has_picture { return }
+    for id in ids {
+        let why = if id == "" { COPIED_PICTURE_REASON } else { s.use_file(id, COPIED_PICTURE_REASON) }
+        if why != "" { s.deck.survey.name(s.part, "p:pic", 0, why) }
+    }
 }
 
 priv fn graphic_reason(r: solstice.Reader) -> str {
-    let tag = r.tag()
-    if tag.space is .Chart { return "Solstice does not read charts in PowerPoint files yet." }
-    if tag.named(.PowerPoint, "oleObj") { return "Solstice does not read embedded files." }
+    if r.tag().space is .Chart { return "Solstice does not read charts in PowerPoint files yet." }
     match address_of_space(r) {
         "http://schemas.openxmlformats.org/drawingml/2006/diagram" | "http://purl.oclc.org/ooxml/drawingml/diagram" => "Solstice does not read diagrams in PowerPoint files yet.",
         "http://schemas.microsoft.com/office/drawing/2017/model3d" => "Solstice does not read 3D models.",
@@ -21,30 +128,58 @@ priv fn graphic_reason(r: solstice.Reader) -> str {
 }
 
 /// Reads what a:graphicData holds other than a table, such as c:chart, dgm:relIds or p:oleObj.
-fn ReadSlide.read_graphic(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out(graphic_reason(s.reader))? }
+fn ReadSlide.read_graphic(mut s: ReadSlide) fails { solstice.Fault } {
+    if s.reader.tag().named(.PowerPoint, "oleObj") { s.read_object("Solstice does not read embedded files.")? } else { s.leave_out(graphic_reason(s.reader))? }
+}
+
+/// Reads an element with an `r:id` that leads to a part, and the shapes in it. In a paragraph they are named.
+priv fn ReadSlide.read_object(mut s: ReadSlide, what: str) fails { solstice.Fault } {
+    s.name_file(s.reader.tag().attr(.DocumentRelationships, "id").to_owned(), what)
+    if s.draft.number > 0 { s.read_look()? } else { s.read_inside()? }
+}
 
 /// Reads a14:m, m:oMath or m:oMathPara, in a paragraph or between paragraphs.
 fn ReadSlide.read_equation(mut s: ReadSlide) fails { solstice.Fault } {
-    s.draft.has_content = true
-    s.leave_out("Solstice does not read equations yet.")?
+    let in_paragraph = s.draft.number > 0
+    if s.section is .Main && !in_paragraph { return s.leave_out(PLACE_REASON)? }
+    s.name_here(EQUATION_REASON)
+    let text = ""
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if tag.named(.Math, "t") || tag.named(.Drawing, "t") { text.push(s.read_characters()?) } else if !(tag.space is .Math || tag.named(.Drawing, "rPr")) { s.check_look()? }
+    }
+    if in_paragraph { s.draft.has_content = true }
+    if is_blank(text) { return }
+    let on = if in_paragraph { s.place(s.draft.number) } else { s.whole() }
+    let block = solstice.Block { is_searched: s.section is .Slide(_), body: .Equation { on: .Some(on), part: s.part.clone(), text } }
+    if in_paragraph { s.draft.after.push(block) } else { s.push(solstice.Passage { block }) }
 }
 
-fn ReadSlide.read_ink(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read ink in PowerPoint files yet.")? }
+/// Reads the text of the current element, up to its close tag.
+fn ReadSlide.read_characters(mut s: ReadSlide) -> str fails { solstice.Fault } {
+    let text = ""
+    while true {
+        match s.next()? {
+            .Text { text: more } => text.push(more),
+            .Open => s.leave_out(UNKNOWN_REASON)?,
+            .Close | .End => break,
+        }
+    }
+    text
+}
 
-fn ReadSlide.read_control(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read controls in PowerPoint files yet.")? }
+fn ReadSlide.read_ink(mut s: ReadSlide) fails { solstice.Fault } { s.read_object("Solstice does not read ink.")? }
 
-fn ReadSlide.read_media(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read sound and video in PowerPoint files yet.")? }
+fn ReadSlide.read_control(mut s: ReadSlide) fails { solstice.Fault } { s.read_object("Solstice does not read controls.")? }
+
+fn ReadSlide.read_media(mut s: ReadSlide) fails { solstice.Fault } {
+    let what = "Solstice does not read sound and video."
+    if s.reader.tag().local == "audioCd" { return s.leave_out(what)? }
+    let why = s.use_file(s.file_id(), what)
+    let element = s.element()
+    let characters = s.skip()?
+    if why != "" || characters > 0 { s.deck.survey.name(s.part, element, characters, if why == "" { what } else { why }) }
+}
 
 fn ReadSlide.read_shape_link(mut s: ReadSlide, _: str) fails { solstice.Fault } { s.leave_out("Solstice does not read links on shapes in PowerPoint files yet.")? }
-
-/// Why the part with this root element is not read, or "" when it is no notes or comments.
-fn unread_part(root: solstice.Root) -> str {
-    let is_modern = root.space is .PowerPointComments
-    if !is_modern && !(root.space is .PowerPoint) { return "" }
-    match root.local {
-        "notes" if !is_modern => "Solstice does not read speaker notes in PowerPoint files yet.",
-        "cmLst" => "Solstice does not read comments in PowerPoint files yet.",
-        "cmAuthorLst" | "authorLst" => "Solstice does not read the authors of comments in PowerPoint files yet.",
-        _ => "",
-    }
-}

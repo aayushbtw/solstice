@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
-`read` prints the text and tables of Word files, the cells of Excel files, and the text of PowerPoint slides. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text and tables of Word files, the cells of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -60,7 +60,7 @@ See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 
 The first line says what is shown, such as `all of p1 to p16`, `Costs!B2:D9 of 2 sheets`, or `none of p1 to p6` when nothing is shown. It names at most 5 places, then says how many more there are. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
-Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+Today, the second line counts tables in Word files, hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
 For Word files, `read` prints:
 
@@ -116,10 +116,13 @@ JSON fields:
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
 - `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
 - `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
-- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, or `table`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
+- `blocks`: the blocks printed for the file. For Word, each block except a table row has `at` and `type` (`paragraph`, `heading`, or `table`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
   - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
-- `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
+  - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
+  - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
+  - A `comment` has `on`, `author`, `date`, `text`, `replies`, and `resolved`.
+- `holds`: counts of what the whole file holds (`tables`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 
@@ -205,24 +208,43 @@ Each slide starts with a comment. Hidden slides are printed and marked, and the 
 # Low tide <!-- slide1.p8 -->
 - Close the gate <!-- slide1.p1, label "1." -->
 See [the harbour](https://example.com/tide), page 3 <!-- slide1.p2, field slidenum "3" -->
+![a boat](ppt/media/image1.png) <!-- picture on slide1 -->
+<!-- table slide1.t1, all 2 rows, merged: A1:B1 -->
+| Tides | |
+| --- | --- |
+| Low | 06:10 |
+<!-- notes of slide1 -->
+Speak slowly. <!-- slide1.notes.p1 -->
+<!-- comment on slide1 by Mira Holt, 2026-05-01T10:00:00.000: Is this right? -->
+<!-- reply by Tom Reed, 2026-05-02T09:30:00.000: Yes. -->
 <!-- slide2, hidden, section "Storage" -->
 ```
 
 - `slide3` is the third slide in the presentation, the same slide that `edit --slide 3` changes. When the presentation lists a slide twice, its text is printed at the first place, and `not_checked` names the slide.
-- The title prints first, then the other shapes in file order, with groups opened. Paragraph numbers can be out of order or skip, because every paragraph in the slide XML counts, including paragraphs in tables.
+- The title prints first, then the other shapes in file order, with groups opened. The notes and the comments of the slide follow. Paragraph numbers can be out of order or skip, because every paragraph in the slide XML counts, including paragraphs in tables.
 - List items keep their level. Whether a paragraph has a bullet or a number comes from the slide, its layout, its master, or the presentation.
 - A number such as `1.`, `b)`, or `(iv)` appears as `label` in the comment, because it is not text in the file. Solstice computes Arabic, letter, and roman numbers, and names other kinds under `not_checked`.
 - Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address. An address of more than 4,096 bytes is named under `not_checked` instead.
 - Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look. A paragraph that is all raised or all lowered is not marked.
 - Empty placeholders are left out. Other empty paragraphs are printed.
-- `edit --replace` does not search the text of fields. It finds no text across a field, a `<br>`, an element between two pieces of text that is named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
+- A table prints one row for each row in the file, and its first line names the merged cells. Blank cells are left out in JSON. Text that a merged cell hides is printed in its own column.
+- A picture prints its alt text and its part, or the address of a linked picture. Its title stands in for a missing description.
+- An equation prints only its text, without its structure, after the paragraph that holds it. In Markdown, one in a table prints after the last row.
+- Notes have places of their own, such as `slide3.notes.p1`. The header, footer, date, and page number of a notes page are left out. `not_checked` names text that someone typed there. Notes and comments that several slides share print at the first of these slides.
+- A comment prints its author, its date as the file gives it, its text, and its replies. A reply to a reply is in the same list. A reply whose first comment is not in the file prints as a comment.
+- `edit --replace` does not search notes, comments, equations, or the text of fields. It finds no text across a field, a `<br>`, an element between two pieces of text that is named under `not_checked`, such as an equation, or the edge of content that the file stores twice.
 - In JSON, a paragraph has `"edit": false` when all its text is in fields, or when it has other text that `edit` does not search.
 
 For PowerPoint files, `not_checked` names what Solstice does not print yet:
 
-- Tables, speaker notes, comments, pictures, charts, diagrams, equations, ink, controls, sound, and video.
+- Charts, diagrams, and the structure of equations.
+- Sound, video, embedded files, controls, and ink. Their part is named with the slides that use it, or the slide names the address or the missing file.
+- Pictures that fill shapes, backgrounds, or bullets, and the text in pictures.
+- The words or shape that a comment is about, addresses of links in comments, reactions, tasks, comments without an author, and authors without a printed comment.
+- Tables inside a paragraph or another table.
+- Pictures that only a copy for older programs has, such as the preview of an embedded file.
 - Links and alt text on shapes, links that open on mouse over, and tips of links.
-- Custom shows, sections without slides, slides that the presentation does not list, embedded files, and any element that Solstice does not know.
+- Custom shows, sections without slides, slides that the presentation does not list with their notes and comments, and any element that Solstice does not know.
 - Which shapes are hidden. Their text is printed.
 - Links without text or without an address, actions of links whose address is printed, and second copies stored for older programs when they have other text.
 

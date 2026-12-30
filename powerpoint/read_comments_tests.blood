@@ -1,0 +1,235 @@
+namespace solstice.powerpoint
+
+const MODERN: str = "xmlns:p188=\"http://schemas.microsoft.com/office/powerpoint/2018/8/main\" xmlns:ac=\"http://schemas.microsoft.com/office/drawing/2013/main/command\" xmlns:pc=\"http://schemas.microsoft.com/office/powerpoint/2013/main/command\" $MORE"
+const NOTES: str = "ppt/notes/notes1.xml"
+const COMMENTS: str = "ppt/comments/comment1.xml"
+const AUTHORS: str = "ppt/authors.xml"
+
+priv fn named_in(got: ReadResult, part: str) -> str { std.text.join(["${u.element} ${u.count} ${u.characters}" for u in got.survey.not_checked if u.part == part], ", ") }
+
+priv fn notes_setup(shapes: str) -> Setup {
+    Setup { links: solstice.link("n", "notesSlide", "../notes/notes1.xml"), parts: [solstice.part(NOTES, root_of("notes", tree(shapes))), solstice.links("ppt/notes/_rels/notes1.xml.rels", "${solstice.link("m", "notesMaster", "../notesMaster.xml")}${solstice.link("b", "image", "../media/boat.png")}"), solstice.part("ppt/notesMaster.xml", root_of("notesMaster", ""))] }
+}
+
+test "the notes come after their slide, with their own numbers" {
+    let body = holder("type=\"body\" idx=\"1\"", "${p(r("Close the gate"))}${p("")}${p(linked("r:id=\"none\"", "at low tide"))}")
+    let page = "${holder("type=\"sldImg\"", "")}$body${holder("type=\"sldNum\"", p("<a:fld type=\"slidenum\"><a:t>1</a:t></a:fld>"))}${sp(p(r("sea")))}"
+    let got = read_with(tree(sp(p(r("a")))), notes_setup(page))?
+    std.r#test.assert_eq_str("lines", std.text.join(got.lines, "\n"), "p1 a\nnotes of slide1\nnotes.p1 Close the gate (not searched)\nnotes.p2  (not searched)\nnotes.p3 at low tide (not searched)\nnotes.p5 sea (not searched)")
+    std.r#test.assert_eq_str("named", named_in(got, NOTES), "a:hlinkClick 1 0")
+    assert got.blocks.all({ b => b.is_searched != (b.body is .SlideNotes(_) || b.at is .Some(at) && at.section is .Notes(_)) })
+}
+
+test "what a notes page repeats from its master is left out, and typed text there is named" {
+    let number = "<a:fld type=\"slidenum\"><a:t>1</a:t></a:fld>"
+    let words = holder("idx=\"1\"", p(r("sea")))
+    let sea = "notes of slide1\nnotes.p1 sea (not searched)"
+    for (more, want, named) in [
+        (holder("type=\"hdr\"", p(r("Tide plan"))), sea.clone(), "a:p 1 9"), (holder("type=\"ftr\"", "${p(r("ab"))}${p(linked("r:id=\"web\"", "c"))}"), sea.clone(), "a:p 2 3, a:hlinkClick 1 0"),
+        (holder("type=\"dt\"", p("<a:fld type=\"datetime1\"><a:t>1 May</a:t></a:fld>")), sea.clone(), ""), (holder("type=\"dt\"", p("<a:fld type=\"datetime1\"><a:t>1 May</a:t></a:fld>${r("x")}")), sea.clone(), "a:p 1 1"),
+        (holder("type=\"sldNum\"", p("${number}<a:endParaRPr/>")), sea.clone(), ""), (sp(p(number)), sea.clone(), ""), (sp(p("${r("page ")}$number")), "$sea\nnotes.p2 page {slidenum 1} (not searched)", ""),
+        (sp(p("<a:fld type=\"datetime1\"><a:t>1 May</a:t></a:fld>")), "$sea\nnotes.p2 {datetime1 1 May} (not searched)", ""),
+    ] {
+        let got = read_with("", notes_setup("$words$more"))?
+        std.r#test.assert_eq_str(more, std.text.join(got.lines, "\n"), want)
+        std.r#test.assert_eq_str("named in $more", named_in(got, NOTES), named)
+    }
+}
+
+test "notes without content print nothing" {
+    for shapes in ["", holder("type=\"body\" idx=\"1\"", p("")), sp(p("")), holder("type=\"sldNum\"", p("<a:fld type=\"slidenum\"><a:t>1</a:t></a:fld>")), holder("type=\"hdr\"", p(r("Tide")))] {
+        let got = read_with(tree(sp(p(r("a")))), notes_setup(shapes))?
+        assert got.lines == ["p1 a"] && got.survey.holds[1].count == 0
+    }
+}
+
+test "notes have tables, pictures, equations and the lists of their master" {
+    let boat = "<p:pic><p:nvPicPr><p:cNvPr id=\"5\" descr=\"boat\"/></p:nvPicPr><p:blipFill><a:blip r:embed=\"b\"/></p:blipFill></p:pic>"
+    let fill = "<p:sp><p:spPr><a:blipFill><a:blip r:embed=\"b\"/></a:blipFill></p:spPr></p:sp>"
+    let setup = notes_setup("${table(p(r("a")))}$boat${holder("type=\"body\" idx=\"1\"", p(r("sea")))}")
+    setup.parts.push(solstice.part("ppt/media/boat.png", "x"))
+    setup.parts[2].text = root_of("notesMaster", "<p:notesStyle>${list(1, "<a:buChar/>")}</p:notesStyle>")
+    let got = read_with("", setup)?
+    std.r#test.assert_eq_str("lines", std.text.join(got.lines, "\n"), "notes of slide1\nnotes.t1 1x2\nnotes.t1!1 A(notes.p1 a (not searched)) B(notes.p2 gate (not searched))\npicture on slide1.notes: boat (ppt/media/boat.png)\nnotes.p3 -1 sea (not searched)".replace("slide1.notes", "notes"))
+    assert got.survey.holds[0].count == 1 && got.survey.holds[1].count == 1
+    setup.parts[0].text = root_of("notes", tree(fill))
+    setup.links.push(solstice.link("p", "image", "../media/boat.png"))
+    let both = read_with(tree(fill.replace("\"b\"", "\"p\"")), setup)?
+    assert both.survey.not_checked.any({ u => u.part == "ppt/media/boat.png" && u.reason.ends_with(" slide1, slide1.notes use it.") })
+}
+
+test "notes print once, at the first slide that has them" {
+    let setup = notes_setup(sp(p(r("sea"))))
+    setup.links.push(solstice.link("n2", "notesSlide", "../notes/notes2.xml"))
+    setup.parts.push(solstice.part("ppt/notes/notes2.xml", root_of("notes", tree(sp(p(r("gate")))))))
+    setup.parts.push(solstice.links("ppt/slides/_rels/slide1.xml.rels", solstice.link("n", "notesSlide", "../notes/notes1.xml")))
+    setup.parts.push(listing(["rId7", "rId7", "rId3"]))
+    let got = read_file(slide_file("", setup)?)?
+    std.r#test.assert_eq_str("lines", std.text.join(got.lines, "\n"), "slide1 false\nnotes of slide1\nnotes.p1 sea (not searched)\nslide2 false\nslide3 false")
+    assert ["${u.part} ${u.characters} ${u.reason}" for u in got.survey.not_checked if u.part.starts_with("ppt/notes/")] == ["$NOTES 0 $SHARED_REASON", "ppt/notes/notes2.xml 4 Solstice reads only the first notes of each slide that the presentation lists."]
+}
+
+priv fn comment_setup(comments: str, authors: str) -> Setup {
+    let link = "${solstice.link("c", "comments", "../comments/comment1.xml")}${solstice.link("d", "comments", "../comments/comment1.xml")}"
+    Setup { links: link, parts: [solstice.part(COMMENTS, comments), solstice.part(AUTHORS, authors), solstice.links("ppt/comments/_rels/comment1.xml.rels", outside("web", "hyperlink", "https://example.com/tide"))] }
+}
+
+priv fn old_authors() -> str { root_of("cmAuthorLst", "<p:cmAuthor id=\"0\" name=\"Mira Holt\" initials=\"MH\" lastIdx=\"9\" clrIdx=\"0\"><p:extLst><p:ext uri=\"{19B8F6BF-5375-455C-9EA6-DF929625EA0E}\"><p15:presenceInfo userId=\"mira\" providerId=\"None\"/></p:ext></p:extLst></p:cmAuthor><p:cmAuthor id=\"1\" name=\"Tom Reed\"/>") }
+
+/// An old comment of the author `by`. `parent` is the author and the number of its parent, such as `0 1`.
+priv fn cm(by: str, idx: str, text: str, parent: str) -> str {
+    let up = if parent == "" { "" } else { "<p15:parentCm authorId=\"${parent.split(" ")[0]}\" idx=\"${parent.split(" ")[1]}\"/>" }
+    "<p:cm authorId=\"$by\" dt=\"2026-05-0$idx\" idx=\"$idx\"><p:pos x=\"1\" y=\"2\"/><p:text>$text</p:text><p:extLst><p:ext uri=\"{C676402C-5697-4E1C-873F-D02D1690AC5C}\"><p15:threadingInfo timeZoneBias=\"-60\">$up</p15:threadingInfo></p:ext></p:extLst></p:cm>"
+}
+
+test "old comments print with their replies" {
+    let said: fn(str, u64, str) -> str = { name, day, text => "comment on slide1, $name, 2026-05-0$day: $text" }
+    let replied: fn(str, u64, str) -> str = { name, day, text => "reply, $name, 2026-05-0$day: $text" }
+    let mira = "Mira Holt"
+    let tom = "Tom Reed"
+    let cases: Vec<(str, Vec<str>, Vec<str>)> = [
+        ("plain", [cm("0", "1", "Close\nthe gate", ""), cm("1", "2", "sea", "")], [said(mira, 1, "Close\nthe gate"), said(tom, 2, "sea")]),
+        ("replies", [cm("0", "1", "a", ""), cm("1", "2", "b", ""), cm("1", "3", "c", "0 1"), cm("0", "4", "d", "1 3")], [said(mira, 1, "a"), replied(tom, 3, "c"), replied(mira, 4, "d"), said(tom, 2, "b")]),
+        ("reply first", [cm("1", "3", "c", "0 1"), cm("0", "1", "a", "")], [said(mira, 1, "a"), replied(tom, 3, "c")]),
+        ("same number", [cm("0", "1", "a", ""), cm("1", "1", "b", ""), cm("0", "2", "c", "1 1")], [said(mira, 1, "a"), said(tom, 1, "b"), replied(mira, 2, "c")]),
+        ("same author and number", [cm("0", "1", "a", ""), cm("0", "1", "b", ""), cm("1", "2", "c", "0 1")], [said(mira, 1, "a"), replied(tom, 2, "c"), said(mira, 1, "b")]),
+        ("no parent", [cm("0", "1", "a", ""), cm("1", "2", "b", "0 7")], [said(mira, 1, "a"), said(tom, 2, "b")]),
+        ("its own parent", [cm("0", "1", "a", "0 1"), cm("1", "2", "b", "0 1")], [said(mira, 1, "a"), replied(tom, 2, "b")]),
+        ("loop", [cm("0", "1", "a", "0 3"), cm("0", "2", "b", "0 1"), cm("0", "3", "c", "0 2"), cm("1", "4", "d", "0 2")], [said(mira, 1, "a"), said(mira, 2, "b"), replied(tom, 4, "d"), said(mira, 3, "c")]),
+    ]
+    for (label, comments, want) in cases {
+        let got = read_with("", comment_setup(root_of("cmLst", std.text.join(comments, "")), old_authors()))?
+        std.r#test.assert_eq_str(label, std.text.join(got.lines, "\n"), std.text.join(want, "\n"))
+        std.r#test.assert_eq_str("named in $label", named_in(got, COMMENTS), "")
+        let replies = [w.clone() for w in want if w.starts_with("reply")].len()
+        assert got.survey.holds[2].count == want.len() - replies && got.survey.holds[3].count == replies
+    }
+}
+
+test "a comment without an author is named, and so is an author without a comment" {
+    let got = read_with("", comment_setup(root_of("cmLst", "${cm("0", "1", "a", "")}${cm("7", "2", "b", "")}"), old_authors().replace("</p:cmAuthorLst>", "<p:cmAuthor id=\"0\" name=\"Ann\"/></p:cmAuthorLst>")))?
+    std.r#test.assert_eq_str("lines", std.text.join(got.lines, "\n"), "comment on slide1, Mira Holt, 2026-05-01: a\ncomment on slide1, , 2026-05-02: b")
+    assert named_in(got, COMMENTS) == "p:cm 1 0" && got.survey.not_checked.any({ u => u.reason == NO_AUTHOR_REASON })
+    std.r#test.assert_eq_str("authors", reasons_of(got, AUTHORS), "The file has another author of comments with the same id. | $UNUSED_AUTHOR_REASON")
+}
+
+@timeout(ms: 5000)
+test "a long chain of replies is one thread" {
+    let chain = many(20_000) { i => "<p:cm authorId=\"0\" idx=\"${i + 1}\"><p:text>a</p:text><p:extLst><p:ext uri=\"{1}\"><p15:threadingInfo><p15:parentCm authorId=\"0\" idx=\"$i\"/></p15:threadingInfo></p:ext></p:extLst></p:cm>" }
+    let got = read_large("", comment_setup(root_of("cmLst", chain), old_authors()))?
+    assert got.lines.len() == 1 && got.survey.holds[3].count == 19_999
+}
+
+test "other content of a comments part is named" {
+    for (inner, named) in [
+        ("sea", "p:cmLst 1 3"), ("<p:cm authorId=\"0\">sea<n:odd>gate</n:odd></p:cm>", "p:cm 1 3, n:odd 1 4"), ("<p:cm authorId=\"0\"><p:text>a<n:odd/></p:text></p:cm>", "n:odd 1 0"), (sp(p(r("sea"))), "p:sp 1 3"), ("<m:oMath><m:t>x</m:t></m:oMath>", "m:oMath 1 1"),
+        ("<p:cm authorId=\"0\">${p(r("sea"))}</p:cm>", "a:p 1 3"), ("<p:extLst><p:ext uri=\"{1}\"><n:odd/></p:ext></p:extLst>", "n:odd 1 0"), ("<p:cm authorId=\"0\"><p:extLst><p:ext uri=\"{1}\"><p15:threadingInfo>sea</p15:threadingInfo></p:ext></p:extLst></p:cm>", "p15:threadingInfo 1 3"),
+    ] {
+        std.r#test.assert_eq_str(inner, named_in(read_with("", comment_setup(root_of("cmLst", inner), old_authors()))?, COMMENTS), named)
+    }
+}
+
+priv fn modern(root: str, inner: str) -> str { "<p188:$root $MODERN>$inner</p188:$root>" }
+
+priv fn body_of(paragraphs: str) -> str { "<p188:txBody><a:bodyPr/><a:lstStyle/>$paragraphs</p188:txBody>" }
+
+test "modern comments print with their replies, lines and state" {
+    let authors = modern("authorLst", "<p188:author id=\"{A}\" name=\"Mira Holt\" initials=\"MH\" userId=\"mira\" providerId=\"None\"/><p188:author id=\"{B}\" name=\"Tom Reed\"/>")
+    let start = "<p188:cm id=\"{1}\" authorId=\"{A}\" created=\"2026-05-01T10:00:00.000\""
+    let slide = "<pc:sldMkLst><pc:docMk/><pc:sldMk cId=\"1\" sldId=\"256\"/></pc:sldMkLst>"
+    let shape = "<ac:deMkLst><pc:docMk/><pc:sldMk cId=\"1\" sldId=\"256\"/><ac:spMk id=\"2\" creationId=\"{1}\"/></ac:deMkLst>"
+    let words = "<ac:txMkLst><pc:docMk/><pc:sldMk cId=\"1\" sldId=\"256\"/><ac:spMk id=\"2\"/><ac:txMk cp=\"0\" len=\"5\"><ac:context len=\"12\" hash=\"1\"/></ac:txMk></ac:txMkLst>"
+    let reply = "<p188:replyLst><p188:reply id=\"{2}\" authorId=\"{B}\" created=\"2026-05-02\">${body_of(p(r("Done")))}</p188:reply></p188:replyLst>"
+    let head = "comment on slide1, Mira Holt, 2026-05-01T10:00:00.000"
+    let sea = body_of(p(r("sea")))
+    for (comment, want, named) in [
+        ("$start>$slide<p188:pos x=\"1\" y=\"2\"/>$reply$sea</p188:cm>", "$head: sea\nreply, Tom Reed, 2026-05-02: Done", ""),
+        ("$start status=\"resolved\">$slide$sea</p188:cm>", "$head, resolved: sea", ""), ("$start status=\"closed\">$sea</p188:cm>", "$head, resolved: sea", ""), ("$start status=\"active\">$sea</p188:cm>", "$head: sea", ""),
+        ("$start>${body_of("${p("${r("a")}<a:br/>${r("b")}")}${p("")}${p("${r("c ")}<a:fld type=\"x\"><a:t>4</a:t></a:fld>")}")}</p188:cm>", "$head: a\nb\n\nc 4", ""),
+        ("$start>${body_of(p("${r("see ")}${linked("r:id=\"web\"", "this")}"))}</p188:cm>", "$head: see this", "a:hlinkClick 1 0"), ("$start>$shape$sea</p188:cm>", "$head: sea", "ac:deMkLst 1 0"), ("$start>$words$sea</p188:cm>$start>$words$sea</p188:cm>", "$head: sea\n$head: sea", "ac:txMkLst 2 0"),
+        ("$start>$sea<p188:extLst><p:ext uri=\"{57CB4572-C831-44C2-8A1C-0ADB6CCE69C7}\"><n:reactions><n:rxn type=\"like\"/></n:reactions></p:ext></p188:extLst></p188:cm>", "$head: sea", "n:reactions 1 0"),
+        ("$start title=\"Paint the boat\">$sea</p188:cm>", "$head: sea", "p188:cm 1 0"), ("$start>${body_of(p(run_with("<a:rPr strike=\"sngStrike\"/>", "sea")))}</p188:cm>", "$head: sea", "a:p 1 0"), ("$start>${body_of(item("><a:buChar/>", "sea"))}</p188:cm>", "$head: sea", "a:p 1 0"),
+        ("$start>${body_of(p("${r("sea")}<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"))}</p188:cm>", "$head: sea\nx", "m:oMath 1 0"), ("$start>$sea<p188:odd>gate</p188:odd>low</p188:cm>", "$head: sea", "p188:odd 1 4, p188:cm 1 3"),
+    ] {
+        let got = read_with("", comment_setup(modern("cmLst", comment), authors))?
+        std.r#test.assert_eq_str(comment, std.text.join(got.lines, "\n"), want)
+        std.r#test.assert_eq_str("named in $comment", named_in(got, COMMENTS), named)
+    }
+}
+
+test "the authors of old and modern comments are kept apart" {
+    let setup = comment_setup(modern("cmLst", "<p188:cm authorId=\"0\" created=\"x\">${body_of(p(r("a")))}</p188:cm>"), modern("authorLst", "<p188:author id=\"0\" name=\"Ann Lee\"/>"))
+    setup.links.push(solstice.link("old", "comments", "../comments/old.xml"))
+    setup.parts.push(solstice.part("ppt/comments/old.xml", root_of("cmLst", "${cm("0", "1", "b", "")}${cm("1", "2", "c", "")}")))
+    setup.parts.push(solstice.part("ppt/commentAuthors.xml", old_authors()))
+    let got = read_with("", setup)?
+    std.r#test.assert_eq_str("lines", std.text.join(got.lines, "\n"), "comment on slide1, Ann Lee, x: a\ncomment on slide1, Mira Holt, 2026-05-01: b\ncomment on slide1, Tom Reed, 2026-05-02: c")
+}
+
+test "a whole deck prints as Markdown and as JSON, in the order of a slide" {
+    let equation = p("${r("Height ")}<a14:m><m:oMath><m:r><m:t>h=2</m:t></m:r></m:oMath></a14:m>")
+    let boat = "<p:pic><p:nvPicPr><p:cNvPr id=\"5\" name=\"x\" descr=\"a boat\"/></p:nvPicPr><p:blipFill><a:blip r:embed=\"b\"/></p:blipFill></p:pic>"
+    let grid = frame_of("<a:tbl><a:tblGrid><a:gridCol/><a:gridCol/></a:tblGrid><a:tr><a:tc gridSpan=\"2\"><a:txBody>${p(r("Tides"))}</a:txBody></a:tc><a:tc hMerge=\"1\"/></a:tr><a:tr><a:tc><a:txBody>${p(r("Low"))}</a:txBody></a:tc><a:tc><a:txBody>${p(r("06:10"))}</a:txBody></a:tc></a:tr></a:tbl>")
+    let setup = comment_setup(root_of("cmLst", "${cm("0", "1", "Check this", "")}${cm("1", "2", "Done", "0 1")}"), old_authors())
+    let notes = notes_setup(holder("type=\"body\" idx=\"1\"", p(r("Speak slowly"))))
+    setup.links.push("${notes.links}${solstice.link("b", "image", "../media/boat.png")}")
+    setup.parts.append_move(notes.parts)
+    setup.parts.push(solstice.part("ppt/media/boat.png", "x"))
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("tide.pptx", slide_file(tree("$boat$grid${sp(equation)}${holder("type=\"title\"", p(r("Low tide")))}"), setup)?)?
+        assert solstice.run(["read", "tide.pptx"]) == 0
+        std.r#test.assert_eq_str("Markdown", std.sys.Stdio.Capture.stdout_text()?, """
+            <!-- solstice read tide.pptx: PowerPoint presentation, all of 2 slides -->
+            <!-- the file holds: 1 table, 1 slide with notes, 1 comment, 1 reply -->
+            <!-- not checked: ppt/slides/slide2.xml: a14:m, 1 time: Solstice prints only the text of equations, not their structure. -->
+            <!-- not checked: ppt/media/boat.png: Solstice does not read text in pictures. -->
+            <!-- not checked: ppt/media/Größe.PNG: Solstice does not read pictures, sound or video yet. -->
+            <!-- slide1 -->
+            # Low tide <!-- slide1.p5 -->
+            ![a boat](ppt/media/boat.png) <!-- picture on slide1 -->
+            <!-- table slide1.t1, all 2 rows, merged: A1:B1 -->
+            | Tides | |
+            | --- | --- |
+            | Low | 06:10 |
+
+            Height  <!-- slide1.p4 -->
+            h=2 <!-- equation on slide1.p4 -->
+            <!-- notes of slide1 -->
+            Speak slowly <!-- slide1.notes.p1 -->
+            <!-- comment on slide1 by Mira Holt, 2026-05-01: Check this -->
+            <!-- reply by Tom Reed, 2026-05-02: Done -->
+            <!-- slide2 -->
+
+            """)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert solstice.run(["read", "--json", "tide.pptx"]) == 0
+        std.r#test.assert_eq_str("JSON", std.sys.Stdio.Capture.stdout_text()?, """
+            {"schema": 1, "file": "tide.pptx", "exit": 0, "format": "powerpoint",
+            "places": ["slide1:slide2"], "shown": ["slide1:slide2"], "next": "", "holds": {"tables": 1, "slides_with_notes": 1, "comments": 1, "replies": 1},
+            "blocks": [
+            {"at": "slide1", "type": "slide", "number": 1},
+            {"at": "slide1.p5", "type": "heading", "level": 1, "text": "Low tide"},
+            {"type": "picture", "on": "slide1", "alt": "a boat", "part": "ppt/media/boat.png", "edit": false},
+            {"at": "slide1.t1", "type": "table", "rows": 2, "columns": 2, "merged": ["A1:B1"]},
+            {"at": "slide1.t1!1", "cells": {"A": [{"at": "slide1.p1", "text": "Tides"}]}},
+            {"at": "slide1.t1!2", "cells": {"A": [{"at": "slide1.p2", "text": "Low"}], "B": [{"at": "slide1.p3", "text": "06:10"}]}},
+            {"at": "slide1.p4", "type": "paragraph", "text": "Height "},
+            {"type": "equation", "on": "slide1.p4", "part": "ppt/slides/slide2.xml", "text": "h=2", "edit": false},
+            {"type": "slide_notes", "on": "slide1", "edit": false},
+            {"at": "slide1.notes.p1", "type": "paragraph", "text": "Speak slowly", "edit": false},
+            {"type": "comment", "on": "slide1", "author": "Mira Holt", "date": "2026-05-01", "text": "Check this", "replies": [{"author": "Tom Reed", "date": "2026-05-02", "text": "Done"}], "edit": false},
+            {"at": "slide2", "type": "slide", "number": 2}
+            ],
+            "problems": [], "not_checked": [{"part": "ppt/slides/slide2.xml", "element": "a14:m", "count": 1, "reason": "Solstice prints only the text of equations, not their structure."}, {"part": "ppt/media/boat.png", "reason": "Solstice does not read text in pictures."}, {"part": "ppt/media/Größe.PNG", "reason": "Solstice does not read pictures, sound or video yet."}]}
+
+            """)
+    }
+}
+
+@timeout(ms: 5000)
+test "a long author name at many comments stops with a clean fault" {
+    let authors = root_of("cmAuthorLst", "<p:cmAuthor id=\"0\" name=\"${std.text.repeat("x", 1_000_000)}\"/>")
+    let comments = many(100) { i => "<p:cm authorId=\"0\" idx=\"$i\"><p:text>a</p:text></p:cm>" }
+    let got = try { let _ = read_large("", comment_setup(root_of("cmLst", comments), authors))?; "" } catch { solstice.Fault { kind, part, .. } => if kind is .TooLarge { part } else { "other" }, _ => ? }
+    std.r#test.assert_eq_str("fault", got, COMMENTS)
+}
