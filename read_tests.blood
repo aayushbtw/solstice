@@ -78,20 +78,24 @@ const EXCEL_JSON: str = """
     """
 
 const POWERPOINT_TEXT: str = """
-    <!-- solstice read plan.pptx: PowerPoint presentation, none of 3 slides -->
+    <!-- solstice read plan.pptx: PowerPoint presentation, all of 3 slides -->
     <!-- the file holds: 1 hidden slide -->
     <!-- not checked: ppt/presentation.xml: Solstice did not find slide 2, which the presentation lists. -->
-    <!-- not checked: ppt/presentation.xml: p:presentation, 1 time: Solstice does not read this part yet. -->
-    <!-- not checked: ppt/slides/slide1.xml: p:sld, 1 time, 11 characters: Solstice does not read the text of PowerPoint files yet. -->
-    <!-- not checked: ppt/slides/slide2.xml: p:sld, 1 time: Solstice does not read the text of PowerPoint files yet. -->
+    <!-- slide1, hidden -->
+    <!-- slide3 -->
+    Paper boats <!-- slide3.p1 -->
 
     """
 
 const POWERPOINT_JSON: str = """
     {"schema": 1, "file": "plan.pptx", "exit": 0, "format": "powerpoint",
-    "places": ["slide1:slide3"], "shown": [], "next": "", "holds": {"hidden_slides": 1},
-    "blocks": [],
-    "problems": [], "not_checked": [{"part": "ppt/presentation.xml", "reason": "Solstice did not find slide 2, which the presentation lists."}, {"part": "ppt/presentation.xml", "element": "p:presentation", "count": 1, "reason": "Solstice does not read this part yet."}, {"part": "ppt/slides/slide1.xml", "element": "p:sld", "count": 1, "characters": 11, "reason": "Solstice does not read the text of PowerPoint files yet."}, {"part": "ppt/slides/slide2.xml", "element": "p:sld", "count": 1, "reason": "Solstice does not read the text of PowerPoint files yet."}]}
+    "places": ["slide1:slide3"], "shown": ["slide1:slide3"], "next": "", "holds": {"hidden_slides": 1},
+    "blocks": [
+    {"at": "slide1", "type": "slide", "number": 1, "hidden": true},
+    {"at": "slide3", "type": "slide", "number": 3},
+    {"at": "slide3.p1", "type": "paragraph", "text": "Paper boats"}
+    ],
+    "problems": [], "not_checked": [{"part": "ppt/presentation.xml", "reason": "Solstice did not find slide 2, which the presentation lists."}]}
 
     """
 
@@ -203,7 +207,7 @@ test "the content tells the format, whatever the name, the content type or the d
     for (parts, usual, others, title) in [
         (small_word(), "$MAIN_TYPE.wordprocessingml.document.main+xml", ["application/vnd.ms-word.document.macroEnabled.main+xml", "$MAIN_TYPE.wordprocessingml.template.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"].to_vec(), "Word document, all of p1 to p5"),
         (small_excel(), "$MAIN_TYPE.spreadsheetml.sheet.main+xml", ["application/vnd.ms-excel.sheet.macroEnabled.main+xml", "$MAIN_TYPE.spreadsheetml.template.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml", "application/vnd.ms-excel.addin.macroEnabled.main+xml"], "Excel workbook, all of 4 sheets"),
-        (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, none of 3 slides"),
+        (small_powerpoint(), "$MAIN_TYPE.presentationml.presentation.main+xml", ["application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml", "$MAIN_TYPE.presentationml.template.main+xml", "$MAIN_TYPE.presentationml.slideshow.main+xml", "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml", "application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"], "PowerPoint presentation, all of 3 slides"),
     ] {
         let want = read_data("wrong.txt", zipped(parts)?, false, 0)?
         std.r#test.assert_msg(want.starts_with("<!-- solstice read wrong.txt: $title -->\n"), want)
@@ -241,11 +245,11 @@ test "every part is named, unless it can hold no content" {
 
 test "the content that a format cannot read yet has its own reason" {
     let excel = read_parts(excel_with("", [sheet_part("xl/sharedStrings.xml", "sst", "<si><t>Bolt</t></si>"), sheet_part("xl/styles.xml", "styleSheet", "")]))?
-    let powerpoint = read_parts(powerpoint_with([], [xml_part("ppt/notesSlides/notesSlide1.xml", "p:notes", ""), xml_part("ppt/slideMasters/slideMaster1.xml", "p:sldMaster", "")]))?
+    let powerpoint = read_parts(powerpoint_with([], [xml_part("ppt/notesSlides/notesSlide1.xml", "p:notes", ""), xml_part("ppt/slideMasters/slideMaster1.xml", "p:sldMaster", "<a:t>shy</a:t>")]))?
     let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", ""), xml_part("word/footer1.xml", "w:ftr", "")]))?
     for (r, cases) in [
         (excel, [("xl/sharedStrings.xml", "This is not the list of shared texts that the workbook uses, so Solstice does not read it."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
-        (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read the text of PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", UNREAD_PART)]),
+        (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read speaker notes in PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", "Solstice does not read the text of slide masters.")]),
         (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", "Solstice does not read comments in Word files yet."), ("word/endnotes.xml", "Solstice does not read footnotes and endnotes in Word files yet."), ("word/footer1.xml", "Solstice does not read headers and footers in Word files yet.")]),
     ] {
         for (name, reason) in cases { std.r#test.assert_eq_str(name, std.text.join([u.reason.clone() for u in r.not_checked if u.part == name], "|"), reason) }
@@ -258,7 +262,7 @@ test "a file with nothing to place says so" {
         assert r.exit == 0 && r.places.is_empty() && r.shown.is_empty()
         std.r#test.assert_eq_str("extent", r.extent, extent)
     }
-    for (parts, extent) in [(word_with(w_paragraph("a"), []), "all of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "all of 1 sheet"), (powerpoint_with(["s1"], []), "none of 1 slide")] {
+    for (parts, extent) in [(word_with(w_paragraph("a"), []), "all of p1"), (excel_with("<sheet name=\"Costs\" r:id=\"s1\"/>", []), "all of 1 sheet"), (powerpoint_with(["s1"], []), "all of 1 slide")] {
         std.r#test.assert_eq_str("extent", read_parts(parts)?.extent, extent)
     }
 }

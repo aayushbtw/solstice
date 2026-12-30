@@ -1,0 +1,130 @@
+namespace solstice.powerpoint
+
+/// What an element of a slide or of the presentation part is.
+@derive(Copy, Eq)
+enum Meaning {
+    /// Only groups what it holds.
+    Through
+    Shape
+    /// Has the name and the alt text of a shape.
+    ShapeName
+    Placeholder
+    Paragraph
+    ParagraphProperties
+    Run
+    RunProperties
+    Break
+    Field
+    Text
+    ListStyle
+    /// Describes looks, animation or settings, with all it holds.
+    Look
+    Extensions
+    Link
+    HoverLink
+    Table
+    Picture
+    Graphic
+    Equation
+    Ink
+    Control
+    Media
+    SlideList
+    Sections
+    Shows
+    Branch
+    Unknown
+}
+
+priv fn slide_meaning(local: str) -> Meaning {
+    match local {
+        "sld" | "cSld" | "spTree" | "grpSp" | "txBody" | "presentation" => .Through,
+        "nvSpPr" | "nvGrpSpPr" | "nvGraphicFramePr" | "nvCxnSpPr" | "nvPicPr" | "nvPr" => .Through,
+        "sp" | "cxnSp" | "graphicFrame" => .Shape,
+        "cNvPr" => .ShapeName,
+        "ph" => .Placeholder,
+        "pic" => .Picture,
+        "oleObj" => .Graphic,
+        "contentPart" => .Ink,
+        "controls" | "control" => .Control,
+        "defaultTextStyle" => .ListStyle,
+        "sldIdLst" => .SlideList,
+        "custShowLst" => .Shows,
+        "extLst" => .Extensions,
+        "cNvSpPr" | "cNvGrpSpPr" | "cNvGraphicFramePr" | "cNvCxnSpPr" | "cNvPicPr" | "spPr" | "grpSpPr" | "style" | "xfrm" | "blipFill" => .Look,
+        "bg" | "clrMapOvr" | "transition" | "timing" | "custDataLst" => .Look,
+        "sldMasterIdLst" | "notesMasterIdLst" | "handoutMasterIdLst" | "sldSz" | "notesSz" | "smartTags" | "embeddedFontLst" | "photoAlbum" | "kinsoku" | "modifyVerifier" => .Look,
+        _ => .Unknown,
+    }
+}
+
+priv fn drawing_meaning(local: str) -> Meaning {
+    match local {
+        "graphic" | "graphicData" => .Through,
+        "p" => .Paragraph,
+        "pPr" => .ParagraphProperties,
+        "r" => .Run,
+        "rPr" | "endParaRPr" => .RunProperties,
+        "br" => .Break,
+        "fld" => .Field,
+        "t" => .Text,
+        "lstStyle" => .ListStyle,
+        "extLst" => .Extensions,
+        "hlinkClick" => .Link,
+        "hlinkMouseOver" | "hlinkHover" => .HoverLink,
+        "tbl" => .Table,
+        "audioCd" | "wavAudioFile" | "audioFile" | "videoFile" | "quickTimeFile" => .Media,
+        "bodyPr" | "defPPr" | "defRPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => .Look,
+        "lnSpc" | "spcBef" | "spcAft" | "tabLst" | "buClrTx" | "buClr" | "buSzTx" | "buSzPct" | "buSzPts" | "buFontTx" | "buFont" | "buNone" | "buAutoNum" | "buChar" | "buBlip" => .Look,
+        "ln" | "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill" | "effectLst" | "effectDag" | "highlight" | "uLnTx" | "uLn" | "uFillTx" | "uFill" => .Look,
+        "latin" | "ea" | "cs" | "sym" | "rtl" => .Look,
+        _ => .Unknown,
+    }
+}
+
+fn meaning_of(tag: solstice.Tag) -> Meaning {
+    match tag.space {
+        .PowerPoint => slide_meaning(tag.local),
+        .Drawing => drawing_meaning(tag.local),
+        .Drawing14 if tag.local == "m" => .Equation,
+        .Math if tag.local == "oMath" || tag.local == "oMathPara" => .Equation,
+        .Chart if tag.local == "chart" => .Graphic,
+        .Office14 => match tag.local {
+            "media" => .Media,
+            "sectionLst" => .Sections,
+            "contentPart" => .Ink,
+            "extLst" => .Extensions,
+            _ => .Unknown,
+        },
+        .Compatibility if tag.local == "AlternateContent" || tag.local == "Choice" || tag.local == "Fallback" => .Branch,
+        _ => .Unknown,
+    }
+}
+
+fn address_of_space(r: solstice.Reader) -> str { if r.binding(std.bytes.of_str(r.tag().prefix)) is .Some(b) { b.uri.clone() } else { "" } }
+
+/// Whether an element of this namespace holds no content inside an element that describes looks or animation.
+fn is_look_space(r: solstice.Reader) -> bool {
+    if r.tag().space is .PowerPoint | .Drawing | .Drawing14 | .Office14 { return true }
+    match address_of_space(r) {
+        "http://schemas.microsoft.com/office/powerpoint/2012/main" | "http://schemas.microsoft.com/office/powerpoint/2015/09/main" => true,
+        _ => false,
+    }
+}
+
+/// Whether an extension with this `uri` holds no content.
+fn is_empty_extension(uri: str) -> bool {
+    match std.text.ascii_upper_str(uri.trim_matches("{}")) {
+        // Ids of slides, shapes, rows and columns, and of changes to them.
+        "BB962C8B-B14F-4D97-AF65-F5344CB8AC3E" | "D42A27DB-BD31-4B8C-83A1-F6EECF244321" | "FF2B5EF4-FFF2-40B4-BE49-F238E27FC236" => true,
+        "0D108BD9-81ED-4DB2-BD59-A6C34878D82A" | "9D8B030D-6E8A-4147-A177-3AD203B41FA5" | "63B3BB69-23CF-44E3-9099-C40C66FF867C" => true,
+        // The size, effects and vector copy of a picture.
+        "28A0092B-C50C-407E-A947-70E740481C1C" | "BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B" | "96DAC541-7B7A-43D3-8B79-37D633B846F1" => true,
+        // Fills, lines and effects that are switched off, sketched lines, link colours, and marks for decoration.
+        "909E8E84-426E-40DD-AFC4-6F175D3DCCD1" | "91240B29-F687-4F45-9708-019B960494DF" | "AF507438-7753-43E0-B8FC-AC1667EBCBE1" | "53640926-AAD7-44D8-BBD7-CCE9431645EC" => true,
+        "C807C97D-BFC1-408E-A445-0C87EB9F89A2" | "A12FA001-AC4F-418D-AE19-62706E023703" | "C183D7F6-B498-43B3-948B-1728B52AA6E4" | "C572A759-6A51-4108-AA02-DFA0A04FC94B" => true,
+        // Guide lines of the presentation, and the link from a slide to its comments.
+        "EFAFB233-063F-42B5-8137-9DF3F51BA10A" | "2D200454-40CA-4A62-9FC3-DE9A4176ACB9" | "6950BFC3-D8DA-4A85-94F7-54DA5524770B" => true,
+        _ => false,
+    }
+}

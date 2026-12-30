@@ -1,0 +1,50 @@
+namespace solstice.powerpoint
+
+fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read tables in PowerPoint files yet.")? }
+
+/// Reads p:pic. The sound, video and links in it are named on their own.
+fn ReadSlide.read_picture(mut s: ReadSlide) fails { solstice.Fault } {
+    s.name_here("Solstice does not read pictures in PowerPoint files yet.")
+    s.read_inside()?
+}
+
+priv fn graphic_reason(r: solstice.Reader) -> str {
+    let tag = r.tag()
+    if tag.space is .Chart { return "Solstice does not read charts in PowerPoint files yet." }
+    if tag.named(.PowerPoint, "oleObj") { return "Solstice does not read embedded files." }
+    match address_of_space(r) {
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram" | "http://purl.oclc.org/ooxml/drawingml/diagram" => "Solstice does not read diagrams in PowerPoint files yet.",
+        "http://schemas.microsoft.com/office/drawing/2017/model3d" => "Solstice does not read 3D models.",
+        "http://schemas.openxmlformats.org/drawingml/2006/compatibility" => "Solstice does not read VML drawings.",
+        _ => UNKNOWN_REASON,
+    }
+}
+
+/// Reads what a:graphicData holds other than a table, such as c:chart, dgm:relIds or p:oleObj.
+fn ReadSlide.read_graphic(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out(graphic_reason(s.reader))? }
+
+/// Reads a14:m, m:oMath or m:oMathPara, in a paragraph or between paragraphs.
+fn ReadSlide.read_equation(mut s: ReadSlide) fails { solstice.Fault } {
+    s.draft.has_content = true
+    s.leave_out("Solstice does not read equations yet.")?
+}
+
+fn ReadSlide.read_ink(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read ink in PowerPoint files yet.")? }
+
+fn ReadSlide.read_control(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read controls in PowerPoint files yet.")? }
+
+fn ReadSlide.read_media(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read sound and video in PowerPoint files yet.")? }
+
+fn ReadSlide.read_shape_link(mut s: ReadSlide, _: str) fails { solstice.Fault } { s.leave_out("Solstice does not read links on shapes in PowerPoint files yet.")? }
+
+/// Why the part with this root element is not read, or "" when it is no notes or comments.
+fn unread_part(root: solstice.Root) -> str {
+    let is_modern = root.space is .PowerPointComments
+    if !is_modern && !(root.space is .PowerPoint) { return "" }
+    match root.local {
+        "notes" if !is_modern => "Solstice does not read speaker notes in PowerPoint files yet.",
+        "cmLst" => "Solstice does not read comments in PowerPoint files yet.",
+        "cmAuthorLst" | "authorLst" => "Solstice does not read the authors of comments in PowerPoint files yet.",
+        _ => "",
+    }
+}
