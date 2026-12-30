@@ -1,0 +1,26 @@
+namespace solstice.word
+
+const NOTE_REASON: str = "Solstice does not read footnotes and endnotes in Word files yet."
+const COMMENT_REASON: str = "Solstice does not read comments in Word files yet."
+
+struct Notes {}
+
+fn Notes.new(_: solstice.Opened, _: u64) -> Notes fails { solstice.Fault } { Notes {} }
+
+fn Notes.held(_: Notes) -> Vec<solstice.Held> { [] }
+
+/// Reads the mark of a footnote, endnote or comment, or an end of the text that a comment is about.
+fn ReadStory.read_note(mut s: ReadStory) fails { solstice.Fault } {
+    let is_comment = meaning_of(s.reader.tag()) is .CommentMark || s.reader.tag().local == "annotationRef"
+    s.leave_out(if is_comment { COMMENT_REASON } else { NOTE_REASON })?
+}
+
+/// How the part with this root element is read, or None when it holds no notes, comments, headers or footers.
+fn note_part(root: str) -> Option<solstice.PartRole> {
+    match root {
+        "hdr" | "ftr" => .Some(.Named("Solstice does not read headers and footers in Word files yet.")),
+        "footnotes" | "endnotes" => .Some(.Named(NOTE_REASON)),
+        "comments" => .Some(.Named(COMMENT_REASON)),
+        _ => .None,
+    }
+}

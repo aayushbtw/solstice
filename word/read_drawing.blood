@@ -1,0 +1,17 @@
+namespace solstice.word
+
+fn ReadStory.read_drawing(mut s: ReadStory) fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    s.leave_out(if tag.space is .Math {
+        "Solstice does not read equations yet."
+    } else {
+        match tag.local {
+            "sym" => "Solstice does not print symbols that only a font defines yet.",
+            "dropDownList" | "comboBox" | "listItem" => "Solstice does not list the choices of content controls in Word files yet.",
+            "control" | "ffData" | "checkBox" | "textInput" | "ddList" | "listEntry" => "Solstice does not read form fields and controls in Word files yet.",
+            _ => "Solstice does not read pictures, text boxes and other drawings in Word files yet.",
+        }
+    })?
+}
+
+fn ReadStory.read_copy(mut s: ReadStory) fails { solstice.Fault } { s.leave_out("Solstice reads only the first copy of content that the file stores again for older programs.")? }

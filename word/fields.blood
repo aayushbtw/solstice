@@ -1,0 +1,327 @@
+namespace solstice.word
+
+/// The most fields and links around one text that count, from the inside out.
+const MAX_WRAPS: u64 = 8
+
+const CODE_REASON: str = "Solstice prints the name and the stored result of a field, not its whole code."
+
+/// The longest link address and field name that are printed, because they repeat in each paragraph.
+const MAX_LINK_BYTES: u64 = 4_096
+const LONG_REASON: str = "Solstice does not print a link address of more than 4,096 bytes."
+const MAX_NAME_BYTES: u64 = 40
+
+/// The marks of one field as byte offsets of their tags. A field without an end has the `end` 0 and counts as absent.
+struct Field {
+    scope: u64
+    begin: u64
+    separate: Option<u64> = .None
+    end: u64 = 0
+    code: str = ""
+    parent: Option<u64> = .None
+    /// The nearest field whose code holds this one.
+    code_of: Option<u64> = .None
+    in_code: bool = false
+}
+
+fn Field.is_code(f: Field, at: u64) -> bool { if f.separate is .Some(s) { at < s } else { true } }
+
+/// The fields and bookmarks of one part. A later text can ask only for a later place.
+struct FieldMap {
+    fields: Vec<Field> = []
+    bookmarks: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    paragraphs: u64 = 0
+    open: Vec<u64> = []
+    next: u64 = 0
+}
+
+/// The part, or one text box or note, which starts at the offset `at`.
+struct FieldScope { at: u64 = 0, depth: u64 = 0, open: Vec<u64> = [], paragraphs: Vec<u64> = [] }
+
+struct FieldScan { map: FieldMap = FieldMap {}, scopes: Vec<FieldScope> = [FieldScope {}], simple: Vec<u64> = [], deleted: u64 = 0, text: str = "" }
+
+fn FieldScan.top(s: FieldScan) -> Option<u64> {
+    let scope: view FieldScope = s.scopes[s.scopes.len() - 1]
+    if scope.open.is_empty() { .None } else { .Some(scope.open[scope.open.len() - 1]) }
+}
+
+fn FieldScan.mark(mut s: FieldScan, kind: str, at: u64) {
+    let scope = s.scopes.len() - 1
+    let top = s.top()
+    if kind == "begin" {
+        let code_of: Option<u64> = if top is .Some(up) { if s.map.fields[up].separate is .None { top } else { s.map.fields[up].code_of } } else { .None }
+        s.scopes[scope].open.push(s.map.fields.len())
+        s.map.fields.push(Field { scope: s.scopes[scope].at, begin: at, parent: top, code_of })
+        return
+    }
+    let .Some(field) = top else { return }
+    if kind == "separate" && s.map.fields[field].separate is .None { s.map.fields[field].separate = .Some(at) }
+    if kind == "end" {
+        s.map.fields[field].end = at
+        s.scopes[scope].open.truncate(s.scopes[scope].open.len() - 1)
+    }
+}
+
+/// A bookmark between two paragraphs belongs to the next one.
+fn FieldScan.add_bookmark(mut s: FieldScan, name: str) {
+    let scope: view FieldScope = s.scopes[s.scopes.len() - 1]
+    let number = if scope.paragraphs.is_empty() { s.map.paragraphs + 1 } else { scope.paragraphs[scope.paragraphs.len() - 1] }
+    let key = std.text.ascii_lower_str(name)
+    if !s.map.bookmarks.contains(key) { s.map.bookmarks.insert(key, number) }
+}
+
+fn FieldScan.open(mut s: FieldScan, r: solstice.Reader) {
+    let tag = r.tag()
+    let at = r.span().start
+    let meaning = meaning_of(tag)
+    if meaning is .Paragraph {
+        s.map.paragraphs += 1
+        s.scopes[s.scopes.len() - 1].paragraphs.push(s.map.paragraphs)
+    }
+    if meaning is .Scope { s.scopes.push(FieldScope { at, depth: r.depth() }) }
+    if tag.named(.Word, "bookmarkStart") { s.add_bookmark(tag.attr(.Word, "name").to_owned()) }
+    if s.deleted > 0 || r.repeats() { return }
+    match meaning {
+        .Deletion => s.deleted = r.depth(),
+        .Field => s.mark(tag.attr(.Word, "fldCharType"), at),
+        .SimpleField => s.simple.push(at),
+        .Text => s.text = "",
+        .Character => if !r.inside(1, .Word, "tabs") { s.add_code(character_of(tag.local)) },
+        _ => {},
+    }
+}
+
+/// The code of a field is its own text and characters, and the stored text of the fields inside the code.
+fn FieldScan.add_code(mut s: FieldScan, text: str) {
+    let .Some(top) = s.top() else { return }
+    let field = if s.map.fields[top].separate is .None { s.top() } else { s.map.fields[top].code_of }
+    if field is .Some(f) { s.map.fields[f].code.push(text) }
+}
+
+fn FieldScan.read(mut s: FieldScan, r: solstice.Reader, text: str) {
+    if s.deleted > 0 || r.repeats() { return }
+    let meaning = meaning_of(r.tag())
+    if meaning is .Text { s.text.push(text) }
+    if meaning is .Code && s.top() is .Some(top) && s.map.fields[top].separate is .None { s.add_code(text) }
+}
+
+fn FieldScan.add_stored(mut s: FieldScan, r: solstice.Reader) {
+    let .Some(top) = s.top() else { return }
+    let in_simple = !s.simple.is_empty() && s.simple[s.simple.len() - 1] > s.map.fields[top].begin
+    if in_simple || s.map.fields[top].separate is .Some(_) { s.add_code(if r.keeps_space() { s.text.clone() } else { trimmed(s.text) }) }
+}
+
+fn FieldScan.close(mut s: FieldScan, r: solstice.Reader) {
+    let meaning = meaning_of(r.tag())
+    let scope = s.scopes.len() - 1
+    if meaning is .Paragraph { s.scopes[scope].paragraphs.truncate(s.scopes[scope].paragraphs.len() - 1) }
+    if meaning is .Scope { s.scopes.truncate(scope) }
+    if s.deleted > 0 {
+        if r.depth() == s.deleted { s.deleted = 0 }
+        return
+    }
+    if r.repeats() { return }
+    if meaning is .Text { s.add_stored(r) }
+    if meaning is .SimpleField { s.simple.truncate(s.simple.len() - 1) }
+}
+
+fn FieldMap.read(part: str, move data: Vec<u8>) -> FieldMap fails { solstice.Fault } {
+    let scan = FieldScan {}
+    let reader = solstice.Reader.new(part, move data)?
+    while true {
+        match reader.next()? {
+            .End => break,
+            .Open => scan.open(reader),
+            .Close => scan.close(reader),
+            .Text { text } => scan.read(reader, text),
+        }
+    }
+    let map = std.mem.replace(mut scan.map, FieldMap {})
+    map.settle()
+    map
+}
+
+/// Gives each field what it takes from the one around it, which comes first.
+fn FieldMap.settle(mut m: FieldMap) {
+    for i in 0..m.fields.len() {
+        let .Some(up) = m.fields[i].parent else { continue }
+        if m.fields[up].end == 0 {
+            m.fields[i].parent = .None
+        } else {
+            m.fields[i].in_code = m.fields[up].in_code || m.fields[up].is_code(m.fields[i].begin)
+        }
+    }
+}
+
+fn FieldMap.drop_ended(mut m: FieldMap, at: u64) {
+    while !m.open.is_empty() && m.fields[m.open[m.open.len() - 1]].end <= at { m.open.truncate(m.open.len() - 1) }
+}
+
+/// The innermost field around the offset `at` in the text box or note that starts at `scope`.
+fn FieldMap.advance_to(mut m: FieldMap, at: u64, scope: u64) -> Option<u64> {
+    while m.next < m.fields.len() && m.fields[m.next].begin < at {
+        m.drop_ended(m.fields[m.next].begin)
+        m.open.push(m.next)
+        m.next += 1
+    }
+    m.drop_ended(at)
+    if m.open.is_empty() { return .None }
+    let top = m.open[m.open.len() - 1]
+    if m.fields[top].scope == scope { .Some(top) } else { .None }
+}
+
+fn FieldMap.is_code(m: FieldMap, field: Option<u64>, at: u64) -> bool {
+    if field is .Some(f) { m.fields[f].in_code || m.fields[f].is_code(at) } else { false }
+}
+
+/// The name in a field code, such as `PAGE`.
+fn field_name(code: str) -> str {
+    let text = code.trim()
+    if text.starts_with("=") { return "=" }
+    let end = std.text.find_byte_from(text, 0, { b => is_space(b) || b == '"' || b == '\\' }) ?? text.len()
+    std.text.ascii_upper_str(text[..end].clone())
+}
+
+/// Where a link goes. `spot` is a bookmark, or a place in `file`.
+struct Address { file: str = "", spot: str = "" }
+
+/// One argument of a field code that starts at `from`, and the offset after it.
+fn field_argument(code: str, from: u64) -> (str, u64) {
+    let out = std.bytes.Bytes.new()
+    let is_quoted = code.byte(from) == '"'
+    let at = if is_quoted { from + 1 } else { from }
+    while at < code.len() {
+        let b = code.byte(at)
+        if is_quoted && b == '"' {
+            at += 1
+            break
+        }
+        if !is_quoted && is_space(b) { break }
+        if b == '\\' && at + 1 < code.len() && (code.byte(at + 1) == '\\' || code.byte(at + 1) == '"') { at += 1 }
+        out.push_byte(code.byte(at))
+        at += 1
+    }
+    (std.bytes.Bytes.into_str_lossy(move out), at)
+}
+
+fn field_address(code: str) -> Address {
+    let out = Address {}
+    let text = code.trim()
+    let at = "HYPERLINK".len()
+    let switch: u8 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if is_space(b) {
+            at += 1
+            continue
+        }
+        if b == '\\' && at + 1 < text.len() && text.byte(at + 1) != '\\' {
+            switch = std.text.ascii_lower(text.byte(at + 1))
+            at += 1 + std.text.decode_char(text, at + 1).len
+            continue
+        }
+        let (word, end) = field_argument(text, at)
+        at = end
+        match switch {
+            'l' => out.spot = word,
+            'o' | 't' | '*' | '#' | '@' => {},
+            _ => if out.file == "" { out.file = word },
+        }
+        switch = 0
+    }
+    out
+}
+
+/// A field or a link element around text. `to` is the address of a link, and `why` is the reason to name the element.
+struct Wrap { at: u64, code: str = "", to: str = "", why: str, is_printed: bool = false }
+
+/// Whether the address of the link is in the text, so that nothing of its element is left out.
+fn Wrap.is_whole(w: Wrap) -> bool { w.to != "" && w.is_printed }
+
+/// An element that is named unless its field or link is printed whole.
+struct Wrapped { wrap: u64, element: str, characters: u64 }
+
+/// The place of a bookmark, such as `#p33`, or "" when the part does not have it.
+fn ReadStory.bookmark_place(s: ReadStory, name: str) -> str {
+    let key = std.text.ascii_lower_str(name)
+    let number = s.map.bookmarks.get_cloned(key) ?? if key == "_top" { 1 } else { 0 }
+    if number == 0 || s.map.paragraphs == 0 { return "" }
+    "#${s.place(std.num.min(number, s.map.paragraphs)).name()}"
+}
+
+fn ReadStory.link_wrap(s: ReadStory, at: u64, address: Address) -> Wrap {
+    let is_inside = address.file.starts_with("#")
+    let file = if is_inside { "" } else { address.file.clone() }
+    let spot = if is_inside && address.spot == "" { address.file[1..].clone() } else { address.spot.clone() }
+    let to = if spot == "" { file } else if file == "" { s.bookmark_place(spot) } else { "$file#$spot" }
+    if to.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
+    let why = if to != "" { "Solstice printed no text of this link, so its address is missing." } else if spot == "" { "The file does not have the address of this link." } else { "The file does not have the place that this link goes to." }
+    Wrap { at, to, why }
+}
+
+fn ReadStory.code_wrap(s: ReadStory, at: u64, code: str) -> Wrap {
+    let name = field_name(code)
+    if name == "HYPERLINK" { return s.link_wrap(at, field_address(code)) }
+    Wrap { at, code: if name.len() > MAX_NAME_BYTES { "" } else { name }, why: CODE_REASON }
+}
+
+fn ReadStory.element_wrap(s: ReadStory, at: u64) -> Wrap {
+    let tag = s.reader.tag()
+    let id = tag.attr(.DocumentRelationships, "id")
+    let anchor = tag.attr(.Word, "anchor").to_owned()
+    let spot = if anchor == "" { tag.attr(.Word, "docLocation").to_owned() } else { anchor }
+    if id == "" { return s.link_wrap(at, Address { spot }) }
+    if s.targets.get_view(id.to_owned()) is .Some(file) && file.len() > MAX_LINK_BYTES { return Wrap { at, why: LONG_REASON } }
+    if s.targets.get_cloned(id) is .Some(file) { s.link_wrap(at, Address { file, spot }) } else { s.link_wrap(at, Address {}) }
+}
+
+/// The fields and links around the text at `at`, from the outside in. Of the links only the innermost counts.
+fn ReadStory.wraps_at(s: ReadStory, at: u64, field: Option<u64>) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let next = field
+    let left = s.draft.open.len()
+    let has_link = false
+    for _ in 0..MAX_WRAPS {
+        let is_field = next is .Some(f) && (left == 0 || s.wraps[f].at > s.wraps[s.draft.open[left - 1]].at)
+        if !is_field && left == 0 { break }
+        let wrap = if is_field { next ?? 0 } else { s.draft.open[left - 1] }
+        if is_field { next = s.map.fields[wrap].parent } else { left -= 1 }
+        let is_link = s.wraps[wrap].to != ""
+        if s.wraps[wrap].code == "" && !is_link || is_link && has_link { continue }
+        has_link = has_link || is_link
+        found.push(wrap)
+    }
+    found.reverse()
+    found
+}
+
+/// Reads w:instrText. Its own field decides later whether its text is left out. What opens inside is read as anywhere else.
+fn ReadStory.read_code(mut s: ReadStory) fails { solstice.Fault } {
+    let at = s.reader.span().start
+    let element = s.element()
+    let field = s.map.advance_to(at, s.scope)
+    let count = solstice.TextCount.new(true)
+    while true {
+        let event = s.next()?
+        count.add(event)
+        if event is .Close | .End { break }
+        if event is .Open {
+            s.read_inline()?
+            count.add(.Close)
+        }
+    }
+    if field is .Some(f) && s.map.fields[f].is_code(at) {
+        s.wrapped.push(Wrapped { wrap: f, element, characters: count.characters })
+    } else {
+        s.survey.name(s.part, element, count.characters, CODE_REASON)
+    }
+}
+
+/// Reads w:hyperlink or w:fldSimple.
+fn ReadStory.read_wrap(mut s: ReadStory, move wrap: Wrap) fails { solstice.Fault } {
+    let id = s.wraps.len()
+    s.wrapped.push(Wrapped { wrap: id, element: s.element(), characters: 0 })
+    s.wraps.push(wrap)
+    s.draft.open.push(id)
+    s.read_inside()?
+    s.draft.open.truncate(s.draft.open.len() - 1)
+}

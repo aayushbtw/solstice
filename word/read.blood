@@ -1,55 +1,459 @@
 namespace solstice.word
 
-priv fn is_text_part(root: solstice.Root) -> bool {
-    root.space is .Word && match root.local {
-        "document" | "hdr" | "ftr" | "footnotes" | "endnotes" | "comments" => true,
-        _ => false,
+const UNKNOWN_REASON: str = "Solstice does not know this element."
+const PLACE_REASON: str = "Solstice does not read this element in this place."
+const INNER_REASON: str = "Solstice reads only the outer one of two reading aids for the same text."
+const LOOSE_REASON: str = "Solstice does not print text that stands directly in this element."
+
+/// `wraps` are the fields and links around it, from the outside in.
+struct Fragment { wraps: Vec<u64>, inline: solstice.Inline }
+
+/// `vanish` is what the run itself says about hidden text.
+struct RunLook { style: str = "", vanish: Option<bool> = .None, has_text: bool = false }
+
+/// A w:t that `edit` searches, by the offset of its tag. `stretch` counts from 1.
+@derive(Copy)
+struct Searched { at: u64, stretch: u64 }
+
+/// The paragraph that is read. Marks between two paragraphs belong to the next one.
+struct Draft {
+    number: u64 = 0
+    style: str = ""
+    level: Option<u64> = .None
+    is_numbered: bool = false
+    label: str = ""
+    /// The level in its list, from 0.
+    list_level: Option<u64> = .None
+    is_mark_deleted: bool = false
+    is_searched: bool = true
+    /// The stretch of the last text, 0 when `edit` does not search it, and None after a character that has its own element.
+    stretch: Option<u64> = .None
+    in_ruby: bool = false
+    run: RunLook = RunLook {}
+    fragments: Vec<Fragment> = []
+    /// Text that still grows, and what is around it.
+    text: str = ""
+    wraps: Vec<u64> = []
+    looks: Vec<solstice.NamedLook> = []
+    /// The blocks that belong to the paragraph.
+    after: Vec<solstice.Block> = []
+    /// The link elements and simple fields that are open.
+    open: Vec<u64> = []
+}
+
+/// Ends a text that `edit` can find in one piece.
+fn Draft.end_text(mut d: Draft) {
+    if d.text == "" { return }
+    let text = std.mem.take(mut d.text)
+    d.fragments.push(Fragment { wraps: d.wraps.clone(), inline: .Text(text) })
+}
+
+/// The text from the fragment `from` on, without its fields and links.
+fn Draft.words(d: Draft, from: u64) -> str {
+    let out = ""
+    for i in from..d.fragments.len() {
+        if d.fragments[i].inline is .Text(text) { out.push(text) }
+    }
+    out
+}
+
+/// Reads one part from its start to its end. Finished paragraphs wait in `queue`.
+struct ReadStory {
+    part: str
+    section: solstice.Section
+    reader: solstice.Reader
+    styles: Styles
+    targets: std.BTreeMap<str, str>
+    map: FieldMap
+    searched: Vec<Searched>
+    next_searched: u64 = 0
+    /// The first ones are those of `map.fields`.
+    wraps: Vec<Wrap> = []
+    wrapped: Vec<Wrapped> = []
+    /// The offset of the text box or note that is read, or 0.
+    scope: u64 = 0
+    paragraphs: u64 = 0
+    tables: u64 = 0
+    labels: Labels
+    notes: Notes
+    changes: Changes
+    survey: solstice.Survey
+    queue: std.VecDeque<solstice.Passage>
+    draft: Draft = Draft {}
+}
+
+priv fn searched_in(part: str, move data: Vec<u8>) -> Vec<Searched> fails { solstice.Fault } {
+    let stretches = EditStory.read(part, move data)?.stretches
+    let out: Vec<Searched> = []
+    for i in 0..stretches.len() {
+        for piece in stretches[i].pieces { out.push(Searched { at: piece.el.open.start, stretch: i + 1 }) }
+    }
+    out
+}
+
+fn ReadStory.new(file: solstice.Opened, index: u64, section: solstice.Section) -> ReadStory fails { solstice.Fault } {
+    let part = file.package.name(index)
+    let data = file.package.read_xml(index)?
+    let styles = Styles {}
+    if file.package.related(file.main, "styles")? is .Some(name) && file.package.find(name) is .Some(i) { styles = Styles.read(name, file.package.read_xml(i)?)? }
+    let map = FieldMap.read(part, data.clone())?
+    let searched = searched_in(part, data.clone())?
+    let reader = solstice.Reader.new(part, move data)?
+    let targets = file.package.targets(part)?
+    let s = ReadStory {
+        part, section: section.clone(), reader, styles, targets, map, searched,
+        labels: Labels.new(file, index)?,
+        notes: Notes.new(file, index)?,
+        changes: Changes.new(file, index)?,
+        survey: solstice.Survey.new(), queue: std.VecDeque.new(),
+    }
+    for i in 0..s.map.fields.len() { s.wraps.push(s.code_wrap(s.map.fields[i].begin, s.map.fields[i].code)) }
+    s
+}
+
+fn ReadStory.place(s: ReadStory, number: u64) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Paragraph(number) } }
+
+fn ReadStory.element(s: ReadStory) -> str { solstice.qualified(s.reader.tag().prefix, s.reader.tag().local) }
+
+/// Every paragraph counts, as in `check`. Tables in copies for older programs do not.
+fn ReadStory.next(mut s: ReadStory) -> solstice.Event fails { solstice.Fault } {
+    let event = s.reader.next()?
+    if event is .Open {
+        if s.reader.tag().named(.Word, "p") { s.paragraphs += 1 }
+        if s.reader.tag().named(.Word, "tbl") && !s.reader.repeats() { s.tables += 1 }
+    }
+    event
+}
+
+/// Goes to the next element that opens inside the one at `depth`. Returns false when that one ends. Text on the way is named.
+fn ReadStory.next_open(mut s: ReadStory, depth: u64) -> bool fails { solstice.Fault } {
+    let loose = solstice.TextCount.new(!(s.reader.after is .Leave))
+    let holder = ""
+    while true {
+        let event = s.next()?
+        loose.add(event)
+        if event is .Text { .. } {
+            holder = s.element()
+            continue
+        }
+        if loose.characters > 0 {
+            s.survey.name(s.part, holder, loose.characters, LOOSE_REASON)
+            loose.characters = 0
+        }
+        if event is .Open { return true }
+        if event is .End || s.reader.depth() == depth { return false }
+    }
+    false
+}
+
+/// Consumes the current element. Returns the number of characters in it.
+fn ReadStory.skip(mut s: ReadStory) -> u64 fails { solstice.Fault } {
+    let depth = s.reader.depth()
+    let count = solstice.TextCount.new(true)
+    while true {
+        let event = s.next()?
+        count.add(event)
+        if event is .Close && s.reader.depth() == depth { break }
+    }
+    count.characters
+}
+
+fn ReadStory.leave_out(mut s: ReadStory, reason: str) fails { solstice.Fault } {
+    let element = s.element()
+    let characters = s.skip()?
+    s.survey.name(s.part, element, characters, reason)
+}
+
+/// Names the current element, whose text is printed.
+fn ReadStory.name_here(mut s: ReadStory, reason: str) { s.survey.name(s.part, s.element(), 0, reason) }
+
+/// Reads on inside the element at `depth` until the next element between paragraphs is read. Returns false when the one at `depth` ends.
+fn ReadStory.read_block(mut s: ReadStory, depth: u64) -> bool fails { solstice.Fault } {
+    if !s.next_open(depth)? { return false }
+    match meaning_of(s.reader.tag()) {
+        .Body => {},
+        .Paragraph => s.read_paragraph()?,
+        meaning => {
+            let _ = s.enter(meaning)?
+        },
+    }
+    true
+}
+
+/// Reads an element that can stand between paragraphs and in them. Returns true when the caller goes on with what it holds.
+fn ReadStory.enter(mut s: ReadStory, meaning: Meaning) -> bool fails { solstice.Fault } {
+    match meaning {
+        .Through | .Control | .Content => return true,
+        .Insertion => {
+            s.name_insertion()
+            return true
+        },
+        .Branch => {
+            if !s.reader.repeats() { return true }
+            s.read_copy()?
+        },
+        .Deletion => s.read_deletion()?,
+        .CommentMark | .NoteMark => s.read_note()?,
+        .Table => s.read_table()?,
+        .Drawn => s.read_drawing()?,
+        .ControlProperties | .Properties | .Setting | .Numbering | .Look | .Change | .Marker => s.read_property()?,
+        .Subdocument | .Named => s.leave_out(unread_reason(s.reader.tag().local))?,
+        .Unknown => s.leave_out(UNKNOWN_REASON)?,
+        _ => s.leave_out(PLACE_REASON)?,
+    }
+    false
+}
+
+fn ReadStory.read_paragraph(mut s: ReadStory) fails { solstice.Fault } {
+    s.draft.number = s.paragraphs
+    s.read_inside()?
+    s.label_paragraph()
+    let draft = std.mem.replace(mut s.draft, Draft {})
+    draft.end_text()
+    for fragment in draft.fragments {
+        for wrap in fragment.wraps { s.wraps[wrap].is_printed = true }
+    }
+    let level = draft.level ?? s.styles.level(draft.style)
+    let kind: solstice.ParagraphKind = if level < BODY_LEVEL { .Heading(level + 1) } else if draft.list_level is .Some(list_level) { .ListItem(list_level + 1) } else { .Plain }
+    let paragraph = solstice.Paragraph { kind, label: draft.label, content: s.folded(draft.fragments, 0), looks: draft.looks }
+    let block = solstice.Block { at: .Some(s.place(draft.number)), is_searched: draft.is_searched, body: .Paragraph(paragraph) }
+    s.queue.push_back(solstice.Passage { block, after: draft.after })
+}
+
+/// Puts the fragments into their fields and links, from the one at `level` on. Neighbours share them.
+fn ReadStory.folded(s: ReadStory, fragments: [Fragment], level: u64) -> Vec<solstice.Inline> {
+    let out: Vec<solstice.Inline> = []
+    let from: u64 = 0
+    while from < fragments.len() {
+        if fragments[from].wraps.len() == level {
+            out.push(fragments[from].inline.clone())
+            from += 1
+            continue
+        }
+        let wrap = fragments[from].wraps[level]
+        let end = from + 1
+        while end < fragments.len() && fragments[end].wraps.len() > level && fragments[end].wraps[level] == wrap { end += 1 }
+        let inside = s.folded(fragments[from..end], level + 1)
+        out.push(if s.wraps[wrap].to == "" { .Field { code: s.wraps[wrap].code.clone(), inside } } else { .Link { to: s.wraps[wrap].to.clone(), inside } })
+        from = end
+    }
+    out
+}
+
+/// Reads what the current element of a paragraph holds, up to its close tag.
+fn ReadStory.read_inside(mut s: ReadStory) fails { solstice.Fault } {
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_inline()? }
+}
+
+fn ReadStory.read_inline(mut s: ReadStory) fails { solstice.Fault } {
+    let meaning = meaning_of(s.reader.tag())
+    let splits = !(meaning is .Character) && !role_of(s.reader.tag()).can_cross()
+    let at = s.reader.span().start
+    if splits { s.draft.end_text() }
+    match meaning {
+        .Run => s.read_run()?,
+        .Text => s.read_text()?,
+        .Character => s.read_character()?,
+        .Field => s.read_inside()?,
+        .Code => s.read_code()?,
+        .SimpleField => s.read_wrap(s.code_wrap(at, s.reader.tag().attr(.Word, "instr").to_owned()))?,
+        .Link => s.read_wrap(s.element_wrap(at))?,
+        .Ruby => s.read_ruby()?,
+        _ => if s.enter(meaning)? { s.read_inside()? },
+    }
+    if splits { s.draft.end_text() }
+}
+
+fn ReadStory.read_run(mut s: ReadStory) fails { solstice.Fault } {
+    let outer = std.mem.replace(mut s.draft.run, RunLook {})
+    s.read_inside()?
+    s.close_run()
+    s.draft.run = outer
+}
+
+fn trimmed(text: str) -> str { std.text.trim_bytes(text, is_space) }
+
+/// The stretch of the w:t at the offset `at`, or 0 when `edit` does not search it. A later call can ask only for a later place.
+fn ReadStory.stretch_at(mut s: ReadStory, at: u64) -> u64 {
+    while s.next_searched < s.searched.len() && s.searched[s.next_searched].at < at { s.next_searched += 1 }
+    if s.next_searched == s.searched.len() || s.searched[s.next_searched].at > at { return 0 }
+    s.searched[s.next_searched].stretch
+}
+
+fn ReadStory.read_text(mut s: ReadStory) fails { solstice.Fault } {
+    let at = s.reader.span().start
+    let field = s.map.advance_to(at, s.scope)
+    if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
+    let stretch = s.stretch_at(at)
+    let keeps = s.reader.keeps_space()
+    let text = ""
+    while true {
+        match s.next()? {
+            .Text { text: more } => text.push(more),
+            .Open => {
+                keeps = true
+                s.write_text(text, stretch)
+                text = ""
+                s.read_inline()?
+            },
+            .Close | .End => break,
+        }
+    }
+    s.write_text(if keeps { text } else { trimmed(text) }, stretch)
+}
+
+fn ReadStory.write_text(mut s: ReadStory, text: str, stretch: u64) {
+    if text == "" { return }
+    if s.draft.stretch is .Some(last) && last != stretch { s.draft.end_text() }
+    s.draft.stretch = .Some(stretch)
+    if stretch == 0 { s.draft.is_searched = false }
+    s.write(text)
+}
+
+fn ReadStory.read_character(mut s: ReadStory) fails { solstice.Fault } {
+    let at = s.reader.span().start
+    let field = s.map.advance_to(at, s.scope)
+    if s.map.is_code(field, at) { return s.leave_out(CODE_REASON)? }
+    s.write(character_of(s.reader.tag().local))
+    s.draft.stretch = .None
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
+}
+
+fn ReadStory.write(mut s: ReadStory, text: str) {
+    let at = s.reader.span().start
+    let field = s.map.advance_to(at, s.scope)
+    let wraps = s.wraps_at(at, field)
+    if wraps != s.draft.wraps {
+        s.draft.end_text()
+        s.draft.wraps = wraps
+    }
+    s.draft.text.push(text)
+    s.draft.run.has_text = true
+}
+
+/// Reads a w:ruby. Its base is ordinary text, and its reading is a look of that text. One inside another gives only its base.
+fn ReadStory.read_ruby(mut s: ReadStory) fails { solstice.Fault } {
+    let depth = s.reader.depth()
+    let from = s.draft.fragments.len()
+    let is_inner = s.draft.in_ruby
+    s.draft.in_ruby = true
+    let reading = ""
+    while s.next_open(depth)? {
+        if s.reader.tag().named(.Word, "rt") {
+            if is_inner {
+                s.leave_out(INNER_REASON)?
+                continue
+            }
+            let outer = std.mem.replace(mut s.draft, Draft { style: s.draft.style.clone(), in_ruby: true })
+            s.read_inside()?
+            s.draft.end_text()
+            reading.push(s.draft.words(0))
+            outer.is_searched = outer.is_searched && s.draft.is_searched
+            s.draft = outer
+        } else if s.reader.tag().named(.Word, "rubyBase") {
+            s.read_inside()?
+        } else {
+            s.read_property()?
+        }
+    }
+    s.draft.end_text()
+    s.draft.in_ruby = is_inner
+    if reading != "" { s.draft.looks.push(solstice.NamedLook { kind: .Reading, text: s.draft.words(from), with: reading }) }
+}
+
+fn ReadStory.read_property(mut s: ReadStory) fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    match meaning_of(tag) {
+        .Numbering => return s.read_numbering()?,
+        .Look | .Change | .Insertion | .Deletion => return s.read_look()?,
+        .Drawn => return s.read_drawing()?,
+        .Unknown => return s.leave_out(UNKNOWN_REASON)?,
+        .Branch if s.reader.repeats() => return s.read_copy()?,
+        .ControlProperties | .Properties | .Marker | .Branch => {},
+        .Setting => s.keep_setting(),
+        .Character if s.reader.inside(1, .Word, "tabs") => {},
+        _ => return s.leave_out(PLACE_REASON)?,
+    }
+    let depth = s.reader.depth()
+    while s.next_open(depth)? { s.read_property()? }
+}
+
+fn ReadStory.keep_setting(mut s: ReadStory) {
+    let tag = s.reader.tag()
+    let value = tag.attr(.Word, "val").to_owned()
+    let of_paragraph = s.reader.inside(1, .Word, "pPr") && s.reader.inside(2, .Word, "p")
+    match tag.local {
+        "pStyle" if of_paragraph => s.draft.style = value,
+        "outlineLvl" if of_paragraph => s.draft.level = outline_of(value),
+        "rStyle" if s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") => s.draft.run.style = value,
+        _ => {},
     }
 }
 
-priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
+/// What the part left out, once it is read to its end.
+fn ReadStory.finish(move s: ReadStory) -> solstice.Survey {
+    for w in s.wrapped {
+        if !s.wraps[w.wrap].is_whole() { s.survey.name(s.part, w.element, w.characters, s.wraps[w.wrap].why) }
+    }
+    s.survey
+}
+
+/// Gives the paragraphs of the document one after another.
+pub struct Blocks { story: ReadStory }
+
+pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks { story: ReadStory.new(file, file.roots[0].index, .Main)? } }
+
+pub fn Blocks.next(mut b: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } {
+    while b.story.queue.is_empty() {
+        if !b.story.read_block(1)? { return .None }
+    }
+    b.story.queue.pop_front()
+}
+
+priv fn part_role(name: str, root: Option<solstice.Root>, main: u64) -> solstice.PartRole {
     if root is .Some(r) {
-        if is_text_part(r) { return .Named("Solstice does not read the text of Word files yet.") }
-        if r.space is .Word && (r.local == "styles" || r.local == "fonts" || r.local == "webSettings") { return .NoContent }
+        if r.index == main { return .Read }
+        if r.space is .Word {
+            if label_part(r.local) is .Some(role) { return role }
+            if note_part(r.local) is .Some(role) { return role }
+            if r.local == "styles" || r.local == "fonts" || r.local == "webSettings" { return .NoContent }
+        }
     }
     solstice.shared_role(name, root)
 }
 
-/// Paragraphs in copies for older programs count, as in `check`. Tables in them do not.
-priv fn count_blocks(package: solstice.Package, index: u64) -> (u64, u64) fails { solstice.Fault } {
-    let paragraphs: u64 = 0
-    let tables: u64 = 0
+priv fn count_tables(package: solstice.Package, index: u64) -> u64 fails { solstice.Fault } {
+    let count: u64 = 0
     let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
     while true {
         match reader.next()? {
             .End => break,
-            .Open => {
-                if reader.tag().named(.Word, "p") { paragraphs += 1 }
-                if reader.tag().named(.Word, "tbl") && !reader.repeats() { tables += 1 }
-            },
+            .Open => if reader.tag().named(.Word, "tbl") && !reader.repeats() { count += 1 },
             .Close | .Text { .. } => {},
         }
     }
-    (paragraphs, tables)
+    count
 }
-
-priv fn paragraph_place(number: u64) -> solstice.Place { solstice.Place { section: .Main, spot: .Paragraph(number) } }
 
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
-    let survey = solstice.Survey.new()
-    let (last, tables) = count_blocks(file.package, file.roots[0].index)?
+    let main = file.roots[0].index
+    let blocks = Blocks.new(file)?
+    while blocks.next(file)? is .Some(_) {}
+    let last = blocks.story.paragraphs
+    let tables = blocks.story.tables
     for root in file.roots {
-        if is_text_part(root) && root.local != "document" { tables += count_blocks(file.package, root.index)?.1 }
+        if root.index != main && root.space is .Word && note_part(root.local) is .Some(_) { tables += count_tables(file.package, root.index)? }
     }
-    if last > 0 { survey.places.push(solstice.Places { first: paragraph_place(1), last: paragraph_place(last) }) }
+    let places: Vec<solstice.Places> = if last == 0 { [] } else { [solstice.Places { first: blocks.story.place(1), last: blocks.story.place(last) }] }
+    let holds: Vec<solstice.Held> = [solstice.Held { one: "table", many: "tables", count: tables }]
+    holds.append_move(blocks.story.notes.held())
+    holds.append_move(blocks.story.changes.held())
+    let survey = blocks.story.finish()
+    survey.places = places
     survey.extent = if last == 0 { "no paragraphs" } else if last == 1 { "p1" } else { "p1 to p$last" }
-    survey.holds.push(solstice.Held { one: "table", many: "tables", count: tables })
-    survey.name_parts(file, part_role)?
+    survey.holds = holds
+    survey.name_parts(file) { name, root => part_role(name, root, main) }?
     survey
 }
-
-pub struct Blocks {}
-
-pub fn Blocks.new(_: solstice.Opened) -> Blocks fails { solstice.Fault } { Blocks {} }
-
-pub fn Blocks.next(mut _: Blocks, _: solstice.Opened) -> Option<solstice.Passage> fails { solstice.Fault } { .None }
