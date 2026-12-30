@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--json]
 ```
 
-`read` prints the text of Word files and the cells of Excel files. It prints no text or tables of PowerPoint files yet. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text of Word files, the cells of Excel files, and the text of PowerPoint slides. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -50,7 +50,7 @@ Solstice writes its own lines as HTML comments, followed by the text of the file
 See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 ```
 
-The first line says what is shown, such as `all of p1 to p3` for a Word file with text, or `none of 4 slides` when nothing is read yet. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
+The first line says what is shown, such as `all of p1 to p3` for a Word file with text, or that nothing was shown when the file has no blocks. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
 Today, the second line counts only tables in Word files, hidden sheets in Excel files, and hidden slides in PowerPoint files. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
@@ -87,9 +87,9 @@ JSON fields:
 - `schema`, `file`, `exit`: format version (`1`), input path, and exit status.
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them yet. It is `[]` when the file has none or could not be read.
-- `shown`: the places that were shown. It is `[]` when the file has no blocks, as for every PowerPoint file today.
+- `shown`: the places that were shown. It is `[]` when the file has no blocks.
 - `next`: where to continue when output is cut short. It is `""` for now.
-- `blocks`: the blocks printed for the file. For Word, each block has `at` and `type` (`paragraph` or `heading`), plus `level` for headings and `text` when non-empty. A block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text.
+- `blocks`: the blocks printed for the file. For Word, each block has `at` and `type` (`paragraph` or `heading`), plus `level` for headings and `text` when non-empty. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text.
 - `holds`: counts of what the whole file holds (`tables`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, or `unknown_format`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
@@ -129,6 +129,35 @@ In a worksheet, in the list of shared texts, and in the workbook part, `not_chec
 - Reading aids over East Asian text, and any element that Solstice does not know.
 
 Chart sheets, dialog sheets, and macro sheets are named and not printed. Comments, tables, drawings, charts, pivot tables, and styles are parts of their own, and `not_checked` names each part.
+
+### PowerPoint slides
+
+Each slide starts with a comment. Hidden slides are printed and marked, and the section name appears in the comment:
+
+```markdown
+<!-- slide1 -->
+# Low tide <!-- slide1.p8 -->
+- Close the gate <!-- slide1.p1, label "1." -->
+See [the harbour](https://example.com/tide), page 3 <!-- slide1.p2, field slidenum "3" -->
+<!-- slide2, hidden, section "Storage" -->
+```
+
+- `slide3` is the third slide in the presentation, the same slide that `edit --slide 3` changes. A slide that the presentation lists twice is printed once.
+- The title prints first, then the other shapes in file order, with groups opened. Paragraph numbers can be out of order or skip, because every paragraph in the slide XML counts, including paragraphs in tables.
+- List items keep their level. Whether a paragraph has a bullet or a number comes from the slide, its layout, its master, or the presentation.
+- A number such as `1.`, `b)`, or `(iv)` appears as `label` in the comment, because it is not text in the file. Solstice computes Arabic, letter, and roman numbers, and names other kinds under `not_checked`.
+- Links show their address. A link to a slide uses `#slide3`, and an action such as "next slide" uses its `ppaction://` address.
+- Struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a layout or master gives that look.
+- Empty placeholders are left out. Other empty paragraphs are printed.
+- `edit --replace` does not find text across an element named under `not_checked`, such as an equation, or the text of a field. In JSON, a paragraph with text that `edit` does not search has `"edit": false`.
+
+For PowerPoint files, `not_checked` names what Solstice does not print yet:
+
+- Tables, speaker notes, comments, pictures, charts, diagrams, equations, ink, controls, sound, and video.
+- Links and alt text on shapes, links that open on mouse over, and tips of links.
+- Custom shows, slides that the presentation does not list, embedded files, and any element that Solstice does not know.
+
+Text of layouts and masters is named under `not_checked` only when it is outside their placeholders. Placeholder prompts are left out.
 
 ## `edit`
 

@@ -4,12 +4,12 @@ A CLI for creating, reading, editing, and checking Word, Excel, PowerPoint, and 
 
 If you build an agent that needs to make or edit Office docs, you usually end up writing a pile of custom Python scripts around `python-docx`, `openpyxl`, `python-pptx`, and PDF libraries, plus glue code to keep them from breaking existing files. Solstice is meant to replace that with one binary you can drop into the sandbox.
 
-> Early experimental. Building `.docx` files from headings, paragraphs, lists, tables, and images, editing Word and PowerPoint text, setting Excel cell values and formulas, reading Excel cells, `diff`, and `check` on `.docx` files work right now, and the CLI output may still change. Written in Blood, which is pre-alpha and not for production use.
+> Early experimental. Building `.docx` files from headings, paragraphs, lists, tables, and images, reading Word text, Excel cells, and PowerPoint slides, editing Word and PowerPoint text, setting Excel cell values and formulas, `diff`, and `check` on `.docx` files work right now, and the CLI output may still change. Written in Blood, which is pre-alpha and not for production use.
 
 ## What works right now
 
 - `build` creates new `.docx` files from a JSON description with headings, paragraphs, lists, tables, quotes, code blocks, images, tables of contents, inline text styles, themes, headers and footers with page numbers, page breaks, and links and footnotes in paragraphs, quotes, lists, and tables.
-- `read` prints the cells of `.xlsx` and `.xlsm` files as Markdown or JSON, and names what it leaves out.
+- `read` prints the text of Word files, the cells of Excel files, and the text of PowerPoint slides as Markdown or JSON, and names what it leaves out.
 - `edit` replaces text in `.docx`, `.pptx`, and `.pptm` files while keeping surrounding formatting and untouched parts intact, and sets cell values (text, numbers, booleans, dates, blanks) and formulas in `.xlsx` and `.xlsm` files.
 - `diff` compares two `.docx`, `.xlsx`, or `.pptx` files and lists any shapes, charts, pictures, comments, macros, pivot tables, or other parts that got dropped.
 - `check` inspects `.docx` files for broken archives or XML (`opens`) and leftover tracked changes, comments, hidden text, and author names (`leftovers`).
@@ -29,7 +29,7 @@ All commands accept `--json` and exit `0` when clean or done, `1` when problems 
 
 - Open edited files in real Word, Excel, and PowerPoint to confirm that no repair prompt appears ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
 - `build --help` and a check of built files in real Word, followed by `build` for Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
-- `read` for the text and tables of Word, PowerPoint, and PDF files, and for the formulas and comments of Excel files.
+- `read` for the tables, notes, and comments of Word and PowerPoint files, for the formulas and comments of Excel files, and for PDF files.
 - PDF pages, forms, checks, and direct rendering.
 
 The full plan is in the [roadmap](https://github.com/aayushbtw/solstice/issues/15).
