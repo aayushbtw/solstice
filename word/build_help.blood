@@ -195,6 +195,7 @@ const BUILD_HELP: str = """
 
     LIMITS
     IN.json: ${MAX_DESCRIPTION / 1_048_576} MiB, nested ${MAX_NESTING} deep. Images: 67 megapixels each, ${MAX_FILE_BYTES / 1_048_576} MiB together. Links: ${solstice.word.MAX_ADDRESS} characters.
+    Language tags: ${solstice.word.MAX_LANGUAGE} characters.
     The report lists the first $MAX_MISTAKES mistakes and counts the rest.
 
     A GOOD DOCUMENT
@@ -206,12 +207,14 @@ const BUILD_HELP: str = """
     Exit code 0: OUT.docx was written. The report counts its headings, lists, tables and so on. Compare them with
     what you meant to write. It does not count inner lists, contents and page breaks.
     Exit code 1: the description has mistakes, or an image or the result is too large. Nothing was written.
-    Exit code 2: the arguments are wrong, IN.json cannot be read or is not JSON, or OUT.docx cannot be written.
+    Exit code 2: the arguments are wrong, IN.json cannot be read, is not JSON or is over its limits, or OUT.docx
+    cannot be written.
     Each problem has its place, its line, what is wrong and the fix. Fix what the problems name and build again.
     Do not delete content to get past a mistake. Each fix keeps it.
     "not checked" lists what to check yourself: the layout and the fonts, and, if the document has them, the page
     numbers of the contents, web and mail links, alt texts, and data inside the images such as their location.
-    With --json the report is JSON: exit, built (the counts), problems (kind, at, line, message, fix) and not_checked.
+    With --json the report is JSON. It has exit, built (the counts), problems (kind, at, line, message, fix),
+    more_problems (how many are not listed), not_checked and, after a failed build, help.
 
     NOT IN THIS FORMAT
     Underline, and fonts, sizes, colours or spacing for single words or blocks. Merged cells. Blocks inside a cell,
