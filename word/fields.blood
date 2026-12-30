@@ -32,6 +32,8 @@ struct FieldMap {
     paragraphs: u64 = 0
     open: Vec<u64> = []
     next: u64 = 0
+    /// Whether there is a LISTNUM field.
+    numbers_lists: bool = false
 }
 
 /// The part, or one text box or note, which starts at the offset `at`.
@@ -79,6 +81,7 @@ fn FieldScan.open(mut s: FieldScan, r: solstice.Reader) {
     }
     if meaning is .Scope { s.scopes.push(FieldScope { at, depth: r.depth() }) }
     if tag.named(.Word, "bookmarkStart") { s.add_bookmark(tag.attr(.Word, "name").to_owned()) }
+    if meaning is .SimpleField && numbers_lists(tag.attr(.Word, "instr").to_owned()) { s.map.numbers_lists = true }
     if s.deleted > 0 || r.repeats() { return }
     match meaning {
         .Deletion => s.deleted = r.depth(),
@@ -143,6 +146,7 @@ fn FieldMap.read(part: str, move data: Vec<u8>) -> FieldMap fails { solstice.Fau
 /// Gives each field what it takes from the one around it, which comes first.
 fn FieldMap.settle(mut m: FieldMap) {
     for i in 0..m.fields.len() {
+        if numbers_lists(m.fields[i].code) { m.numbers_lists = true }
         let .Some(up) = m.fields[i].parent else { continue }
         if m.fields[up].end == 0 {
             m.fields[i].parent = .None
@@ -180,6 +184,8 @@ fn field_name(code: str) -> str {
     let end = std.text.find_byte_from(text, 0, { b => is_space(b) || b == '"' || b == '\\' }) ?? text.len()
     std.text.ascii_upper_str(text[..end].clone())
 }
+
+priv fn numbers_lists(code: str) -> bool { field_name(code) == "LISTNUM" }
 
 /// Where a link goes. `spot` is a bookmark, or a place in `file`.
 struct Address { file: str = "", spot: str = "" }

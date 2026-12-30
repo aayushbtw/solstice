@@ -17,13 +17,16 @@ struct Grid { rows: u64 = 0, columns: u64 = 0, areas: Vec<solstice.excel.Area> =
 @derive(Copy)
 struct Joined { left: u64, right: u64, down: Merge }
 
-/// A w:val that is a whole number, 0 when it is not one, and `MAX_COLUMN + 1` when it is larger than that.
-priv fn columns_in(tag: solstice.Tag) -> u64 {
-    let text = trimmed(tag.attr(.Word, "val"))
+/// A whole number, or None when the text is not one. One that is too large for a u64 is the largest.
+fn whole_in(value: str) -> Option<u64> {
+    let text = trimmed(value)
     let from: u64 = if text.starts_with("+") { 1 } else { 0 }
-    if text.len() == from || solstice.excel.digits_end(text, from) != text.len() { return 0 }
-    std.num.min(std.num.parse_u64(text[from..]) ?? std.u64.MAX, solstice.excel.MAX_COLUMN + 1)
+    if text.len() == from || solstice.excel.digits_end(text, from) != text.len() { return .None }
+    .Some(std.num.parse_u64(text[from..]) ?? std.u64.MAX)
 }
+
+/// A w:val that is a whole number, 0 when it is not one, and `MAX_COLUMN + 1` when it is larger than that.
+priv fn columns_in(tag: solstice.Tag) -> u64 { std.num.min(whole_in(tag.attr(.Word, "val")) ?? 0, solstice.excel.MAX_COLUMN + 1) }
 
 priv fn merge_in(tag: solstice.Tag) -> Merge { if tag.attr(.Word, "val") == "restart" { .First } else { .Next } }
 
@@ -140,12 +143,19 @@ fn ReadStory.count_bytes(mut s: ReadStory, bytes: u64) fails { solstice.Fault } 
     s.table_bytes = .Some(sum)
 }
 
-/// Whether the current element stands in `local`, also inside the first copy of content that the file stores again.
-fn ReadStory.is_in(s: ReadStory, local: str) -> bool {
-    if s.reader.tag().space is .Compatibility { return false }
+fn ReadStory.is_in(s: ReadStory, local: str) -> bool { stands_in(s.reader, [local.clone()]) }
+
+/// Whether the current element stands in the first of `path`, that one in the second and so on, also inside the first copy of content that the file stores again.
+fn stands_in(reader: solstice.Reader, path: [str]) -> bool {
+    if reader.tag().space is .Compatibility { return false }
     let up: u64 = 1
-    while s.reader.parent(up) is .Some(tag) {
-        if !(tag.space is .Compatibility) { return tag.named(.Word, local) }
+    let found: u64 = 0
+    while reader.parent(up) is .Some(tag) {
+        if !(tag.space is .Compatibility) {
+            if !tag.named(.Word, path[found]) { return false }
+            found += 1
+            if found == path.len() { return true }
+        }
         up += 1
     }
     false
@@ -178,6 +188,7 @@ fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
 fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> ReadCell fails { solstice.Fault } {
     let cell = ReadCell {}
     let outer = std.mem.replace(mut s.queue, std.VecDeque.new())
+    let is_outer_covered = s.is_covered
     let depth = s.reader.depth()
     while s.next_open(depth)? {
         let tag = s.reader.tag()
@@ -185,14 +196,16 @@ fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> Read
             if tag.named(.Word, "gridSpan") { cell.span = std.num.max(columns_in(tag), 1) }
             if tag.named(.Word, "hMerge") { cell.across = merge_in(tag) }
             if tag.named(.Word, "vMerge") { cell.down = merge_in(tag) }
+            s.is_covered = is_outer_covered || cell.across is .Next || cell.down is .Next
             s.read_property()?
         } else if tag.named(.Word, "p") {
             s.read_paragraph()?
-            if s.queue.back() is .Some(last) && last.block.body is .Paragraph(p) { s.count_bytes(bytes_in(p.content))? }
+            if s.queue.back() is .Some(last) && last.block.body is .Paragraph(p) { s.count_bytes(p.label.len() + bytes_in(p.content))? }
         } else if !(tag.named(.Word, "tcPr") && s.is_in("tc")) {
             let _ = s.enter(meaning_of(tag))?
         }
     }
+    s.is_covered = is_outer_covered
     let passages = std.mem.replace(mut s.queue, outer)
     while passages.pop_front() is .Some(passage) {
         cell.blocks.push(passage.block)

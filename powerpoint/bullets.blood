@@ -2,7 +2,7 @@ namespace solstice.powerpoint
 
 const LAST_LEVEL: u64 = 8
 const MAX_START: u64 = 32_767
-const MAX_ROMAN: u64 = 3_999
+pub const MAX_ROMAN: u64 = 3_999
 
 @derive(Eq)
 struct Font { name: str, is_symbol: bool }
@@ -231,7 +231,7 @@ priv fn letters_of(number: u64) -> str {
     name[..name.len() - 1].clone()
 }
 
-priv fn roman_of(number: u64) -> str {
+pub fn roman_of(number: u64) -> str {
     let out = ""
     let left = number
     for (value, word) in [(1_000u64, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {

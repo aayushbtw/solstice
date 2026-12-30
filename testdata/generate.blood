@@ -231,6 +231,7 @@ fn content_type(path: str) -> str {
         "word/people.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml",
         "word/header1.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
         "word/footnotes.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+        "word/numbering.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
         "word/fontTable.xml" => "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
         "word/embeddings/sheet1.xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "xl/workbook.xml" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
@@ -734,6 +735,39 @@ fn tables() -> Vec<Case> {
     ]
 }
 
+fn numbering(inner: str) -> Part { Part { path: "word/numbering.xml", text: "$XML<w:numbering xmlns:w=\"$W\">$inner</w:numbering>" } }
+
+fn list_level(level: u64, kind: str, text: str, props: str) -> str {
+    "<w:lvl w:ilvl=\"$level\"><w:start w:val=\"1\"/><w:numFmt w:val=\"$kind\"/>$props<w:lvlText w:val=\"$text\"/><w:lvlJc w:val=\"left\"/></w:lvl>"
+}
+
+fn list_item(list: u64, level: u64, text: str) -> str { para("<w:numPr><w:ilvl w:val=\"$level\"/><w:numId w:val=\"$list\"/></w:numPr>", run("", text)) }
+
+fn labels() -> Vec<Case> {
+    let definition: fn(u64, str) -> str = { id, inner => "<w:abstractNum w:abstractNumId=\"$id\"><w:multiLevelType w:val=\"multilevel\"/>$inner</w:abstractNum>" }
+    let list: fn(u64, u64, str) -> str = { id, definition, inner => "<w:num w:numId=\"$id\"><w:abstractNumId w:val=\"$definition\"/>$inner</w:num>" }
+    let steps = "${list_level(0, "decimal", "%1.", "")}${list_level(1, "lowerLetter", "%2)", "")}${list_level(2, "bullet", "o", "")}"
+    let clauses = "${list_level(0, "upperRoman", "Article %1", "<w:pStyle w:val=\"Clause\"/>")}${list_level(1, "decimalZero", "%1.%2", "<w:isLgl/>")}${list_level(2, "lowerLetter", "%1.%2(%3)", "")}"
+    let body: Vec<str> = [
+        list_item(1, 0, "Tie the boat"), list_item(1, 1, "Bow line first"), list_item(1, 1, "Then the stern"), list_item(1, 2, "Two turns"), list_item(1, 0, "Lift the anchor"), list_item(1, 1, "Check the chain"),
+        plain("Now the second crew."), list_item(2, 0, "Wash the deck"), list_item(1, 0, "Close the hatch"),
+        styled("Clause", "Harbour rules"), list_item(3, 1, "Slow speed"), list_item(3, 1, "No nets"), list_item(3, 2, "Not even small ones"), styled("Clause", "Fees"), list_item(3, 1, "Pay at noon"),
+        list_item(4, 0, "Counted in words"),
+    ]
+    [
+        Case {
+            check: "read", name: "labels",
+            why: "The lists hold three levels that start again, a list that starts at 5 on a shared definition, headings numbered by a style, legal numbers and one kind of number that is not computed.",
+            parts: [
+                document_rels(rel("rId2", "numbering", "numbering.xml")),
+                numbering("${definition(0, steps)}${definition(1, clauses)}${definition(2, list_level(0, "cardinalText", "%1", ""))}${list(1, 0, "")}${list(2, 0, "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride>")}${list(3, 1, "")}${list(4, 2, "")}"),
+                styles(style("paragraph", "Clause", "${based_on("Heading1")}<w:pPr><w:numPr><w:numId w:val=\"3\"/></w:numPr></w:pPr>")),
+                document(std.text.join(body, "")),
+            ],
+        },
+    ]
+}
+
 pub fn cases() -> Vec<Case> {
     let all = leftovers()
     all.append_move(opens())
@@ -743,6 +777,7 @@ pub fn cases() -> Vec<Case> {
     all.append_move(broken_links())
     all.append_move(font_files())
     all.append_move(tables())
+    all.append_move(labels())
     all
 }
 

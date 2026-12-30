@@ -28,7 +28,7 @@ priv fn look_reason(tag: solstice.Tag) -> str {
     }
 }
 
-priv fn has_symbol_font(tag: solstice.Tag) -> bool {
+fn has_symbol_font(tag: solstice.Tag) -> bool {
     ["ascii", "hAnsi", "eastAsia", "cs"].any({ slot =>
         let font = std.text.ascii_lower_str(tag.attr(.Word, slot).to_owned())
         font == "symbol" || font == "webdings" || font.starts_with("wingdings")
@@ -39,12 +39,16 @@ priv fn has_symbol_font(tag: solstice.Tag) -> bool {
 fn ReadStory.read_look(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
     if tag.local == "vanish" && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "r") { s.draft.run.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
-    if (tag.named(.Word, "del") || tag.named(.Word, "moveFrom")) && s.reader.inside(1, .Word, "rPr") && s.reader.inside(2, .Word, "pPr") && s.reader.inside(3, .Word, "p") { s.draft.is_mark_deleted = true }
+    if tag.local == "vanish" && s.is_of_mark() { s.draft.mark.vanish = .Some(is_on(tag.attr(.Word, "val"))) }
+    if (tag.named(.Word, "del") || tag.named(.Word, "moveFrom")) && s.is_of_mark() { s.draft.is_mark_deleted = true }
     let reason = look_reason(tag)
     if reason != "" { return s.leave_out(reason)? }
     let depth = s.reader.depth()
     while s.next_open(depth)? { s.read_property()? }
 }
+
+/// Whether the current element is a property of the paragraph mark.
+fn ReadStory.is_of_mark(s: ReadStory) -> bool { stands_in(s.reader, ["rPr", "pPr", "p"]) }
 
 fn ReadStory.close_run(mut s: ReadStory) {
     if s.draft.run.has_text && s.draft.run.vanish is .None && s.styles.hide(s.draft.style, s.draft.run.style) { s.name_here(HIDDEN_REASON) }
