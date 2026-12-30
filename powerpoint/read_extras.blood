@@ -1,6 +1,5 @@
 namespace solstice.powerpoint
 
-/// Reads a:tbl.
 fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read tables in PowerPoint files yet.")? }
 
 /// Reads p:pic. The sound, video and links in it are named on their own.
@@ -30,16 +29,12 @@ fn ReadSlide.read_equation(mut s: ReadSlide) fails { solstice.Fault } {
     s.leave_out("Solstice does not read equations yet.")?
 }
 
-/// Reads p:contentPart.
 fn ReadSlide.read_ink(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read ink in PowerPoint files yet.")? }
 
-/// Reads p:controls.
 fn ReadSlide.read_control(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read controls in PowerPoint files yet.")? }
 
-/// Reads an element such as a:audioFile, a:videoFile or p14:media, which links to sound or video.
 fn ReadSlide.read_media(mut s: ReadSlide) fails { solstice.Fault } { s.leave_out("Solstice does not read sound and video in PowerPoint files yet.")? }
 
-/// Reads the a:hlinkClick of a shape, which goes to `to`.
 fn ReadSlide.read_shape_link(mut s: ReadSlide, _: str) fails { solstice.Fault } { s.leave_out("Solstice does not read links on shapes in PowerPoint files yet.")? }
 
 /// Why the part with this root element is not read, or "" when it is no notes or comments.

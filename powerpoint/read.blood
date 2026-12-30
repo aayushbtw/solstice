@@ -5,6 +5,7 @@ const PLACE_REASON: str = "Solstice does not read this element in this place."
 const LOOSE_REASON: str = "Solstice does not print text that stands directly in this element."
 const COPY_REASON: str = "Solstice reads only the first copy of content that the file stores again for older programs."
 const NUMBER_REASON: str = "Solstice does not compute this kind of list number."
+const REPEAT_REASON: str = "The presentation lists this slide more than once. Solstice prints its text at its first place."
 const LIST_REASON: str = "Solstice does not read slides that the presentation does not list."
 
 /// The most bytes of the word before a raised or lowered text.
@@ -33,14 +34,21 @@ struct Deck {
     numbers: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     sections: std.BTreeMap<str, str> = std.BTreeMap.new()
     default_style: ListStyle = ListStyle {}
+    hidden: std.BTreeSet<u64> = std.BTreeSet.new()
+    /// The first part behind each name, as `solstice.same_name` gives it.
+    parts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// The root elements of the parts in the namespace of PowerPoint.
+    roots: std.BTreeMap<u64, str> = std.BTreeMap.new()
     /// The layouts and masters that were read. The first one stands for a part that the file does not have.
     sheets: Vec<SheetStyles> = [SheetStyles {}]
-    sheet_of: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    sheet_of: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    /// The sheets of each layout and its master.
+    layouts: std.BTreeMap<u64, (u64, u64)> = std.BTreeMap.new()
     survey: solstice.Survey = solstice.Survey.new()
 }
 
-/// `to` is where its link goes, and `link` the element that says so. `field` counts the fields of the paragraph from 1.
-struct Run { style: TextStyle = TextStyle {}, to: str = "", link: str = "", field: u64 = 0, has_text: bool = false }
+/// `to` is where its link goes, and `link` the element that says so. `has_linked` is whether text came after that element. `field` counts the fields of the paragraph from 1.
+struct Run { style: TextStyle = TextStyle {}, to: str = "", link: str = "", field: u64 = 0, has_text: bool = false, has_linked: bool = false }
 
 /// Text that `edit` can find in one piece, with its link and its field.
 struct Fragment { to: str, field: u64, text: str }
@@ -58,7 +66,6 @@ struct Draft {
     has_searched: bool = false
     has_field_text: bool = false
     has_stray: bool = false
-    /// The codes of its fields.
     fields: Vec<str> = []
     fragments: Vec<Fragment> = []
     /// Text that still grows.
@@ -68,8 +75,8 @@ struct Draft {
     after: Vec<solstice.Block> = []
 }
 
-/// The shape that is read, with what its text body needs. `below` is what its text takes from the layout, the master or the presentation.
-struct Shape { holder: Option<Holder> = .None, own: ListStyle = ListStyle {}, below: Option<ListStyle> = .None, counts: Counts = Counts {}, has_content: bool = false }
+/// The shape that is read, with what its text body needs. `below` is what its text takes from the layout, the master or the presentation. `empty` has the numbers of its paragraphs without content.
+struct Shape { holder: Option<Holder> = .None, own: ListStyle = ListStyle {}, below: Option<ListStyle> = .None, counts: Counts = Counts {}, has_content: bool = false, empty: Vec<u64> = [] }
 
 fn Shape.is_title(s: Shape) -> bool { if s.holder is .Some(h) { family_of(h.kind) == "title" } else { false } }
 
@@ -79,7 +86,6 @@ struct ReadSlide {
     part: str
     number: u64
     reader: solstice.Reader
-    /// Where each relationship of the slide goes.
     links: std.BTreeMap<str, str>
     layout: u64 = 0
     master: u64 = 0
@@ -88,6 +94,8 @@ struct ReadSlide {
     titles: Vec<solstice.Passage> = []
     others: Vec<solstice.Passage> = []
     shape: Shape = Shape {}
+    /// The numbers of the paragraphs of placeholders without content.
+    dropped: std.BTreeSet<u64> = std.BTreeSet.new()
     draft: Draft = Draft {}
 }
 
@@ -104,6 +112,7 @@ fn Draft.add(mut d: Draft, text: str) {
     }
     d.growing.text.push(text)
     d.run.has_text = true
+    d.run.has_linked = true
     d.has_content = true
 }
 
@@ -153,7 +162,7 @@ fn is_symbol_code(c: u32) -> bool { c >= 0xF000 && c <= 0xF0FF }
 /// Splits a text where a character that only a symbol font has meets another one.
 priv fn add_marks(s: Styled, below: TextStyle, from: u64, mut marks: Vec<Mark>) {
     let style = s.style.or(below)
-    let code_font = if style.symbol is .Some(f) { f.name.clone() } else if style.latin is .Some(f) { f.name.clone() } else { "" }
+    let code_font = if style.symbol is .Some(f) { f.name.clone() } else if style.latin is .Some(f) { f.name.clone() } else { "unknown" }
     let font: Option<str> = if style.latin is .Some(f) && f.is_symbol { .Some(f.name.clone()) } else { .None }
     let start: u64 = 0
     let at: u64 = 0
@@ -178,7 +187,6 @@ priv fn end_of(marks: Vec<Mark>, at: u64, is_same: (Mark, Mark) -> bool) -> u64 
     marks[end - 1].to
 }
 
-/// The word that ends just before the offset `at`.
 priv fn word_before(text: str, at: u64) -> str {
     let word = ""
     for c in text[text.floor_char_boundary(at - std.num.min(at, MAX_BESIDE))..at].trim().chars() {
@@ -216,36 +224,68 @@ priv fn add_look(mut looks: Vec<solstice.NamedLook>, kind: solstice.LookKind, te
     if text.trim() != "" { looks.push(solstice.NamedLook { kind, text: text.trim_matches("\n"), with: with.clone() }) }
 }
 
+/// `Package.find` without a search through all the names.
+priv fn Deck.find(d: Deck, package: solstice.Package, name: str) -> Option<u64> {
+    if package.archive.find(name) is .Some(i) { return .Some(i) }
+    d.parts.get_cloned(solstice.same_name(name))
+}
+
+priv fn Deck.link_tags(d: Deck, package: solstice.Package, part: str) -> Vec<solstice.Tag> fails { solstice.Fault } {
+    let .Some(index) = d.find(package, solstice.rels_of(part)) else { return [] }
+    package.link_tags(index)?
+}
+
 /// Where each relationship of `part` goes: `#slide3`, the name of another part, or the address as written.
-priv fn links_of(deck: Deck, package: solstice.Package, part: str) -> std.BTreeMap<str, str> fails { solstice.Fault } {
-    let out = package.targets(part)?
-    for link in package.relationships(part)? {
-        if package.find(link.target) is .Some(i) {
-            out.insert(link.id.clone(), if deck.numbers.get_cloned(i) is .Some(number) { "#${slide_place(number).name()}" } else { package.name(i) })
-        } else if kind_of(link) != "hyperlink" {
-            out.insert(link.id.clone(), link.target.clone())
+priv fn Deck.links(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>) -> std.BTreeMap<str, str> {
+    let folder = solstice.folder_of(part)
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for tag in tags {
+        let to = tag.attr(.None, "Target").to_owned()
+        if solstice.linked(tag, folder) is .Some(target) {
+            if d.find(package, target) is .Some(i) {
+                to = if d.numbers.get_cloned(i) is .Some(number) { "#${slide_place(number).name()}" } else { package.name(i) }
+            } else if !tag.attr(.None, "Type").ends_with("/hyperlink") {
+                to = target
+            }
         }
+        out.insert(tag.attr(.None, "Id").to_owned(), to)
     }
     out
 }
 
-/// The index of the styles of the layout or master that `part` belongs to, and the name of that part.
-priv fn Deck.sheet(mut d: Deck, package: solstice.Package, part: str, kind: str) -> (u64, str) fails { solstice.Fault } {
-    if part == "" { return (0, "") }
-    let .Some(target) = package.related(part, kind)? else { return (0, "") }
-    let .Some(index) = package.find(target) else { return (0, "") }
-    let name = package.name(index)
-    if d.sheet_of.get_cloned(name) is .Some(known) { return (known, name) }
+/// The part with the root element `root` that a relationship of this kind leads to. `tags` are those of `part`.
+priv fn Deck.sheet_behind(d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>, kind: str, root: str) -> Option<u64> {
+    let folder = solstice.folder_of(part)
+    for tag in tags {
+        if !tag.attr(.None, "Type").ends_with("/relationships/$kind") { continue }
+        if solstice.linked(tag, folder) is .Some(target) && d.find(package, target) is .Some(i) && d.roots.get_cloned(i) == .Some(root.clone()) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Deck.sheet(mut d: Deck, package: solstice.Package, index: u64) -> u64 fails { solstice.Fault } {
+    if d.sheet_of.get_cloned(index) is .Some(known) { return known }
     let sheet = d.sheets.len()
-    d.sheets.push(SheetStyles.read(name, package.read_xml(index)?)?)
-    d.sheet_of.insert(name.clone(), sheet)
-    (sheet, name)
+    d.sheets.push(SheetStyles.read(package.name(index), package.read_xml(index)?)?)
+    d.sheet_of.insert(index, sheet)
+    sheet
+}
+
+/// The sheets of the layout that `part` belongs to and of its master.
+priv fn Deck.layout(mut d: Deck, package: solstice.Package, part: str, tags: Vec<solstice.Tag>) -> (u64, u64) fails { solstice.Fault } {
+    let .Some(index) = d.sheet_behind(package, part, tags, "slideLayout", "sldLayout") else { return (0, 0) }
+    if d.layouts.get_cloned(index) is .Some(known) { return known }
+    let name = package.name(index)
+    let above = d.sheet_behind(package, name, d.link_tags(package, name)?, "slideMaster", "sldMaster")
+    let found = (d.sheet(package, index)?, if above is .Some(i) { d.sheet(package, i)? } else { 0 })
+    d.layouts.insert(index, found)
+    found
 }
 
 fn ReadSlide.new(move deck: Deck, package: solstice.Package, part: str, index: u64, number: u64) -> ReadSlide fails { solstice.Fault } {
-    let (layout, name) = deck.sheet(package, part, "slideLayout")?
-    let (master, _) = deck.sheet(package, name, "slideMaster")?
-    let links = links_of(deck, package, part)?
+    let tags = deck.link_tags(package, part)?
+    let (layout, master) = deck.layout(package, part, tags)?
+    let links = deck.links(package, part, tags)
     let reader = solstice.Reader.new(part, package.read_xml(index)?)?
     let s = ReadSlide { deck, part: part.clone(), number, reader, links, layout, master }
     while !(s.next()? is .Open) {}
@@ -383,16 +423,13 @@ fn ReadSlide.enter(mut s: ReadSlide, meaning: Meaning) fails { solstice.Fault } 
     }
 }
 
-/// Reads a shape. The paragraphs of a placeholder without content are left out.
+/// Reads a shape. The paragraphs of a placeholder without content are left out, but not those of a shape inside it.
 fn ReadSlide.read_shape(mut s: ReadSlide, is_picture: bool) fails { solstice.Fault } {
     let outer = std.mem.replace(mut s.shape, Shape {})
-    let titles = s.titles.len()
-    let others = s.others.len()
     if is_picture { s.read_picture()? } else { s.read_inside()? }
     let shape = std.mem.replace(mut s.shape, outer)
     if shape.holder is .None || shape.has_content { return }
-    s.titles.truncate(titles)
-    s.others.truncate(others)
+    for number in shape.empty { s.dropped.insert(number) }
 }
 
 priv fn is_on(value: str) -> bool { value == "1" || value == "true" }
@@ -409,9 +446,10 @@ fn ReadSlide.read_name(mut s: ReadSlide) fails { solstice.Fault } {
 fn ReadSlide.read_list_style(mut s: ReadSlide) fails { solstice.Fault } {
     let is_default = s.reader.tag().space is .PowerPoint
     let list = ListStyle {}
+    let path = Path {}
     let depth = s.reader.depth()
     while s.next_open(depth)? {
-        list.read(s.reader, depth)
+        if path.enter(s.reader) { list.read(path.names, s.reader.tag()) }
         s.check_look()?
     }
     if is_default { s.deck.default_style = list } else { s.shape.own = list }
@@ -442,6 +480,8 @@ fn ReadSlide.read_paragraph(mut s: ReadSlide) -> solstice.Passage fails { solsti
             if label_of(kind, number) is .Some(label) { paragraph.label = label } else { s.deck.survey.name(s.part, "a:buAutoNum", 0, NUMBER_REASON) }
         }
         if s.shape.is_title() { paragraph.kind = .Heading(1) } else if draft.level > 0 || bullet != .Off { paragraph.kind = .ListItem(draft.level + 1) }
+    } else {
+        s.shape.empty.push(draft.number)
     }
     let block = solstice.Block { at: .Some(s.place(draft.number)), is_searched: draft.is_searched(), body: .Paragraph(paragraph) }
     solstice.Passage { block, after: draft.after }
@@ -461,7 +501,8 @@ fn ReadSlide.read_inline(mut s: ReadSlide) fails { solstice.Fault } {
         .Run => s.read_run(0)?,
         .Break => s.read_run(s.draft.run.field)?,
         .Field => {
-            s.draft.fields.push(s.reader.tag().attr(.None, "type").to_owned())
+            let code = s.reader.tag().attr(.None, "type")
+            s.draft.fields.push(if code == "" { "fld" } else { code.to_owned() })
             s.read_run(s.draft.fields.len())?
         },
         .Text => s.read_text()?,
@@ -473,7 +514,6 @@ fn ReadSlide.read_inline(mut s: ReadSlide) fails { solstice.Fault } {
     if splits { s.draft.end_text() }
 }
 
-/// Reads a:r, a:br or a:fld.
 fn ReadSlide.read_run(mut s: ReadSlide, field: u64) fails { solstice.Fault } {
     let is_break = s.reader.tag().local == "br"
     let is_field = s.reader.tag().local == "fld"
@@ -490,7 +530,7 @@ fn ReadSlide.read_run(mut s: ReadSlide, field: u64) fails { solstice.Fault } {
 }
 
 fn ReadSlide.close_run(mut s: ReadSlide) {
-    if s.draft.run.to != "" && !s.draft.run.has_text { s.deck.survey.name(s.part, s.draft.run.link, 0, "Solstice printed no text of this link, so its address is missing.") }
+    if s.draft.run.to != "" && !s.draft.run.has_linked { s.deck.survey.name(s.part, s.draft.run.link, 0, "Solstice printed no text of this link, so its address is missing.") }
 }
 
 fn ReadSlide.read_text(mut s: ReadSlide) fails { solstice.Fault } {
@@ -517,11 +557,12 @@ fn ReadSlide.read_text(mut s: ReadSlide) fails { solstice.Fault } {
 fn ReadSlide.read_paragraph_properties(mut s: ReadSlide) fails { solstice.Fault } {
     let is_own = !s.reader.inside(1, .Drawing, "fld")
     let own = LevelStyle {}
-    if is_own { s.draft.level = std.num.min(std.num.parse_u64(s.reader.tag().attr(.None, "lvl")) ?? 0, LAST_LEVEL) }
+    if is_own { s.draft.level = std.num.min(std.num.parse_u64(s.reader.tag().attr(.None, "lvl").trim()) ?? 0, LAST_LEVEL) }
+    let path = Path {}
     let depth = s.reader.depth()
     while s.next_open(depth)? {
-        own.read(s.reader, s.reader.depth() - depth)
-        s.check_look()?
+        if path.enter(s.reader) { own.read(path.names, s.reader.tag()) }
+        s.check_property(path)?
     }
     if is_own { s.draft.own = own }
 }
@@ -530,14 +571,18 @@ fn ReadSlide.read_paragraph_properties(mut s: ReadSlide) fails { solstice.Fault 
 fn ReadSlide.read_run_properties(mut s: ReadSlide) fails { solstice.Fault } {
     let has_run = s.reader.inside(1, .Drawing, "r") || s.reader.inside(1, .Drawing, "br") || s.reader.inside(1, .Drawing, "fld")
     let outer = s.draft.run.clone()
+    if !has_run { s.draft.run = Run {} }
     s.draft.run.style.read(s.reader.tag())
+    let path = Path {}
     let depth = s.reader.depth()
     while s.next_open(depth)? {
-        if s.reader.depth() == depth + 1 { s.draft.run.style.read_font(s.reader.tag()) }
-        s.check_look()?
+        if path.enter(s.reader) && path.names.len() == 1 {
+            s.draft.run.style.read_font(s.reader.tag())
+            if path.names[0] == "a:hlinkClick" { s.link_run() }
+        }
+        s.check_property(path)?
     }
     if has_run { return }
-    s.draft.run.has_text = false
     s.close_run()
     s.draft.run = outer
 }
@@ -548,13 +593,17 @@ fn ReadSlide.read_look(mut s: ReadSlide) fails { solstice.Fault } {
     while s.next_open(depth)? { s.check_look()? }
 }
 
+/// The same for an element inside a:pPr or a:rPr. One that stands directly there is named when Solstice does not know it.
+fn ReadSlide.check_property(mut s: ReadSlide, path: Path) fails { solstice.Fault } {
+    if path.names.len() == 1 && meaning_of(s.reader.tag()) is .Unknown { s.enter(.Unknown)? } else { s.check_look()? }
+}
+
 /// Goes on inside the current element when it only describes looks, or else reads or names it.
 fn ReadSlide.check_look(mut s: ReadSlide) fails { solstice.Fault } {
-    let is_property = s.reader.inside(1, .Drawing, "rPr") || s.reader.inside(1, .Drawing, "pPr") || s.reader.inside(1, .Drawing, "endParaRPr")
     match meaning_of(s.reader.tag()) {
         .Look | .Through => {},
         .Branch if !s.reader.repeats() => {},
-        .Unknown if !is_property && is_look_space(s.reader) => {},
+        .Unknown if is_look_space(s.reader) => {},
         meaning => s.enter(meaning)?,
     }
 }
@@ -602,14 +651,18 @@ fn ReadSlide.read_link(mut s: ReadSlide) fails { solstice.Fault } {
     let has_tip = s.reader.tag().attr(.None, "tooltip").trim() != ""
     if has_tip { s.name_here("Solstice does not read the tips of links.") }
     if to is .None { s.name_here("The file does not have the address of this link.") }
-    if to is .Some(address) && address != "" {
-        if s.reader.inside(1, .PowerPoint, "cNvPr") { return s.read_shape_link(address)? }
-        if s.reader.inside(1, .Drawing, "rPr") || s.reader.inside(1, .Drawing, "endParaRPr") {
-            s.draft.run.link = s.element()
-            s.draft.run.to = address
-        }
-    }
+    if to is .Some(address) && address != "" && s.reader.inside(1, .PowerPoint, "cNvPr") { return s.read_shape_link(address)? }
     s.read_look()?
+}
+
+/// Links the text that comes after the current a:hlinkClick in its run.
+fn ReadSlide.link_run(mut s: ReadSlide) {
+    let .Some(to) = s.address() else { return }
+    if to == "" { return }
+    s.close_run()
+    s.draft.run.link = s.element()
+    s.draft.run.to = to
+    s.draft.run.has_linked = false
 }
 
 fn ReadSlide.read_hover_link(mut s: ReadSlide) fails { solstice.Fault } {
@@ -653,7 +706,11 @@ fn ReadSlide.read_sections(mut s: ReadSlide) fails { solstice.Fault } {
 fn Deck.read(file: solstice.Opened) -> Deck fails { solstice.Fault } {
     let deck = Deck { slides: listed_slides(file)? }
     for i in 0..deck.slides.len() {
-        if deck.slides[i] is .Some(index) && !deck.numbers.contains(index) { deck.numbers.insert(index, i + 1) }
+        if deck.slides[i] is .Some(index) { add_first(mut deck.numbers, index, i + 1) }
+    }
+    for i in 0..file.package.len() { add_first(mut deck.parts, solstice.same_name(file.package.name(i)), i) }
+    for root in file.roots {
+        if root.space is .PowerPoint { deck.roots.insert(root.index, root.local.clone()) }
     }
     let s = ReadSlide.new(move deck, file.package, file.main, file.roots[0].index, 0)?
     s.read_inside()?
@@ -661,19 +718,27 @@ fn Deck.read(file: solstice.Opened) -> Deck fails { solstice.Fault } {
     out
 }
 
-/// Reads the slide at this place in the list, or nothing when the file does not have it. What it leaves out is named in the survey of `deck`.
+/// Reads the slide at this place in the list, or nothing when the file does not have it. The first place of a slide comes before its others, which only have its `Slide` block.
+/// What it leaves out is named in the survey of `deck`.
 fn Deck.read_slide(mut d: Deck, package: solstice.Package, number: u64) -> Vec<solstice.Passage> fails { solstice.Fault } {
     let .Some(index) = d.slides[number - 1] else { return [] }
     let section = d.sections.get_cloned(d.ids.get_cloned(number - 1) ?? "") ?? ""
-    let s = ReadSlide.new(std.mem.replace(mut d, Deck {}), package, package.name(index), index, number)?
-    let show = s.reader.tag().attr(.None, "show")
-    let is_hidden = show == "0" || show == "false"
-    s.read_inside()?
-    let ReadSlide { deck, titles, others, .. } = s
-    d = deck
-    let out: Vec<solstice.Passage> = [solstice.Passage { block: solstice.Block { at: .Some(slide_place(number)), body: .Slide { number, is_hidden, section } } }]
-    out.append_move(titles)
-    out.append_move(others)
+    let texts: Vec<solstice.Passage> = []
+    if d.numbers.get_cloned(index) == .Some(number) {
+        let s = ReadSlide.new(std.mem.replace(mut d, Deck {}), package, package.name(index), index, number)?
+        let show = s.reader.tag().attr(.None, "show")
+        if show == "0" || show == "false" { s.deck.hidden.insert(index) }
+        s.read_inside()?
+        let ReadSlide { deck, titles, others, dropped, .. } = s
+        d = deck
+        texts = titles
+        texts.append_move(others)
+        texts.retain { passage => !(passage.block.at is .Some(at) && at.spot is .Paragraph(n) && dropped.contains(n)) }
+    } else {
+        d.survey.name(package.name(index), "", 0, REPEAT_REASON)
+    }
+    let out: Vec<solstice.Passage> = [solstice.Passage { block: solstice.Block { at: .Some(slide_place(number)), body: .Slide { number, is_hidden: d.hidden.contains(index), section } } }]
+    out.append_move(texts)
     out
 }
 
@@ -706,7 +771,7 @@ priv fn sheet_reason(root: solstice.Root) -> str {
 }
 
 /// `read` are the indexes of the parts that are read, or whose text is only that of empty placeholders.
-priv fn part_role(name: str, root: Option<solstice.Root>, read: Vec<u64>) -> solstice.PartRole {
+priv fn part_role(name: str, root: Option<solstice.Root>, read: std.BTreeSet<u64>) -> solstice.PartRole {
     if root is .Some(r) {
         if read.contains(r.index) { return .Read }
         let reason = if is_slide(r) { LIST_REASON } else if sheet_reason(r) != "" { sheet_reason(r) } else { unread_part(r) }
@@ -720,22 +785,15 @@ priv fn is_hidden(passages: Vec<solstice.Passage>) -> bool { !passages.is_empty(
 
 pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault } {
     let deck = Deck.read(file)?
-    let read: Vec<u64> = [file.roots[0].index]
-    let hidden: std.BTreeSet<u64> = std.BTreeSet.new()
+    let read: std.BTreeSet<u64> = std.BTreeSet.new()
+    read.insert(file.roots[0].index)
     let count: u64 = 0
     for i in 0..deck.slides.len() {
-        let .Some(index) = deck.slides[i] else {
-            deck.survey.name(file.main, "", 0, missing_slide(i + 1))
-            continue
-        }
-        if deck.numbers.get_cloned(index) == .Some(i + 1) {
-            read.push(index)
-            if is_hidden(deck.read_slide(file.package, i + 1)?) { hidden.insert(index) }
-        }
-        if hidden.contains(index) { count += 1 }
+        if deck.slides[i] is .Some(index) { read.insert(index) } else { deck.survey.name(file.main, "", 0, missing_slide(i + 1)) }
+        if is_hidden(deck.read_slide(file.package, i + 1)?) { count += 1 }
     }
     for root in file.roots {
-        if sheet_reason(root) != "" && !has_own_text(file.package, root.index)? { read.push(root.index) }
+        if sheet_reason(root) != "" && !has_own_text(file.package, root.index)? { read.insert(root.index) }
     }
     let slides = deck.slides.len()
     let survey = std.mem.replace(mut deck.survey, solstice.Survey.new())

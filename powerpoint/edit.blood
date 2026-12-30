@@ -175,20 +175,24 @@ fn listed_slides(opened: solstice.Opened) -> Vec<Option<u64>> fails { solstice.F
 
 /// Whether a layout or master has text of its own. PowerPoint does not show the text of its placeholders on slides.
 fn has_own_text(package: solstice.Package, index: u64) -> bool fails { solstice.Fault } {
-    let placeholder = false
+    let is_placeholder: Vec<bool> = []
     let reader = solstice.Reader.new(package.name(index), package.read_xml(index)?)?
     while true {
-        match reader.next()? {
+        let event = reader.next()?
+        let last = is_placeholder.len()
+        match event {
             .End => break,
-            .Open => if reader.tag().space is .PowerPoint {
+            .Text { text } => {
+                let is_setting = reader.inside(0, .PowerPoint, "attrName") || reader.inside(0, .Drawing, "tableStyleId")
+                if !(last > 0 && is_placeholder[last - 1]) && !is_setting && text.trim() != "" { return true }
+            },
+            .Open | .Close => if reader.tag().space is .PowerPoint {
                 match reader.tag().local {
-                    "sp" | "graphicFrame" | "pic" | "grpSp" => placeholder = false,
-                    "ph" => placeholder = true,
+                    "sp" | "graphicFrame" | "pic" | "grpSp" | "cxnSp" => if event is .Open { is_placeholder.push(false) } else { is_placeholder.truncate(last - 1) },
+                    "ph" if last > 0 => is_placeholder[last - 1] = true,
                     _ => {},
                 }
             },
-            .Text { text } => if !placeholder && text.trim() != "" && unsearched_text(reader) != "" { return true },
-            .Close => {},
         }
     }
     false

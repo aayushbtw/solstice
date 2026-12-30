@@ -94,7 +94,7 @@ test "a place is the slide that edit changes, also when it is listed twice, miss
     let hidden = solstice.part(SECOND, on_slide(SECOND, sp(p(r("sea")))).text.replace("<p:sld ", "<p:sld show=\"0\" "))
     let data = solstice.pack(deck([listing(["rId3", "gone", "rId7", "rId3"]), on_slide(FIRST, p(r("red"))), hidden]))?.to_bytes()
     let got = read_file(data)?
-    assert got.lines == ["slide1 true", "p1 sea", "slide3 false", "slide3.p1 red", "slide4 true", "slide4.p1 sea"]
+    assert got.lines == ["slide1 true", "p1 sea", "slide3 false", "slide3.p1 red", "slide4 true"]
     std.r#test.assert_eq_str("places", got.survey.places[0].name(), "slide1:slide4")
     std.r#test.assert_eq("hidden", got.survey.holds[0].count, 2)
     assert got.reasons.any({ reason => reason == "Solstice did not find slide 2, which the presentation lists." })
@@ -109,7 +109,8 @@ test "a place is the slide that edit changes, also when it is listed twice, miss
 
 test "what a slide leaves out counts once, also when it is listed twice" {
     let got = read_file(solstice.pack(deck([listing(["rId7", "rId7"]), on_slide(FIRST, p("${r("a")}<n:odd/>"))]))?.to_bytes())?
-    std.r#test.assert_eq_str("named", got.named, "p:sldIdLst 1 0, n:odd 1 0")
+    std.r#test.assert_eq_str("named", got.named, "p:sldIdLst 1 0, n:odd 1 0,  0 0")
+    assert got.lines == ["slide1 false", "p1 a", "slide2 false"] && got.reasons[2] == REPEAT_REASON
 }
 
 test "a slide that is not in the list is named" {
@@ -157,16 +158,25 @@ test "placeholders without content are left out, and other empty paragraphs are 
     ])?
 }
 
+/// A placeholder with `inner` after its text body.
+priv fn around(body: str, inner: str) -> str { holder("idx=\"1\"", body).replace("</p:sp>", "$inner</p:sp>") }
+
+test "a shape inside a placeholder without content stays" {
+    assert_reads([
+        (around(p(""), sp("${p("")}${p(r("a"))}")), "p2 \np3 a", ""), (around(p(""), holder("type=\"title\"", p(r("a")))), "p2 h1 a", ""), (around(p(""), around(p(""), sp(p(r("a"))))), "p3 a", ""),
+        (around(p(""), holder("idx=\"2\"", p(""))), "", ""), (around(p(r("a")), holder("idx=\"2\"", p(""))), "p1 a", ""),
+    ])?
+}
+
 test "levels and bullets make list items, and a title stays a heading" {
     let mark = "><a:buChar char=\"•\"/>"
-    let body = std.text.join([item(mark, "a"), item("lvl=\"2\">", "b"), item("lvl=\"0\">", "c"), item("lvl=\"1\"><a:buNone/>", "d"), item("><a:buBlip/>", "e"), item("lvl=\"99\">", "f"), item("lvl=\"x\">", "g"), p("<a:pPr lvl=\"1\"><a:buChar/></a:pPr>")], "")
+    let body = std.text.join([item(mark, "a"), item("lvl=\"2\">", "b"), item("lvl=\"0\">", "c"), item("lvl=\"1\"><a:buNone/>", "d"), item("><a:buBlip/>", "e"), item("lvl=\" 8 \">", "f"), item("lvl=\"x\">", "g"), p("<a:pPr lvl=\"1\"><a:buChar/></a:pPr>")], "")
     assert_reads([
         (sp(body), "p1 -1 a\np2 -3 b\np3 c\np4 -2 d\np5 -1 e\np6 -9 f\np7 g\np8 ", ""),
         (holder("type=\"title\"", item("><a:buAutoNum type=\"arabicPeriod\"/>", "a")), "p1 h1 \"1.\" a", ""),
     ])?
 }
 
-/// A list style with this property at a level.
 priv fn list(level: u64, property: str) -> str { "<a:lvl${level}pPr>$property</a:lvl${level}pPr>" }
 
 priv fn list_style(level: u64, property: str) -> str { "<a:lstStyle>${list(level, property)}</a:lstStyle>" }
@@ -206,13 +216,110 @@ test "numbers count on at their level until something ends the count" {
     for (body, labels) in [
         ("${one("a")}${one("b")}", "1. 2."), ("${one("a")}$gap${p("")}${one("b")}", "1. 2."), ("${one("a")}${p(r("x"))}${one("b")}", "1. 1."), ("${one("a")}${item("><a:buChar/>", "x")}${one("b")}", "1. 1."),
         ("${one("a")}$deep$deep${one("b")}$deep", "1. a) b) 2. a)"), ("${one("a")}${item("lvl=\"1\">", "x")}${one("b")}", "1. 2."), ("$deep${p(r("x"))}$deep", "a) a)"),
-        ("${at("5")}${at("5")}${at("3")}${one("b")}", "5. 6. 3. 1."), ("${at("0")}${at("x")}", "1. 2."), ("${one("a")}${item("><a:buAutoNum type=\"arabicParenR\"/>", "b")}", "1. 1)"),
+        ("${at("5")}${at("5")}${at("3")}${one("b")}", "5. 6. 3. 1."), ("${at("0")}${at("x")}", "1. 2."), (at(" 4 "), "4."), ("${one("a")}${item("><a:buAutoNum type=\"arabicParenR\"/>", "b")}", "1. 1)"),
         ("${one("a")}${p("<a:pPr><a:buAutoNum type=\"arabicPeriod\"/></a:pPr><a14:m/>")}${one("b")}", "1. 2. 3."),
     ] {
         let got = read_tree(sp(body))?
         std.r#test.assert_eq_str(body, std.text.join([q.label.clone() for q in paragraphs_of(got) if q.label != ""], " "), labels)
     }
     assert_reads([("${sp(one("a"))}${sp(one("b"))}", "p1 -1 \"1.\" a\np2 -1 \"1.\" b", "")])?
+}
+
+test "a list style counts only for the shape whose own text has it" {
+    let numbers = list_style(1, "<a:buAutoNum type=\"arabicPeriod\"/>")
+    let body = holder("type=\"body\" idx=\"1\"", "")
+    let other = holder("type=\"ftr\" idx=\"2\"", "")
+    for (label, shapes, want) in [
+        ("table", "${table("$numbers<a:p/>")}$body", "p1 a"), ("connector", "<p:cxnSp><p:txBody>$numbers</p:txBody></p:cxnSp>$body", "p1 a"), ("table inside", body.replace("</p:sp>", "${table(numbers)}</p:sp>"), "p1 a"),
+        ("own", holder("type=\"body\" idx=\"1\"", numbers), "p1 -1 \"1.\" a"), ("own copy", holder("type=\"body\" idx=\"1\"", copies(numbers, "")), "p1 -1 \"1.\" a"),
+        ("own around another", holder("type=\"body\" idx=\"1\"", numbers).replace("</p:sp>", "$other</p:sp>"), "p1 -1 \"1.\" a"), ("inside another", other.replace("</p:sp>", "${sp(numbers)}</p:sp>$body"), "p1 a"),
+    ] {
+        for setup in [Setup { layout: shapes.clone() }, Setup { master: tree(shapes) }] {
+            std.r#test.assert_eq_str(label, std.text.join(read_with(tree(holder("type=\"body\" idx=\"1\"", p(r("a")))), setup)?.lines, "\n"), want)
+        }
+    }
+}
+
+test "the first placeholder with a number or a type counts" {
+    let off = list_style(1, "<a:buNone/>")
+    let mark = list_style(1, "<a:buChar/>")
+    for kind in ["type=\"body\" idx=\"1\"", "type=\"body\" idx=\"9\""] {
+        let setup = Setup { layout: "${holder("type=\"body\" idx=\"1\"", mark)}${holder("type=\"body\" idx=\"1\"", off)}" }
+        assert read_with(tree(holder(kind, p(r("a")))), setup)?.lines == ["p1 -1 a"]
+    }
+}
+
+test "properties in the first copy count as if they stood there without it" {
+    let more: fn(str, str) -> str = { first, second => copies(copies(first, second), second) }
+    let mark = "<a:buChar/>"
+    assert_reads([
+        (sp(p("<a:pPr>${more(mark, "<a:buNone/>")}</a:pPr>${r("a")}")), "p1 -1 a", ""), (sp("${list_style(1, more(mark, "<a:buNone/>"))}${p(r("a"))}"), "p1 -1 a", ""),
+        (sp("<a:lstStyle>${more(list(1, mark), list(1, "<a:buNone/>"))}</a:lstStyle>${p(r("a"))}"), "p1 -1 a", ""),
+        (sp(p(run_with("<a:rPr>${more("<a:odd/>", "")}</a:rPr>", "a"))), "p1 a", "a:odd 1 0"), (sp(p("<a:pPr>${more("<a:odd/>", "")}</a:pPr>${r("a")}")), "p1 a", "a:odd 1 0"),
+    ])?
+    let link = read_with(tree(sp(p("${run_with("<a:rPr>${more("<a:hlinkClick r:id=\"web\"/>", "<a:hlinkClick r:id=\"l\"/>")}</a:rPr>", "a")}${r("b")}"))), Setup {})?
+    assert link.lines == ["p1 [a](https://example.com/tide%20x)b"] && link.named == ""
+    let font = more("<a:latin typeface=\"Symbol\"/>", "<a:latin typeface=\"Arial\"/>")
+    let struck = more("<a:defRPr strike=\"sngStrike\">$font</a:defRPr>", "<a:defRPr/>")
+    for (body, want) in [(p(run_with("<a:rPr>$font</a:rPr>", "a")), "font a/Symbol"), (p("<a:pPr>$struck</a:pPr>${r("a")}"), "struck a/, font a/Symbol"), ("${list_style(1, struck)}${p(r("a"))}", "struck a/, font a/Symbol")] {
+        std.r#test.assert_eq_str(body, looks_in(read_tree(sp(body))?), want)
+    }
+    assert looks_in(read_with(tree(holder("type=\"body\"", p(r("a")))), Setup { layout: holder("type=\"body\"", list_style(1, struck)), master: "" })?) == "struck a/, font a/Symbol"
+}
+
+test "a layout or master link to another kind of part counts as none" {
+    let slide = tree(holder("type=\"body\"", p(r("a"))))
+    let mark = "<p:txStyles><p:bodyStyle>${list(1, "<a:buChar/>")}</p:bodyStyle></p:txStyles>"
+    let setup = Setup { layout: holder("type=\"body\"", list_style(1, "<a:buChar/>")), master: mark, parts: [solstice.part("ppt/media/boat.png", "no XML")] }
+    for (rels, kind, targets) in [("ppt/slides/_rels/slide2.xml.rels", "slideLayout", ["slide1.xml", "../master.xml", "../media/boat.png", "gone.xml"]), ("ppt/_rels/layout.xml.rels", "slideMaster", ["layout.xml", "slides/slide1.xml", "media/boat.png", "gone.xml"])] {
+        for target in targets {
+            let parts = slide_parts(slide, setup)
+            for part in mut parts {
+                if part.path == rels { part.text = solstice.links(rels, solstice.link("x", kind, target)).text }
+                if kind == "slideMaster" && part.path == "ppt/layout.xml" { part.text = root_of("sldLayout", tree("")) }
+            }
+            std.r#test.assert_msg(read_file(solstice.pack(parts)?.to_bytes())?.lines.contains("p1 a"), "$kind $target")
+        }
+    }
+}
+
+priv fn many(count: u64, make: u64 -> str) -> str { std.text.join([make(i) for i in 0..count], "") }
+
+@timeout(ms: 5000)
+test "a layout with many links is read once for all its slides" {
+    let web = many(20_000) { i => "<Relationship Id=\"w$i\" Type=\"${solstice.REL}/hyperlink\" Target=\"x\" TargetMode=\"External\"/>" }
+    let parts: Vec<solstice.testdata.Part> = [solstice.links("ppt/_rels/layout.xml.rels", "$web${solstice.link("m", "slideMaster", "master.xml")}"), listing(["s$i" for i in 0..600u64]), solstice.links("ppt/_rels/presentation.xml.rels", many(600) { i => solstice.link("s$i", "slide", "slides/more$i.xml") })]
+    for i in 0..600u64 {
+        parts.push(solstice.part("ppt/slides/more$i.xml", root_of("sld", tree(holder("type=\"body\"", p(r("a")))))))
+        parts.push(solstice.links("ppt/slides/_rels/more$i.xml.rels", solstice.link("l", "slideLayout", "../layout.xml")))
+    }
+    let got = read_file(slide_file("", Setup { master: "<p:txStyles><p:bodyStyle>${list(1, "<a:buChar/>")}</p:bodyStyle></p:txStyles>", parts })?)?
+    std.r#test.assert_eq("lines", got.lines.len(), 1_200)
+    assert got.lines[1_199] == "slide600.p1 -1 a"
+}
+
+priv fn footers(from: u64) -> str { many(30_000) { i => "<p:sp><p:ph type=\"ftr\" idx=\"${from + i}\"/>${p(r("a"))}</p:sp>" } }
+
+@timeout(ms: 5000)
+test "many placeholders find theirs in the layout" {
+    let layout = "${footers(0)}${holder("type=\"body\" idx=\"59999\"", list_style(1, "<a:buChar/>"))}"
+    let got = read_file(solstice.zipped(slide_parts(tree(footers(30_000)), Setup { layout }))?)?
+    assert got.lines.len() == 30_002 && got.lines[30_000] == "p30000 -1 a"
+}
+
+@timeout(ms: 5000)
+test "many links to missing parts do not each search the package" {
+    let parts = [solstice.part("ppt/more$i.bin", "") for i in 0..4_000u64]
+    let links = many(40_000) { i => solstice.link("g$i", "slide", "gone$i.xml") }
+    let got = read_with(tree(sp(p(linked("r:id=\"g39999\"", "a")))), Setup { links, parts })?
+    assert got.lines == ["p1 [a](ppt/slides/gone39999.xml)"]
+}
+
+test "a link finds the part with exactly its name before one that only counts as the same" {
+    let links = "${solstice.link("a", "slide", "../Tide.bin")}${solstice.link("b", "slide", "../%74ide.bin")}${solstice.link("c", "slide", "../TIDE.BIN")}"
+    let setup = Setup { links, parts: [solstice.part("ppt/tide.bin", ""), solstice.part("ppt/tidy.bin", "")] }
+    let got = read_with(tree(sp(p("${linked("r:id=\"a\"", "a")}${r(" ")}${linked("r:id=\"b\"", "b")}${r(" ")}${linked("r:id=\"c\"", "c")}"))), setup)?
+    assert got.lines == ["p1 [a](ppt/tide.bin) [b](ppt/tide.bin) [c](ppt/tide.bin)"]
 }
 
 priv fn paragraphs_of(got: ReadResult) -> Vec<solstice.Paragraph> {
@@ -251,7 +358,7 @@ test "text that edit does not search is printed and marked" {
     assert_reads([
         (sp(p("${r("a")}<a:t>b</a:t>${r("c")}")), "p1 a|b|c (not searched)", ""), (sp(p("<a:r><a:t>a<n:odd/>b</a:t></a:r>")), "p1 a|b (not searched)", "n:odd 1 0"), (sp(p("<a:r>${copies("<a:t>a</a:t>", "")}</a:r>")), "p1 a (not searched)", ""),
         (sp(p("<a:fld type=\"slidenum\"><a:rPr/><a:pPr lvl=\"3\"/><a:t>4</a:t></a:fld>")), "p1 {slidenum 4} (not searched)", ""),
-        (sp(p("${r("a")}<a:fld type=\"slidenum\"><a:t>4</a:t></a:fld>${r("b")}")), "p1 a{slidenum 4}b", ""), (sp(p("<a:fld><a:t>4</a:t></a:fld><a:br/>")), "p1 { 4}\n (not searched)", ""),
+        (sp(p("${r("a")}<a:fld type=\"slidenum\"><a:t>4</a:t></a:fld>${r("b")}")), "p1 a{slidenum 4}b", ""), (sp(p("<a:fld><a:t>4</a:t></a:fld><a:br/>")), "p1 {fld 4}\n (not searched)", ""),
         (sp(p("<a:fld type=\"x\"><a:t>1</a:t></a:fld><a:fld type=\"x\"><a:t>2</a:t></a:fld>")), "p1 {x 1}{x 2} (not searched)", ""),
     ])?
 }
@@ -268,6 +375,8 @@ test "links go to an address, a slide, a part or an action" {
         ("${linked("r:id=\"web\"", "a")}${linked("r:id=\"web\"", "b")}${linked("r:id=\"s\"", "c")}${r("d")}", "[ab](https://example.com/tide%20x)[c](#slide2)d", ""),
         ("${linked("r:id=\"s\"", "a")}<a:br><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr></a:br>${linked("r:id=\"s\"", "b")}", "[a\nb](#slide2)", ""), ("${linked("r:id=\"s\"", "a")}<n:odd/>${linked("r:id=\"s\"", "b")}", "[a|b](#slide2)", "n:odd 1 0"),
         ("<a:fld type=\"x\"><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr><a:t>1</a:t></a:fld>${linked("r:id=\"s\"", "b")}", "[{x 1}b](#slide2)", ""),
+        ("<a:r><a:t>a</a:t><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr></a:r>", "a", "a:hlinkClick 1 0"), ("<a:r><a:rPr><a:hlinkClick r:id=\"s\"/><a:hlinkClick r:id=\"web\"/></a:rPr><a:t>a</a:t></a:r>", "[a](https://example.com/tide%20x)", "a:hlinkClick 1 0"),
+        ("<a:fld type=\"x\"><a:t>1</a:t><a:rPr><a:hlinkClick r:id=\"s\"/></a:rPr></a:fld>", "{x 1} (not searched)", "a:hlinkClick 1 0"),
         (linked("r:id=\"s\" tooltip=\"see\"", "a"), "[a](#slide2)", "a:hlinkClick 1 0"),
         (run_with("<a:rPr><a:hlinkMouseOver r:id=\"s\"/></a:rPr>", "a"), "a", "a:hlinkMouseOver 1 0"), (run_with("<a:rPr><a:hlinkMouseOver r:id=\"\"/></a:rPr>", "a"), "a", ""),
     ]
@@ -291,7 +400,7 @@ test "looks that change the meaning are named with their text" {
         ("${r("an area of 10")}${up("7")}${r(" m")}", "raised 7/10"), ("${r("H")}${look("baseline=\"-25%\">", "2")}${r("O")}", "lowered 2/H"), ("${up("1")}${r(" See below")}", "raised 1/"), ("${r("a ")}${up("1")}", "raised 1/a"),
         ("${up("a")}${look("baseline=\"25000\">", "b")}", ""), ("${up("a")}${r(" ")}", ""), ("${r("x")}${up("2")}${look("baseline=\"-1\">", "3")}", "raised 2/x, lowered 3/x2"), (look("baseline=\"0\">", "a"), ""),
         ("${r("a")}${look("><a:latin typeface=\"Wingdings 2\"/>", "b")}", "font b/Wingdings 2"), (look("><a:latin typeface=\"Odd\" charset=\"2\"/>", "b"), "font b/Odd"), (look("><a:latin typeface=\"Arial\"/><a:sym typeface=\"Wingdings\"/>", "b"), ""),
-        (look("><a:latin typeface=\"Arial\"/><a:sym typeface=\"Wingdings\"/>", "a\u{F0E0}\u{F0FF}b"), "font \u{F0E0}\u{F0FF}/Wingdings"), (look("><a:latin typeface=\"Tide\"/>", "\u{F000}"), "font \u{F000}/Tide"), (r("\u{F041}"), "font \u{F041}/"),
+        (look("><a:latin typeface=\"Arial\"/><a:sym typeface=\"Wingdings\"/>", "a\u{F0E0}\u{F0FF}b"), "font \u{F0E0}\u{F0FF}/Wingdings"), (look("><a:latin typeface=\"Tide\"/>", "\u{F000}"), "font \u{F000}/Tide"), (r("\u{F041}"), "font \u{F041}/unknown"),
         (look("strike=\"sngStrike\">", " "), ""), ("${r("a")}<a:fld type=\"x\"><a:rPr strike=\"sngStrike\"/><a:t>4</a:t></a:fld>", "struck 4/"),
     ] {
         std.r#test.assert_eq_str(inner, looks_in(read_tree(sp(p(inner)))?), want)
@@ -391,7 +500,10 @@ test "layouts and masters are named only when they have text of their own" {
     let own = "${holder("type=\"body\"", p(r("Click here")))}${sp(p(r("red")))}"
     let prompt = holder("type=\"body\"", p(r("Click here")))
     for (root, words) in [("sldLayout", "slide layouts"), ("sldMaster", "slide masters"), ("notesMaster", "notes master"), ("handoutMaster", "handout master")] {
-        for (shapes, count) in [(own.clone(), 1u64), (prompt.clone(), 0)] {
+        for (shapes, count) in [
+            (own.clone(), 1u64), (prompt.clone(), 0), ("$prompt<n:note>sea</n:note>", 1), (sp(p("<a:r><n:t>sea</n:t></a:r>")), 1), ("$prompt<p:cxnSp><p:txBody>${p(r("sea"))}</p:txBody></p:cxnSp>", 1),
+            (prompt.replace("</p:sp>", "${sp(p(r("sea")))}</p:sp>"), 1), (prompt.replace("</p:sp>", "${sp("")}${p(r("Click"))}</p:sp>"), 0), ("$prompt<a:tableStyleId>{1}</a:tableStyleId><p:attrName>r</p:attrName><n:note> </n:note>", 0),
+        ] {
             let got = read_with("", Setup { parts: [solstice.part("ppt/more.xml", root_of(root, tree(shapes)))] })?
             let found = [u.reason.clone() for u in got.survey.not_checked if u.part == "ppt/more.xml"]
             std.r#test.assert_eq(root, found.len(), count)

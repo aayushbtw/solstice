@@ -18,6 +18,22 @@ enum Shift { Level, Raised, Lowered }
 @derive(Eq)
 enum Bullet { Off, Mark, Number { kind: str, start: u64 } }
 
+/// The names of the elements that are open inside one element. mc:AlternateContent and its branches are left out, so its first copy counts as if it stood there itself.
+struct Path { names: Vec<str> = [], depths: Vec<u64> = [] }
+
+/// Adds the element that just opened. Returns false when it is left out.
+fn Path.enter(mut p: Path, r: solstice.Reader) -> bool {
+    let count = p.names.len()
+    while count > 0 && p.depths[count - 1] >= r.depth() { count -= 1 }
+    p.names.truncate(count)
+    p.depths.truncate(count)
+    let tag = r.tag()
+    if tag.space is .Compatibility { return false }
+    p.names.push(match tag.space { .PowerPoint => "p:${tag.local}", .Drawing => "a:${tag.local}", _ => "" })
+    p.depths.push(r.depth())
+    true
+}
+
 struct LevelStyle { bullet: Option<Bullet> = .None, text: TextStyle = TextStyle {} }
 
 /// The style of each level that the file describes. The first one is that of `lvl="0"`.
@@ -61,16 +77,15 @@ fn TextStyle.or(t: TextStyle, below: TextStyle) -> TextStyle {
     }
 }
 
-/// Reads the current element, which is `up` levels below a:pPr or an element such as a:lvl1pPr.
-fn LevelStyle.read(mut l: LevelStyle, r: solstice.Reader, up: u64) {
-    let tag = r.tag()
-    if up == 2 && r.inside(1, .Drawing, "defRPr") { l.text.read_font(tag) }
-    if up != 1 || !(tag.space is .Drawing) { return }
-    match tag.local {
-        "buNone" => l.bullet = .Some(.Off),
-        "buChar" | "buBlip" => l.bullet = .Some(.Mark),
-        "buAutoNum" => l.bullet = .Some(.Number { kind: tag.attr(.None, "type").to_owned(), start: std.num.clamp(std.num.parse_u64(tag.attr(.None, "startAt")) ?? 1, 1, MAX_START) }),
-        "defRPr" => l.text.read(tag),
+/// Reads an element inside a:pPr or an element such as a:lvl1pPr. `names` is the path to it from there.
+fn LevelStyle.read(mut l: LevelStyle, names: [str], tag: solstice.Tag) {
+    if names.len() == 2 && names[0] == "a:defRPr" { l.text.read_font(tag) }
+    if names.len() != 1 { return }
+    match names[0] {
+        "a:buNone" => l.bullet = .Some(.Off),
+        "a:buChar" | "a:buBlip" => l.bullet = .Some(.Mark),
+        "a:buAutoNum" => l.bullet = .Some(.Number { kind: tag.attr(.None, "type").to_owned(), start: std.num.clamp(std.num.parse_u64(tag.attr(.None, "startAt").trim()) ?? 1, 1, MAX_START) }),
+        "a:defRPr" => l.text.read(tag),
         _ => {},
     }
 }
@@ -79,16 +94,14 @@ fn LevelStyle.or(l: LevelStyle, below: LevelStyle) -> LevelStyle {
     LevelStyle { bullet: if l.bullet is .None { below.bullet.clone() } else { l.bullet.clone() }, text: l.text.or(below.text) }
 }
 
-/// Reads the current element, which is below the list style that opened at `depth`.
-fn ListStyle.read(mut s: ListStyle, r: solstice.Reader, depth: u64) {
-    let up = r.depth() - depth - 1
-    let .Some(tag) = r.parent(up) else { return }
-    if !(tag.space is .Drawing) || !tag.local.starts_with("lvl") || !tag.local.ends_with("pPr") || tag.local.len() != 7 { return }
-    let digit = tag.local.byte(3)
+/// Reads an element inside a list style. `names` is the path to it from there.
+fn ListStyle.read(mut s: ListStyle, names: [str], tag: solstice.Tag) {
+    if names.len() < 2 || names[0].len() != 9 || !names[0].starts_with("a:lvl") || !names[0].ends_with("pPr") { return }
+    let digit = names[0].byte(5)
     if digit < '1' || digit > '9' { return }
     let level = (digit - '1').to_u64()
     for _ in s.levels.len()..=level { s.levels.push(LevelStyle {}) }
-    s.levels[level].read(r, up)
+    s.levels[level].read(names[1..], tag)
 }
 
 fn ListStyle.level(s: ListStyle, level: u64) -> LevelStyle { s.levels.get_cloned(level) ?? LevelStyle {} }
@@ -113,41 +126,58 @@ fn family_of(kind: str) -> str {
 
 priv fn plain_kind(kind: str) -> str { if kind == "ctrTitle" { "title" } else if kind == "" { "obj" } else { kind.clone() } }
 
-/// The list styles of a layout or a master.
-struct SheetStyles { holders: Vec<(Holder, ListStyle)> = [], title: ListStyle = ListStyle {}, body: ListStyle = ListStyle {}, other: ListStyle = ListStyle {} }
+/// The list styles of a layout or a master. The maps have the first placeholder with each number, kind and family.
+struct SheetStyles {
+    holders: Vec<(Holder, ListStyle)> = []
+    by_index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    by_kind: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    by_family: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    title: ListStyle = ListStyle {}
+    body: ListStyle = ListStyle {}
+    other: ListStyle = ListStyle {}
+}
+
+fn add_first<K: std.Ord>(mut map: std.BTreeMap<K, u64>, move key: K, value: u64) { if !map.contains(key) { map.insert(key, value) } }
+
+priv fn SheetStyles.add(mut s: SheetStyles, move holder: Holder, move list: ListStyle) {
+    let at = s.holders.len()
+    add_first(mut s.by_index, holder.index.clone(), at)
+    add_first(mut s.by_kind, plain_kind(holder.kind), at)
+    add_first(mut s.by_family, family_of(holder.kind), at)
+    s.holders.push((holder, list))
+}
 
 fn SheetStyles.read(part: str, move data: Vec<u8>) -> SheetStyles fails { solstice.Fault } {
     let out = SheetStyles {}
-    let list = ListStyle {}
-    let holder: Option<Holder> = .None
-    let depth: u64 = 0
+    let shapes: Vec<(Option<Holder>, ListStyle)> = []
+    let path = Path {}
+    let list_depth: u64 = 0
     let reader = solstice.Reader.new(part, move data)?
     while true {
         let event = reader.next()?
         if event is .End { break }
         if event is .Text { .. } || reader.repeats() { continue }
         let tag = reader.tag()
-        let is_shape = tag.named(.PowerPoint, "sp")
-        let is_style = reader.depth() == 3 && reader.inside(1, .PowerPoint, "txStyles")
-        if event is .Open {
-            if depth > 0 {
-                list.read(reader, depth)
-            } else if is_style || tag.named(.Drawing, "lstStyle") {
-                list = ListStyle {}
-                depth = reader.depth()
-            }
-            if is_shape { holder = .None }
-            if tag.named(.PowerPoint, "ph") { holder = .Some(holder_of(tag)) }
+        if event is .Close {
+            if tag.named(.PowerPoint, "sp") && shapes.try_pop() is .Some((.Some(holder), style)) { out.add(holder, style) }
             continue
         }
-        if reader.depth() == depth { depth = 0 }
-        if is_shape && holder is .Some(h) { out.holders.push((h.clone(), list.clone())) }
-        if is_shape { list = ListStyle {} }
-        if !is_style { continue }
-        match tag.local {
-            "titleStyle" => out.title = std.mem.replace(mut list, ListStyle {}),
-            "bodyStyle" => out.body = std.mem.replace(mut list, ListStyle {}),
-            "otherStyle" => out.other = std.mem.replace(mut list, ListStyle {}),
+        if !path.enter(reader) { continue }
+        let count = path.names.len()
+        let last = shapes.len()
+        if count <= list_depth { list_depth = 0 }
+        if list_depth > 0 { shapes[last - 1].1.read(path.names[list_depth..], tag) }
+        match path.names[count - 1] {
+            "p:sp" => shapes.push((.None, ListStyle {})),
+            "p:ph" if last > 0 => shapes[last - 1].0 = .Some(holder_of(tag)),
+            "a:lstStyle" if count > 2 && path.names[count - 2] == "p:txBody" && path.names[count - 3] == "p:sp" => list_depth = count,
+            _ => {},
+        }
+        if count < 5 || path.names[1] != "p:txStyles" { continue }
+        match path.names[2] {
+            "p:titleStyle" => out.title.read(path.names[3..], tag),
+            "p:bodyStyle" => out.body.read(path.names[3..], tag),
+            "p:otherStyle" => out.other.read(path.names[3..], tag),
             _ => {},
         }
     }
@@ -156,11 +186,10 @@ fn SheetStyles.read(part: str, move data: Vec<u8>) -> SheetStyles fails { solsti
 
 /// A placeholder of a slide belongs to the one of the layout with its number, or else with its type.
 priv fn SheetStyles.find(s: SheetStyles, holder: Holder) -> Option<u64> {
-    if holder.index != "" && s.holders.find_index({ h => h.0.index == holder.index }) is .Some(i) { return .Some(i) }
-    s.holders.find_index { h => plain_kind(h.0.kind) == plain_kind(holder.kind) }
+    if holder.index != "" && s.by_index.get_cloned(holder.index) is .Some(i) { return .Some(i) }
+    s.by_kind.get_cloned(plain_kind(holder.kind))
 }
 
-/// What the text of a placeholder takes from its layout and master.
 fn inherited(holder: Holder, layout: SheetStyles, master: SheetStyles) -> ListStyle {
     let kind = holder.kind.clone()
     let own = ListStyle {}
@@ -169,7 +198,7 @@ fn inherited(holder: Holder, layout: SheetStyles, master: SheetStyles) -> ListSt
         own = layout.holders[i].1.clone()
     }
     let family = family_of(kind)
-    if master.holders.find_index({ h => family_of(h.0.kind) == family }) is .Some(i) { own = own.or(master.holders[i].1) }
+    if master.by_family.get_cloned(family) is .Some(i) { own = own.or(master.holders[i].1) }
     match family {
         "title" => own.or(master.title),
         "body" => own.or(master.body),

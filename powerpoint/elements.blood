@@ -101,7 +101,6 @@ fn meaning_of(tag: solstice.Tag) -> Meaning {
     }
 }
 
-/// The address of the namespace of the current element.
 fn address_of_space(r: solstice.Reader) -> str { if r.binding(std.bytes.of_str(r.tag().prefix)) is .Some(b) { b.uri.clone() } else { "" } }
 
 /// Whether an element of this namespace holds no content inside an element that describes looks or animation.
