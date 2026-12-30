@@ -8,7 +8,7 @@ If you build an agent that needs to make or edit Office docs, you usually end up
 
 ## What works right now
 
-- `build` creates new `.docx` files from a JSON description with headings, paragraphs, lists, tables, quotes, code blocks, images, inline text styles, themes, headers and footers with page numbers, page breaks, and links and footnotes in paragraphs, quotes, lists, and tables.
+- `build` creates new `.docx` files from a JSON description with headings, paragraphs, lists, tables, quotes, code blocks, images, tables of contents, inline text styles, themes, headers and footers with page numbers, page breaks, and links and footnotes in paragraphs, quotes, lists, and tables.
 - `read` prints the cells of `.xlsx` and `.xlsm` files as Markdown or JSON, and names what it leaves out.
 - `edit` replaces text in `.docx`, `.pptx`, and `.pptm` files while keeping surrounding formatting and untouched parts intact, and sets cell values (text, numbers, booleans, dates, blanks) and formulas in `.xlsx` and `.xlsm` files.
 - `diff` compares two `.docx`, `.xlsx`, or `.pptx` files and lists any shapes, charts, pictures, comments, macros, pivot tables, or other parts that got dropped.

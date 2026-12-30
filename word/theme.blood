@@ -32,7 +32,7 @@ priv struct Look {
     footnote: TextLook
 }
 
-priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, num: Option<u64> = .None, frame: StyleFrame = .Plain, is_note: bool = false }
+priv struct StyleRow { id: str, name: str, priority: u64, level: Option<u64> = .None, look: TextLook, major_font: bool = false, single_line: bool = false, keep_next: bool = false, num: Option<u64> = .None, frame: StyleFrame = .Plain, is_note: bool = false, indent: u64 = 0 }
 
 priv fn rgb(hex: u64) -> solstice.word.Color { solstice.word.Color { r: (hex >> 16).to_u8(), g: (hex >> 8 & 0xFF).to_u8(), b: (hex & 0xFF).to_u8() } }
 
@@ -107,6 +107,7 @@ priv fn style_rows(look: Look) -> Vec<StyleRow> {
     for (id, name) in [("Header", "header"), ("Footer", "footer")] {
         rows.push(StyleRow { id: id.clone(), name: name.clone(), priority: 99, look: TextLook { half_points: 18, ink: .Some(.Muted), points_after: 0 }, single_line: true, is_note: true })
     }
+    rows.append_move(contents_styles(look))
     rows
 }
 
@@ -176,6 +177,7 @@ priv fn write_style(mut x: XmlWriter, look: Look, row: StyleRow) fails { Refused
         .Code => "130",
     }
     if indent != "" { leaf(mut x, "w:ind", [("w:left", indent.clone()), ("w:right", indent.clone())])? }
+    if row.indent > 0 { leaf(mut x, "w:ind", [("w:left", "${row.indent}")])? }
     if own.centred { leaf(mut x, "w:jc", [("w:val", "center")])? }
     if row.level is .Some(level) { leaf(mut x, "w:outlineLvl", [("w:val", "$level")])? }
     close_element(mut x)
