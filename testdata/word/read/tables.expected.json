@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "why": "The tables hold merged cells in both directions, a covered cell with text, skipped columns, a row in a content control, two levels of inner tables and no rows at all.",
+  "exit": 0,
+  "problems": []
+}

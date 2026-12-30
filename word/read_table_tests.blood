@@ -1,0 +1,237 @@
+namespace solstice.word
+
+const ONE_CELL: str = "<!-- table t1, all 1 row -->\n| a |\n| --- |\n"
+
+/// Properties as elements with a `w:val`, from `gridSpan=2 vMerge=restart`.
+priv fn settings(list: str) -> str { std.text.join(["<w:${s.split("=")[0]} w:val=\"${s.split("=")[1]}\"/>" for s in list.split(" ") if s != ""], "") }
+
+priv fn tbl(rows: str) -> str { "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>$rows</w:tbl>" }
+
+priv fn tr(list: str, cells: str) -> str { "<w:tr><w:trPr>${settings(list)}</w:trPr>$cells</w:tr>" }
+
+priv fn holder(list: str, inner: str) -> str { "<w:tc><w:tcPr>${settings(list)}</w:tcPr>$inner</w:tc>" }
+
+priv fn tc(list: str, text: str) -> str { holder(list, p(if text == "" { "" } else { r(text) })) }
+
+priv fn markdown_of(body: str) -> str fails { zip.Error, solstice.Fault } {
+    let file = solstice.open(word_file(body, [])?)?
+    let blocks = Blocks.new(file)?
+    let out = solstice.Markdown.new()
+    while blocks.next(file)? is .Some(passage) { out.add(passage) }
+    out.finish()
+}
+
+priv fn json_of(body: str) -> str fails { zip.Error, solstice.Fault } {
+    let file = solstice.open(word_file(body, [])?)?
+    let blocks = Blocks.new(file)?
+    let out: Vec<str> = []
+    while blocks.next(file)? is .Some(passage) { out.push(passage.json()) }
+    std.text.join(out, "\n")
+}
+
+priv fn assert_tables(cases: Vec<(str, u64, str, str)>) needs { std.test.Asserts } fails { zip.Error, solstice.Fault } {
+    for (rows, count, merged, want) in cases {
+        let lines = markdown_of(tbl(rows))?.lines()
+        let start = "<!-- table t1, all ${if count == 1 { "1 row" } else { "$count rows" }}${if merged == "" { "" } else { ", merged: $merged" }} -->"
+        std.r#test.assert_eq_str(rows, lines[0], start)
+        std.r#test.assert_eq_str(rows, std.text.join([lines[i].clone() for i in 1..lines.len() if i != 2], "\n"), want)
+    }
+}
+
+test "cells stand in their columns, and merged ranges are named" {
+    assert_tables([
+        ("${tr("", "${tc("gridSpan=2", "a")}${tc("", "b")}")}${tr("", "${tc("", "c")}${tc("gridSpan=\t2", "d")}")}", 2, "A1:B1, B2:C2", "| a | | b |\n| c | d | |"),
+        ("${tr("gridBefore=1 wBefore=9", tc("", "a"))}${tr("gridAfter=2", tc("", "b"))}", 2, "", "| | a | |\n| b | | |"),
+        ("${tr("", tc("", "a"))}${tr("", "${tc("", "b")}${tc("", "c")}${tc("", "d")}")}${tr("", "")}", 3, "", "| a | | |\n| b | c | d |\n| | | |"),
+        ("${tr("", "${tc("vMerge=restart", "a")}${tc("", "b")}")}${tr("", "${tc("vMerge=continue", "")}${tc("", "c")}")}<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr>${p("")}</w:tc>${tc("", "d")}</w:tr>", 3, "A1:A3", "| a | b |\n| | c |\n| | d |"),
+        (tr("", "${tc("hMerge=restart", "a")}${tc("hMerge=continue", "")}<w:tc><w:tcPr><w:hMerge/></w:tcPr></w:tc>${tc("", "b")}"), 1, "A1:C1", "| a | | | b |"),
+        ("${tr("gridBefore=1", "${tc("gridSpan=2 vMerge=restart", "a")}${tc("vMerge=restart", "b")}")}${tr("gridBefore=1", "${tc("gridSpan=2 vMerge=continue", "")}${tc("vMerge=continue", "")}")}", 2, "B1:C2, D1:D2", "| | a | | b |\n| | | | |"),
+        ("${tr("", "${tc("hMerge=restart vMerge=restart", "a")}${tc("hMerge=continue vMerge=restart", "")}")}${tr("", tc("gridSpan=2 vMerge=continue", ""))}${tr("", "${tc("hMerge=restart vMerge=continue", "")}${tc("hMerge=continue", "")}")}", 3, "A1:B3", "| a | |\n| | |\n| | |"),
+        ("${tr("", tc("vMerge=restart", "a"))}${tr("", tc("vMerge=restart", "b"))}${tr("", tc("vMerge=continue", ""))}", 3, "A2:A3", "| a |\n| b |\n| |"),
+        ("<w:tr>${tc("", "a")}<w:tc>${p(r("b"))}<w:tcPr>${settings("gridSpan=2")}</w:tcPr></w:tc><w:trPr>${settings("gridBefore=1")}</w:trPr></w:tr>", 1, "C1:D1", "| | a | b | |"),
+    ])?
+}
+
+test "a merge without a first cell starts at its first cell that continues" {
+    assert_tables([
+        ("${tr("", tc("vMerge=continue", "a"))}${tr("", tc("vMerge=continue", "b"))}", 2, "A1:A2", "| a |\n| b |"),
+        ("${tr("", tc("", "a"))}${tr("", tc("vMerge=continue", "b"))}${tr("", tc("vMerge=continue", ""))}${tr("", tc("vMerge=restart", "c"))}", 4, "A2:A3", "| a |\n| b |\n| |\n| c |"),
+        (tr("", "${tc("hMerge=continue", "a")}${tc("hMerge=continue", "b")}${tc("hMerge=restart", "c")}"), 1, "A1:B1", "| a | b | c |"),
+    ])?
+}
+
+test "a merge that continues nothing is a cell of its own" {
+    assert_tables([
+        (tr("", "${tc("vMerge=continue", "a")}${tc("hMerge=continue", "b")}"), 1, "", "| a | b |"),
+        ("${tr("", tc("vMerge=restart", "a"))}${tr("", tc("", "b"))}${tr("", tc("vMerge=continue", "c"))}", 3, "", "| a |\n| b |\n| c |"),
+        ("${tr("", tc("vMerge=restart", "a"))}${tr("", "")}${tr("", tc("vMerge=continue", "c"))}", 3, "", "| a |\n| |\n| c |"),
+        ("${tr("", tc("gridSpan=2 vMerge=restart", "a"))}${tr("", "${tc("vMerge=continue", "b")}${tc("vMerge=continue", "c")}")}", 2, "A1:B1", "| a | |\n| b | c |"),
+        ("${tr("", tc("vMerge=restart", "a"))}${tr("gridBefore=1", tc("vMerge=continue", "b"))}", 2, "", "| a | |\n| | b |"),
+        (tr("", "${tc("hMerge=restart", "a")}${tc("", "b")}${tc("hMerge=continue", "c")}"), 1, "", "| a | b | c |"),
+    ])?
+}
+
+test "text in a covered cell is printed, and a blank cell is left out" {
+    let rows = "${tr("", "${tc("vMerge=restart", "a")}${tc("hMerge=restart", "b")}${tc("hMerge=continue", "under b")}")}${tr("", "${tc("vMerge=continue", "under a")}${tc("", "")}${holder("", "${p("")}${p("")}")}")}"
+    assert_tables([(rows.clone(), 2, "A1:A2, B1:C1", "| a | b | under b |\n| under a | | |")])?
+    std.r#test.assert_eq_str("JSON", json_of(tbl(rows))?, """
+        {"at": "t1", "type": "table", "rows": 2, "columns": 3, "merged": ["A1:A2", "B1:C1"]}
+        {"at": "t1!1", "cells": {"A": [{"at": "p1", "text": "a"}], "B": [{"at": "p2", "text": "b"}], "C": [{"at": "p3", "text": "under b"}]}}
+        {"at": "t1!2", "cells": {"A": [{"at": "p4", "text": "under a"}]}}
+        """)
+}
+
+test "a table in a cell prints after the outer one, with its own number" {
+    let third = tbl(tr("", tc("", "deep")))
+    let second = tbl("${tr("", "${holder("", "${p(r("in"))}$third${p("")}")}${tc("", "side")}")}")
+    let body = "${tbl("${tr("", "${holder("", "${p(r("one"))}$second${p(r("two"))}")}${holder("", "${tbl(tr("", tc("gridSpan=2", "next")))}${p("")}")}")}${tr("", tc("", "last"))}")}${p(r("after"))}"
+    std.r#test.assert_eq_str("Markdown", markdown_of(body)?, """
+        <!-- table t1, all 2 rows -->
+        | one <!-- table t2 --><br>two | <!-- table t4 --> |
+        | --- | --- |
+        | last | |
+        <!-- table t2, all 1 row -->
+        | in <!-- table t3 --><br> | side |
+        | --- | --- |
+        <!-- table t3, all 1 row -->
+        | deep |
+        | --- |
+        <!-- table t4, all 1 row, merged: A1:B1 -->
+        | next | |
+        | --- | --- |
+
+        after <!-- p10 -->
+
+        """)
+    let json = json_of(body)?.lines()
+    std.r#test.assert_eq_str("JSON", json[1], "{\"at\": \"t1!1\", \"cells\": {\"A\": [{\"at\": \"p1\", \"text\": \"one\"}, {\"at\": \"t2\", \"type\": \"table\", \"rows\": 1, \"columns\": 2}, {\"at\": \"t2!1\", \"cells\": {\"A\": [{\"at\": \"p2\", \"text\": \"in\"}, {\"at\": \"t3\", \"type\": \"table\", \"rows\": 1, \"columns\": 1}, {\"at\": \"t3!1\", \"cells\": {\"A\": [{\"at\": \"p3\", \"text\": \"deep\"}]}}, {\"at\": \"p4\"}], \"B\": [{\"at\": \"p5\", \"text\": \"side\"}]}}, {\"at\": \"p6\", \"text\": \"two\"}], \"B\": [{\"at\": \"t4\", \"type\": \"table\", \"rows\": 1, \"columns\": 2, \"merged\": [\"A1:B1\"]}, {\"at\": \"t4!1\", \"cells\": {\"A\": [{\"at\": \"p7\", \"text\": \"next\"}]}}, {\"at\": \"p8\"}]}}")
+    assert read_body(body)?.survey.holds[0].count == 4
+}
+
+test "the paragraphs of a cell stay in order on one line" {
+    let heading = p("<w:pPr><w:outlineLvl w:val=\"1\"/></w:pPr>${r("Tide")}")
+    let link = p(link_to("r:id=\"web\"", r("the harbour")))
+    assert_tables([(tr("", "${holder("", "$heading${p("")}${p("")}$link")}${holder("", "${p("")}${p(r("a"))}")}"), 1, "", "| Tide <!-- heading 2 --><br><br><br>[the harbour](https://example.com/tide) | <br>a |")])?
+}
+
+test "rows and cells in controls, insertions and first copies are found" {
+    let control: fn(str) -> str = { inner => "<w:sdt><w:sdtPr/><w:sdtContent>$inner</w:sdtContent></w:sdt>" }
+    let custom: fn(str) -> str = { inner => "<w:customXml><w:customXmlPr/>$inner</w:customXml>" }
+    let inserted: fn(str) -> str = { inner => "<w:ins>$inner</w:ins>" }
+    let twice: fn(str) -> str = { inner => stored_twice(inner, inner) }
+    for (wrap, named) in [(control, ""), (custom, ""), (inserted, "w:ins 3 0"), (twice, "mc:Fallback 3 5")] {
+        let body = tbl("${wrap(tr("", "${wrap(tc("gridSpan=2", "a"))}${tc("", "b")}"))}${tr("", holder("", wrap(p(r("c")))))}")
+        std.r#test.assert_eq_str(body, markdown_of(body)?, "<!-- table t1, all 2 rows, merged: A1:B1 -->\n| a | | b |\n| --- | --- | --- |\n| c | | |\n")
+        std.r#test.assert_eq_str(body, std.text.join(read_body(body)?.named, ", "), named)
+    }
+    std.r#test.assert_eq_str("nested", markdown_of(control(custom(tbl(control(custom(tr("", control(custom(tc("", "a"))))))))))?, "<!-- table t1, all 1 row -->\n| a |\n| --- |\n")
+}
+
+priv fn stored_twice(first: str, second: str) -> str { "<mc:AlternateContent><mc:Choice Requires=\"n\">$first</mc:Choice><mc:Fallback>$second</mc:Fallback></mc:AlternateContent>" }
+
+test "properties in the first copy count, and those in later copies do not" {
+    let nested = stored_twice(stored_twice(settings("gridSpan=2 vMerge=restart"), settings("gridSpan=5")), settings("gridSpan=4"))
+    let whole = "<w:tc>${stored_twice("<w:tcPr>${stored_twice(settings("gridSpan=2 vMerge=continue"), "")}</w:tcPr>", "<w:tcPr>${settings("gridSpan=3")}</w:tcPr>")}${p("")}</w:tc>"
+    let across = "<w:tc><w:tcPr>${stored_twice(settings("hMerge=restart"), "")}</w:tcPr>${p(r("b"))}</w:tc><w:tc><w:tcPr>${stored_twice(settings("hMerge=continue"), "")}</w:tcPr></w:tc>"
+    let first = "<w:tr><w:trPr>${stored_twice(settings("gridBefore=1"), settings("gridBefore=2"))}</w:trPr><w:tc><w:tcPr>$nested</w:tcPr>${p(r("a"))}</w:tc>$across</w:tr>"
+    let second = "<w:tr>${stored_twice("<w:trPr>${settings("gridBefore=1 gridAfter=3")}</w:trPr>", "<w:trPr>${settings("gridAfter=9")}</w:trPr>")}$whole</w:tr>"
+    assert_tables([("$first$second", 2, "B1:C2, D1:E1", "| | a | | b | | |\n| | | | | | |")])?
+}
+
+test "tables that are not printed count for the numbers" {
+    let one = tbl(tr("", tc("", "a")))
+    let got = read_body("${stored_twice(one, one)}$one${p(box(one))}$one")?
+    std.r#test.assert_eq_str("places", std.text.join(got.lines, ", "), "t1, p1 a, t3, p3 a, p4 , t6, p7 a")
+    std.r#test.assert_eq("tables", got.survey.holds[0].count, 4)
+}
+
+test "the title and description of a table are named" {
+    let texts = "<w:tblCaption w:val=\"Tides\"/><w:tblDescription w:val=\"By day\"/>"
+    let row = tr("", tc("", "a"))
+    for (inner, named) in [
+        (texts.clone(), "w:tblCaption 1 0, w:tblDescription 1 0"), (stored_twice(texts, ""), "w:tblCaption 1 0, w:tblDescription 1 0, mc:Fallback 1 0"),
+        ("<w:tblCaption w:val=\"\"/><w:tblDescription/>", ""), ("<w:tblPrChange><w:tblPr>$texts</w:tblPr></w:tblPrChange>", "w:tblPrChange 1 0"),
+    ] {
+        let body = "<w:tbl><w:tblPr>$inner</w:tblPr>$row</w:tbl>"
+        std.r#test.assert_eq_str(body, markdown_of(body)?, ONE_CELL)
+        std.r#test.assert_eq_str(inner, std.text.join(read_body(body)?.named, ", "), named)
+    }
+    let nested = "<w:tbl><w:tblPr>$texts</w:tblPr>${tr("", holder("", "<w:tbl><w:tblPr>$texts</w:tblPr>$row</w:tbl>"))}</w:tbl>"
+    std.r#test.assert_eq_str("reason", std.text.join(["${u.element} ${u.count}: ${u.reason}" for u in read_body(nested)?.survey.not_checked], "\n"), "w:tblCaption 2: $ALT_REASON\nw:tblDescription 2: $ALT_REASON")
+}
+
+test "tables without rows or cells print their place" {
+    for (body, want) in [("<w:tbl/>", "<!-- table t1, all 0 rows -->\n"), (tbl("<w:tr/>${tr("", "")}"), "<!-- table t1, all 2 rows -->\n"), (tbl("<w:tr><w:tc/></w:tr>"), "<!-- table t1, all 1 row -->\n| |\n| --- |\n")] {
+        std.r#test.assert_eq_str(body, markdown_of(body)?, want)
+        assert read_body(body)?.named.is_empty()
+    }
+}
+
+test "changes and unknown elements in table properties are named, and old properties move nothing" {
+    let row = "<w:tr><w:trPr><w:ins/><n:odd>ab</n:odd><w:trPrChange><w:trPr>${settings("gridBefore=3")}</w:trPr></w:trPrChange></w:trPr><w:tc><w:tcPr><w:cellIns/><w:odd/><w:tcPrChange><w:tcPr>${settings("gridSpan=3 vMerge=restart")}</w:tcPr></w:tcPrChange></w:tcPr>${p(r("a"))}</w:tc></w:tr>"
+    let body = "<w:tbl><w:tblPr><w:tblPrChange/></w:tblPr>$row${tr("", tc("vMerge=continue", "b"))}<w:tr><w:trPr><w:del/></w:trPr>${tc("", "c")}</w:tr></w:tbl>"
+    std.r#test.assert_eq_str("printed", markdown_of(body)?, "<!-- table t1, all 3 rows -->\n| a |\n| --- |\n| b |\n| c |\n")
+    std.r#test.assert_eq_str("named", std.text.join(read_body(body)?.named, ", "), "w:tblPrChange 1 0, w:ins 1 0, n:odd 1 2, w:trPrChange 1 0, w:cellIns 1 0, w:odd 1 0, w:tcPrChange 1 0, w:del 1 0")
+}
+
+test "numbers that are bad or too large do not move cells" {
+    assert_tables([(tr("gridBefore=+1", "${tc("gridSpan=+2", "a")}${tc("", "b")}"), 1, "B1:C1", "| | a | | b |")])?
+    for value in ["", "0", "-1", "2.0", "x", "2x", "+", "++2", "+-2"] {
+        assert_tables([(tr("gridBefore=$value gridAfter=$value", "${tc("gridSpan=$value", "a")}${tc("", "b")}"), 1, "", "| a | b |")])?
+    }
+    for value in ["16384", "18446744073709551615", "99999999999999999999999"] {
+        for (row, span) in [("gridBefore=$value", ""), ("gridAfter=$value", ""), ("", "gridSpan=$value"), ("gridBefore=$value gridAfter=$value", "gridSpan=$value")] {
+            assert_tables([("${tr(row, "${tc("$span vMerge=restart", "a")}${tc("", "b")}")}${tr("", tc("vMerge=continue", ""))}", 2, "A1:A2", "| a | b |\n| | |")])?
+        }
+    }
+    std.r#test.assert_eq_str("widest", json_of(tbl(tr("gridBefore=1 gridAfter=1", "${tc("gridSpan=16381", "a")}${tc("", "b")}")))?, "{\"at\": \"t1\", \"type\": \"table\", \"rows\": 1, \"columns\": 16384, \"merged\": [\"B1:XFB1\"]}\n{\"at\": \"t1!1\", \"cells\": {\"B\": [{\"at\": \"p1\", \"text\": \"a\"}], \"XFC\": [{\"at\": \"p2\", \"text\": \"b\"}]}}")
+}
+
+test "one table has a limit" {
+    let wide: fn(u64) -> str = { rows => tbl("${tr("", tc("gridSpan=16384", ""))}${std.text.repeat("<w:tr/>", rows - 1)}") }
+    let row: fn(str) -> str = { inner => tr("", holder("", inner)) }
+    let half = wide(1_023)
+    let linked: fn(u64) -> str = { cells =>
+        let begin = "$BEGIN${code("HYPERLINK &quot;https://example.com/${std.text.repeat("a", 3_980)}&quot;")}$SEPARATE"
+        tbl(tr("", "${holder("", p("$begin${r("a")}"))}${std.text.repeat(tc("", "a"), cells - 2)}${holder("", p("${r("a")}$END"))}"))
+    }
+    for (body, at) in [
+        (wide(2_046), ""), (tbl(row(wide(2_045))), ""), ("${tbl(row(half))}${tbl(row(half))}", ""), (linked(16_773), ""),
+        (tbl(row(wide(2_046))), "t2"), (tbl("${row(half)}${row(half)}"), "t3"), (tbl(row(tbl("${row(half)}${row(half)}"))), "t4"), (linked(16_774), "t1"),
+    ] {
+        let file = word_file(body, [])?
+        let got = try { let _ = read_file(file)?; "" } catch { solstice.Fault { kind, part, why } => if kind is .TooLarge { "$part: $why" } else { why } }
+        std.r#test.assert_eq_str(at, got, if at == "" { "" } else { "word/document.xml: One table takes more than 67108864 bytes with its texts, links and inner tables. Solstice stopped at $at." })
+    }
+}
+
+test "tables nest as deep as the reader goes" {
+    let start = "<w:tbl><w:tr><w:tc>"
+    let end = "</w:tc></w:tr></w:tbl>"
+    let body = "${std.text.repeat(start, 331)}${p(r("deep"))}${std.text.repeat(end, 331)}"
+    let text = markdown_of(body)?
+    std.r#test.assert_msg(text.ends_with("<!-- table t331, all 1 row -->\n| deep |\n| --- |\n"), text)
+    assert json_of(body)?.contains("{\"at\": \"p1\", \"text\": \"deep\"}")
+}
+
+test "what stands in the wrong place in a table is named with its characters" {
+    let row = tr("", tc("", "a"))
+    let table = tbl(tr("", tc("", "sea")))
+    for (body, want, named) in [
+        (tr("", tc("", "sea")), "", "w:tr 1 3"), (tc("", "sea"), "", "w:tc 1 3"),
+        (tbl("$row${p(r("sea"))}"), ONE_CELL, "w:p 1 3"), (tbl("$row${tc("", "sea")}"), ONE_CELL, "w:tc 1 3"), (tbl("$row$table"), ONE_CELL, "w:tbl 1 3"), (tbl("${row}sea"), ONE_CELL, "w:tbl 1 3"),
+        (tbl(tr("", "${tc("", "a")}${p(r("sea"))}")), ONE_CELL, "w:p 1 3"), (tbl(tr("", "${tc("", "a")}${tr("", tc("", "sea"))}")), ONE_CELL, "w:tr 1 3"), (tbl(tr("", "${tc("", "a")}$table")), ONE_CELL, "w:tbl 1 3"),
+        (tbl(tr("", holder("", "${p(r("a"))}${tc("", "sea")}${tr("", "")}${r("b")}"))), ONE_CELL, "w:tc 1 3, w:tr 1 0, w:r 1 1"),
+        (p("${r("a")}$table"), "a <!-- p1 -->\n", "w:tbl 1 3"), (p("${r("a")}<w:r>$table</w:r>"), "a <!-- p1 -->\n", "w:tbl 1 3"),
+    ] {
+        std.r#test.assert_eq_str(body, markdown_of(body)?, want)
+        std.r#test.assert_eq_str("named in $body", std.text.join(read_body(body)?.named, ", "), named)
+    }
+}
+
+test "fields and links go across cells" {
+    let field = tbl(tr("", "${holder("", p("$BEGIN${code("TOC")}$SEPARATE${r("a")}"))}${holder("", p("${r("b")}$END${r("c")}"))}"))
+    let mark = "<w:bookmarkStart w:id=\"1\" w:name=\"tide\"/>"
+    let link = tbl(tr("", "${holder("", p(link_to("w:anchor=\"tide\"", r("a"))))}${holder("", "$mark${p(r("b"))}")}"))
+    assert_reads([(field, "t1\np1 {TOC a}\np2 {TOC b}c", "w:instrText 1 3"), ("$link${p(link_to("w:anchor=\"tide\"", r("c")))}", "t1\np1 [a](#p2)\np2 b\np3 [c](#p2)", "")])?
+}

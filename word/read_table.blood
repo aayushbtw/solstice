@@ -1,3 +1,202 @@
 namespace solstice.word
 
-fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } { s.leave_out("Solstice does not read tables in Word files yet.")? }
+const MAX_TABLE_BYTES: u64 = 67_108_864
+const ALT_REASON: str = "Solstice does not print the title and description of a table yet."
+
+@derive(Copy, Eq)
+enum Merge { None, First, Next }
+
+struct ReadCell { span: u64 = 1, across: Merge = .None, down: Merge = .None, blocks: Vec<solstice.Block> = [] }
+
+/// `after` belongs to its paragraphs.
+struct ReadRow { columns_before: u64 = 0, columns_after: u64 = 0, cells: Vec<ReadCell> = [], after: Vec<solstice.Block> = [] }
+
+/// `areas` are in the order of their first cell. `open` are those that a cell in the next row can continue.
+struct Grid { rows: u64 = 0, columns: u64 = 0, areas: Vec<solstice.excel.Area> = [], open: Vec<u64> = [] }
+
+@derive(Copy)
+struct Joined { left: u64, right: u64, down: Merge }
+
+/// A w:val that is a whole number, 0 when it is not one, and `MAX_COLUMN + 1` when it is larger than that.
+priv fn columns_in(tag: solstice.Tag) -> u64 {
+    let text = trimmed(tag.attr(.Word, "val"))
+    let from: u64 = if text.starts_with("+") { 1 } else { 0 }
+    if text.len() == from || solstice.excel.digits_end(text, from) != text.len() { return 0 }
+    std.num.min(std.num.parse_u64(text[from..]) ?? std.u64.MAX, solstice.excel.MAX_COLUMN + 1)
+}
+
+priv fn merge_in(tag: solstice.Tag) -> Merge { if tag.attr(.Word, "val") == "restart" { .First } else { .Next } }
+
+priv fn is_blank(b: solstice.Block) -> bool {
+    let .Paragraph(p) = b.body else { return false }
+    !(p.kind is .ListItem(_)) && p.label == "" && p.content.is_empty() && p.looks.is_empty()
+}
+
+/// Returns the first column of each cell. In a row that is too wide for a table each cell takes one column.
+fn Grid.add(mut g: Grid, row: ReadRow) -> Vec<u64> {
+    g.rows += 1
+    let width = row.columns_before + row.columns_after
+    for c in row.cells { width += c.span }
+    let fits = width <= solstice.excel.MAX_COLUMN
+    g.columns = std.num.max(g.columns, if fits { width } else { row.cells.len() })
+    let starts: Vec<u64> = []
+    let joined: Vec<Joined> = []
+    let left = if fits { row.columns_before + 1 } else { 1 }
+    let is_across = false
+    for c in row.cells {
+        let right = if fits { left + c.span - 1 } else { left }
+        starts.push(left)
+        if c.across is .Next && is_across {
+            joined[joined.len() - 1].right = right
+        } else {
+            joined.push(Joined { left, right, down: c.down })
+        }
+        is_across = !(c.across is .None)
+        left = right + 1
+    }
+    g.join_down(joined)
+    starts
+}
+
+fn Grid.join_down(mut g: Grid, row: Vec<Joined>) {
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    for j in row {
+        while at < g.open.len() && g.areas[g.open[at]].left < j.left { at += 1 }
+        if j.down is .Next && at < g.open.len() && g.areas[g.open[at]].left == j.left && g.areas[g.open[at]].right == j.right {
+            g.areas[g.open[at]].bottom = g.rows
+            open.push(g.open[at])
+            continue
+        }
+        if !(j.down is .None) { open.push(g.areas.len()) }
+        g.areas.push(solstice.excel.Area { top: g.rows, left: j.left, bottom: g.rows, right: j.right })
+    }
+    g.open = open
+}
+
+fn Grid.merged(g: Grid) -> Vec<solstice.excel.Area> { [a for a in g.areas if a.top < a.bottom || a.left < a.right] }
+
+/// Counts an address or a field name each time that it stands around a text.
+priv fn bytes_in(content: Vec<solstice.Inline>) -> u64 {
+    let sum: u64 = 0
+    for item in content {
+        match item {
+            .Text(text) => sum += text.len(),
+            .Link { to, inside } => sum += to.len() + bytes_in(inside),
+            .Field { code, inside } => sum += code.len() + bytes_in(inside),
+            _ => {},
+        }
+    }
+    sum
+}
+
+fn ReadStory.read_table(mut s: ReadStory) fails { solstice.Fault } {
+    if !s.reader.tag().named(.Word, "tbl") || s.draft.number > 0 || s.draft.in_ruby { return s.leave_out(PLACE_REASON)? }
+    let number = s.tables
+    let depth = s.reader.depth()
+    let is_inner = s.table_bytes is .Some(_)
+    s.count_bytes(if is_inner { 64 } else { 0 })?
+    let grid = Grid {}
+    let rows: std.VecDeque<solstice.Passage> = std.VecDeque.new()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if s.is_in("tblPr") {
+            if (tag.named(.Word, "tblCaption") || tag.named(.Word, "tblDescription")) && tag.attr(.Word, "val") != "" { s.name_here(ALT_REASON) }
+            s.read_property()?
+            continue
+        }
+        if !tag.named(.Word, "tr") {
+            if !(tag.named(.Word, "tblPr") && s.is_in("tbl")) { s.read_beside()? }
+            continue
+        }
+        s.count_bytes(32)?
+        let row = s.read_row()?
+        let starts = grid.add(row)
+        let cells: Vec<(u64, Vec<solstice.Block>)> = []
+        for i in 0..starts.len() {
+            if !row.cells[i].blocks.all({ b => is_blank(b) }) { cells.push((starts[i], std.mem.take(mut row.cells[i].blocks))) }
+        }
+        let at = s.table_place(number, .Some(.Rows { first: grid.rows, last: grid.rows }))
+        rows.push_back(solstice.Passage { block: solstice.Block { at: .Some(at), body: .Row { cells: .Blocks { cells } } }, after: std.mem.take(mut row.after) })
+    }
+    if is_inner { s.count_bytes(2 * grid.rows * grid.columns)? } else { s.table_bytes = .None }
+    let body: solstice.Body = .Table { rows: grid.rows, columns: grid.columns, merged: grid.merged() }
+    rows.push_front(solstice.Passage { block: solstice.Block { at: .Some(s.table_place(number, .None)), body } })
+    if s.queue.is_empty() {
+        s.queue = rows
+        return
+    }
+    while rows.pop_front() is .Some(row) { s.queue.push_back(row) }
+}
+
+fn ReadStory.table_place(s: ReadStory, number: u64, cells: Option<solstice.Cells>) -> solstice.Place { solstice.Place { section: s.section.clone(), spot: .Table { number, cells } } }
+
+/// A file can repeat a long address in every cell, and inner tables print inside one passage, so the limit of the whole output comes too late.
+fn ReadStory.count_bytes(mut s: ReadStory, bytes: u64) fails { solstice.Fault } {
+    let sum = (s.table_bytes ?? 0) + bytes
+    if sum > MAX_TABLE_BYTES {
+        fail solstice.Fault { kind: .TooLarge, part: s.part.clone(), why: "One table takes more than $MAX_TABLE_BYTES bytes with its texts, links and inner tables. Solstice stopped at t${s.tables}." }
+    }
+    s.table_bytes = .Some(sum)
+}
+
+/// Whether the current element stands in `local`, also inside the first copy of content that the file stores again.
+fn ReadStory.is_in(s: ReadStory, local: str) -> bool {
+    if s.reader.tag().space is .Compatibility { return false }
+    let up: u64 = 1
+    while s.reader.parent(up) is .Some(tag) {
+        if !(tag.space is .Compatibility) { return tag.named(.Word, local) }
+        up += 1
+    }
+    false
+}
+
+fn ReadStory.read_beside(mut s: ReadStory) fails { solstice.Fault } {
+    let meaning = meaning_of(s.reader.tag())
+    if meaning is .Table { return s.leave_out(PLACE_REASON)? }
+    let _ = s.enter(meaning)?
+}
+
+fn ReadStory.read_row(mut s: ReadStory) -> ReadRow fails { solstice.Fault } {
+    let row = ReadRow {}
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if tag.named(.Word, "tc") {
+            row.cells.push(s.read_cell(mut row.after)?)
+        } else if s.is_in("trPr") {
+            if tag.named(.Word, "gridBefore") { row.columns_before = columns_in(tag) }
+            if tag.named(.Word, "gridAfter") { row.columns_after = columns_in(tag) }
+            s.read_property()?
+        } else if !(tag.named(.Word, "trPr") && s.is_in("tr")) {
+            s.read_beside()?
+        }
+    }
+    row
+}
+
+fn ReadStory.read_cell(mut s: ReadStory, mut after: Vec<solstice.Block>) -> ReadCell fails { solstice.Fault } {
+    let cell = ReadCell {}
+    let outer = std.mem.replace(mut s.queue, std.VecDeque.new())
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if s.is_in("tcPr") {
+            if tag.named(.Word, "gridSpan") { cell.span = std.num.max(columns_in(tag), 1) }
+            if tag.named(.Word, "hMerge") { cell.across = merge_in(tag) }
+            if tag.named(.Word, "vMerge") { cell.down = merge_in(tag) }
+            s.read_property()?
+        } else if tag.named(.Word, "p") {
+            s.read_paragraph()?
+            if s.queue.back() is .Some(last) && last.block.body is .Paragraph(p) { s.count_bytes(bytes_in(p.content))? }
+        } else if !(tag.named(.Word, "tcPr") && s.is_in("tc")) {
+            let _ = s.enter(meaning_of(tag))?
+        }
+    }
+    let passages = std.mem.replace(mut s.queue, outer)
+    while passages.pop_front() is .Some(passage) {
+        cell.blocks.push(passage.block)
+        after.append_move(passage.after)
+    }
+    cell
+}

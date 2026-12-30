@@ -2,7 +2,8 @@
 # One line for each: the element or `part:<kind>`, then the issue that takes it off the list.
 
 # Tables
-w:tbl #52
+w:tblCaption #109
+w:tblDescription #109
 
 # Lists and their labels
 w:numPr #53

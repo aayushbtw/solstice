@@ -74,6 +74,10 @@ struct ReadStory {
     scope: u64 = 0
     paragraphs: u64 = 0
     tables: u64 = 0
+    /// The tables that stand in second copies.
+    copied_tables: u64 = 0
+    /// What the current top-level table takes so far, or None outside of tables.
+    table_bytes: Option<u64> = .None
     labels: Labels
     notes: Notes
     changes: Changes
@@ -115,12 +119,15 @@ fn ReadStory.place(s: ReadStory, number: u64) -> solstice.Place { solstice.Place
 
 fn ReadStory.element(s: ReadStory) -> str { solstice.qualified(s.reader.tag().prefix, s.reader.tag().local) }
 
-/// Every paragraph counts, as in `check`. Tables in copies for older programs do not.
+/// Every paragraph and table counts for the numbers, as in `check`, also in copies for older programs.
 fn ReadStory.next(mut s: ReadStory) -> solstice.Event fails { solstice.Fault } {
     let event = s.reader.next()?
     if event is .Open {
         if s.reader.tag().named(.Word, "p") { s.paragraphs += 1 }
-        if s.reader.tag().named(.Word, "tbl") && !s.reader.repeats() { s.tables += 1 }
+        if s.reader.tag().named(.Word, "tbl") {
+            s.tables += 1
+            if s.reader.repeats() { s.copied_tables += 1 }
+        }
     }
     event
 }
@@ -442,7 +449,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
     let blocks = Blocks.new(file)?
     while blocks.next(file)? is .Some(_) {}
     let last = blocks.story.paragraphs
-    let tables = blocks.story.tables
+    let tables = blocks.story.tables - blocks.story.copied_tables
     for root in file.roots {
         if root.index != main && root.space is .Word && note_part(root.local) is .Some(_) { tables += count_tables(file.package, root.index)? }
     }
