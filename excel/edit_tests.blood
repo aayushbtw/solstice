@@ -196,7 +196,7 @@ test "a date keeps a date format, replaces General and refuses any other format"
     std.r#test.assert_eq_str("styles", text_of(done, "styles.xml")?, root("styleSheet", STYLES.replace("cellXfs count=\"7\"", "cellXfs count=\"8\"").replace("</cellXfs>", "<xf numFmtId=\"14\" applyNumberFormat=\"1\" fontId=\"2\" applyFont=\"1\"><alignment wrapText=\"1\"/></xf></cellXfs>")))
     assert solstice.kinds(set(workbook([page(rows(""))], "", "", []), [("A1", "2026-01-05")])?.report) == ["number_format"]
     for (code, want) in [
-        ("yyyy", true), ("0.00", false), ("[$$-409]0", false), ("[ss]", false), ("[h]:mm:ss", false), ("mm:ss", false), ("h:mm AM/PM", false), ("d h:mm", true), ("0;yyyy", false), ("[]0", false), ("\"day\"0", false), ("0\\s", false), ("0_d", false), ("0*y", false), ("AM/PM", false), ("[<100]yyyy;0", false), ("[Red]yyyy", true), ("mmm-yy", true), ("#,##0;[Red]-#,##0", false), ("\"open", false), ("MMM", true),
+        ("yyyy", true), ("0.00", false), ("[$$-409]0", false), ("[ss]", false), ("[h]:mm:ss", false), ("mm:ss", false), ("h:mm AM/PM", false), ("d h:mm", true), ("0;yyyy", false), ("[]0", false), ("\"day\"0", false), ("0\\s", false), ("0_d", false), ("0*y", false), ("AM/PM", false), ("[<100]yyyy;0", false), ("[Red]yyyy", true), ("mmm-yy", true), ("#,##0;[Red]-#,##0", false), ("\"open", false), ("MMM", true), ("0 days", false), ("0.0 mm", false), ("[красный]0", false), ("[¥]d", true),
     ] { std.r#test.assert_eq(code, shows_date(code), want) }
 }
 

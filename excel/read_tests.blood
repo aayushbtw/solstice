@@ -206,12 +206,12 @@ test "every other element of a sheet is named once, with all of its text" {
 }
 
 test "the elements of the workbook are named one by one" {
-    let known = "<fileVersion/><fileSharing/><workbookPr/><workbookProtection/><bookViews><workbookView/></bookViews><mc:AlternateContent $MC><mc:Choice Requires=\"a\"><a:absPath xmlns:a=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac\" url=\"a\"/></mc:Choice></mc:AlternateContent><r:revisionPtr xmlns:r=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"/>"
+    let known = "<fileVersion/><fileSharing/><workbookPr date1904=\"1\"/><workbookProtection/><bookViews><workbookView/></bookViews><mc:AlternateContent $MC><mc:Choice Requires=\"a\"><a:absPath xmlns:a=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac\" url=\"a\"/></mc:Choice></mc:AlternateContent><r:revisionPtr xmlns:r=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"/>"
     let more = "<functionGroups/><externalReferences/><calcPr calcId=\"1\"/><oleSize ref=\"A1\"/><customWorkbookViews/><pivotCaches/><smartTagPr/><smartTagTypes/><webPublishing/><fileRecoveryPr/><webPublishObjects/><extLst><ext uri=\"a\" xmlns:x=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x:workbookPr/></ext></extLst>"
     std.r#test.assert_eq_str("known", unread_in_book(known, more)?, "")
     for (after, want) in [
         ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\">1</definedName></definedNames>", "definedName 2 9 $DEFINED_NAME"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
-        ("<workbookPr date1904=\"1\"/>", "workbookPr 1 0 $FROM_1904"), ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
+        ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
     ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
 }
 
@@ -221,16 +221,16 @@ test "a formula is named, and its cell is left out when the file holds no value 
     std.r#test.assert_eq_str("named", unread_in_sheet(body)?, "f 3 5 $FORMULA\nf 3 5 $NOT_COMPUTED")
 }
 
-test "numbers that a format shows as a date or a time are named" {
-    let formats = [("0", ""), ("9", ""), ("14", DATE_AS_NUMBER), ("20", DATE_AS_NUMBER), ("22", DATE_AS_NUMBER), ("27", DATE_AS_NUMBER), ("37", ""), ("46", DATE_AS_NUMBER), ("49", ""), ("58", DATE_AS_NUMBER)]
-    let codes = [("yyyy-mm-dd", DATE_AS_NUMBER), ("h:mm", DATE_AS_NUMBER), ("[h]:mm", DATE_AS_NUMBER), ("mmm", DATE_AS_NUMBER), ("0&quot; days&quot;", ""), ("[Red]0.0;[Blue]d", ""), ("[&lt;100]0;[h]:mm", MAYBE_DATE), ("[&gt;9]0;0.0", ""), ("General", ""), ("[Red]General", ""), ("aaa", MAYBE_DATE), ("[$-411]e", MAYBE_DATE), ("bbbb", MAYBE_DATE), ("0.00E+00", ""), ("0e-0", ""), ("ge.m.d", DATE_AS_NUMBER)]
+test "numbers that a format shows as a date or a time are named when they print as numbers" {
+    let formats = [("0", ""), ("9", ""), ("14", DATE_AS_NUMBER), ("20", DATE_AS_NUMBER), ("22", DATE_AS_NUMBER), ("27", DATE_AS_NUMBER), ("37", ""), ("49", ""), ("58", DATE_AS_NUMBER)]
+    let codes = [("yyyy-mm-dd", DATE_AS_NUMBER), ("h:mm", DATE_AS_NUMBER), ("mmm", DATE_AS_NUMBER), ("0&quot; days&quot;", ""), ("[Red]0.0;[Blue]d", ""), ("[&lt;100]0;[h]:mm", MAYBE_DATE), ("[&gt;9]0;0.0", ""), ("General", ""), ("[Red]General", ""), ("aaa", MAYBE_DATE), ("[$-411]e", MAYBE_DATE), ("bbbb", MAYBE_DATE), ("0.00E+00", ""), ("0e-0", ""), ("ge.m.d", DATE_AS_NUMBER)]
     let cases = [(id.clone(), id.clone(), "", why.clone()) for (id, why) in formats]
     for i in 0..codes.len() { cases.push((codes[i].0.clone(), "${200 + i}", "<numFmt numFmtId=\"${200 + i}\" formatCode=\"${codes[i].0}\"/>", codes[i].1.clone())) }
     for (name, id, format, why) in cases {
         let styles = root("styleSheet", "<numFmts>$format</numFmts><cellXfs><xf/><xf numFmtId=\"$id\"/></cellXfs>")
-        let file = opened(workbook([page(rows("<row><c s=\"1\"><v>45</v></c><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\"/><c><v>1</v></c></row>"))], "", "", [("styles", "styles.xml", styles)]))?
+        let file = opened(workbook([page(rows("<row><c s=\"1\"><v>60</v></c><c s=\"1\" t=\"str\"><v>a</v></c><c s=\"1\"/><c><v>1</v></c></row>"))], "", "", [("styles", "styles.xml", styles)]))?
         std.r#test.assert_eq_str(name, unread(file, "xl/worksheets/s0.xml")?, if why == "" { "" } else { "c 1 0 $why" })
-        assert printed(file)?.contains("| 1 | 45 | a | 1 |")
+        assert printed(file)?.contains("| 1 | 60 | a | 1 |")
     }
     std.r#test.assert_eq_str("no styles", unread_in_sheet(rows("<row><c><v>1</v></c><c s=\"3\"><v>1</v></c></row>"))?, "c 1 0 $UNKNOWN_FORMAT")
 }

@@ -94,8 +94,7 @@ priv fn book_role(tag: solstice.Tag) -> ElementRole {
     if !(tag.space is .Excel) { return .Named(UNREAD_ELEMENT) }
     match tag.local {
         "sheets" | "extLst" => .Enter,
-        "workbookPr" => book_settings_role(tag),
-        "fileVersion" | "bookViews" | "workbookProtection" | "webPublishing" | "webPublishObjects" | "fileRecoveryPr" | "functionGroups" | "oleSize" | "fileSharing" | "customWorkbookViews" | "smartTagPr" | "smartTagTypes" => .NoContent {},
+        "fileVersion" | "workbookPr" | "bookViews" | "workbookProtection" | "webPublishing" | "webPublishObjects" | "fileRecoveryPr" | "functionGroups" | "oleSize" | "fileSharing" | "customWorkbookViews" | "smartTagPr" | "smartTagTypes" => .NoContent {},
         // These only link to parts, which are named themselves.
         "pivotCaches" | "externalReferences" => .NoContent {},
         _ => .Named(UNREAD_ELEMENT),

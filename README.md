@@ -29,7 +29,7 @@ All commands accept `--json` and exit `0` when clean or done, `1` when problems 
 
 - Open edited files in real Word, Excel, and PowerPoint to confirm that no repair prompt appears ([edit milestone](https://github.com/aayushbtw/solstice/milestone/2)).
 - `build --help` and a check of built files in real Word, followed by `build` for Excel workbooks, PowerPoint decks, and PDFs ([word build milestone](https://github.com/aayushbtw/solstice/milestone/3)).
-- `read` for the text and tables of Word, PowerPoint, and PDF files, and for the formulas, dates, and comments of Excel files.
+- `read` for the text and tables of Word, PowerPoint, and PDF files, and for the formulas and comments of Excel files.
 - PDF pages, forms, checks, and direct rendering.
 
 The full plan is in the [roadmap](https://github.com/aayushbtw/solstice/issues/15).

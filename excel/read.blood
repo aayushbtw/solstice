@@ -143,7 +143,7 @@ priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u
             if content is .Shared(text) { used[text] = true }
             if why != "" { survey.name(part, c.element, if content is .Nothing { characters_in(c.value) } else { 0 }, why) }
             if content is .Value(value) && value is .Number(_) {
-                let reason = reader.dates.reason(c.style)
+                let reason = reader.dates.reason(c.style, reader.is_1904)
                 if reason != "" { survey.name(part, c.element, 0, reason) }
             }
             if c.formula is .Some(f) { survey.name(part, solstice.qualified(f.tag.prefix, f.tag.local), std.text.char_count(f.text), formula_reason(f, !(content is .Nothing))) }

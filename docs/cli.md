@@ -112,13 +112,16 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 - Markdown shows a number with at most 15 significant digits. JSON has the digits of the file.
 - In Markdown, text has a `'` in front when `edit --set` would refuse it or read it as another type, and when it starts with `'` or `=`. JSON has the exact text.
 - A cell with a formula shows the last stored value. Without a stored value, the cell is left out.
-- A date or time prints as the number that the file stores, unless the file stores it as an ISO date. `not_checked` says when the numbers count from 1904.
+- A date prints as `2026-01-05`, a date with a time as `2026-01-05 10:30:00`, a time as `10:30:00`, and a duration as `37:30:00`. A date has a time when its cell format shows only a time or when its number has a fraction.
+- Times are rounded to whole seconds. JSON has the exact number of the file in `stored`.
+- A date or time prints as its number when Excel has no real date for it, such as a negative number or a day after 9999-12-31. In a workbook that counts days from 1900, so do 0 in a date format and 60 (Excel's false 1900-02-29). In one that counts from 1904, 0 is 1904-01-01 and 60 is a date.
+- A number also prints as it is when Solstice cannot tell whether the cell format shows a date. Examples are a format with a condition, or with number digits next to date letters, such as `0 days`. `not_checked` then says when the days count from 1904.
 - An error prints as itself, such as `#N/A`. A picture in a cell or another rich value prints as `<!-- rich value -->`, because Excel stores it as an error.
 - Text that does not fit the type of its cell prints as it is stored.
 
 In a worksheet, in the list of shared texts, and in the workbook part, `not_checked` names each kind of element that Solstice does not read, with its count. It names:
 
-- Formulas, cells that show a date or time as a number, and cells whose place or value is not valid.
+- Formulas, cells whose date or time prints as a number, and cells whose place or value is not valid.
 - Merged cells, hidden rows and columns, links, defined names, and page headers and footers.
 - Rules for data validation, conditional formats, filters, sparklines, embedded objects, and form controls.
 - Text that is struck through, raised, or lowered inside a cell. The text is printed, but not its look. A look that the style of a whole cell gives is not named.
