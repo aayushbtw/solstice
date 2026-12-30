@@ -735,6 +735,25 @@ class Words(Case):
         self.assert_same(row, output([*blocks, {"type": "change", "on": "t1!1", "kind": "deletion", "author": "Ben", "date": "2026-05-02"}]))
         self.assert_different(row, output(blocks), "t1!1: the deletion of the row or a cell in it by Ben is lost")
 
+    def test_other_paragraph_of_a_change(self) -> None:
+        end = f'<w:pPr><w:rPr>{changed("del", "Ben", "")}</w:rPr></w:pPr>'
+        files = word_file(p(r("a")) + p(end + r("b")) + p(r("c")) + p(changed("moveFrom", "Ben", r("d"))) + p(changed("moveTo", "Ben", r("d"))), (("rId1", "header", "header1.xml"),), {"word/header1.xml": root("hdr", p() * 4)})
+        blocks = [para("p1", "a"), para("p2", "b"), para("p3", "c"), para("p5", "d")]
+
+        def tell(joined: Block, moved: Block, back: Block) -> str:
+            return output([*blocks, told("p2", "deletion", "Ben", **{"paragraph_end": True, **joined}), told("p4", "move", "Ben", "d", **moved), told("p5", "move", "Ben", "d", **back)])
+
+        self.assert_same(files, tell({}, {}, {}))
+        self.assert_same(files, tell({"joined_with": "p3"}, {"to": "p5"}, {"from": "p4"}))
+        for joined, moved, back, want in (
+            ({"joined_with": "p9"}, {}, {}, 'p2: a change has `joined_with` "p9", and the file has no such paragraph'), ({"joined_with": "t1"}, {}, {}, "p2: a change has `joined_with`"),
+            ({"joined_with": "p1"}, {}, {}, 'p2: the output joins it with "p1", which is no later paragraph of its part'), ({"joined_with": "p2"}, {}, {}, 'p2: the output joins it with "p2"'),
+            ({"joined_with": "header1.p3"}, {}, {}, 'p2: the output joins it with "header1.p3"'), ({"to": "p3"}, {}, {}, "p2: a change that is no move has `to`"),
+            ({}, {"to": "p9"}, {}, 'p4: a change has `to` "p9"'), ({}, {}, {"from": "p9"}, 'p5: a change has `from` "p9"'),
+            ({}, {"joined_with": "p5"}, {}, "p4: a change that does not delete the paragraph mark has `joined_with`"), ({"joined_with": 3}, {}, {}, "p2: `joined_with` is not of the right type"),
+        ):
+            self.assert_different(files, tell(joined, moved, back), want)
+
     def test_row_told_by_a_paragraph_in_it(self) -> None:
         deleted_mark = p(f'<w:pPr><w:rPr>{changed("del", "Ben", "")}</w:rPr></w:pPr>')
         inner_table = tbl(1, tr(tc(p(changed("del", "Ben", '<w:r><w:delText>old</w:delText></w:r>')))))
@@ -756,6 +775,34 @@ class Words(Case):
         self.assert_same(files, output([para("p1", "new "), insertion, deletion]))
         self.assert_same(files, output([para("p1", "new "), {**insertion, "text": "new old"}, deletion]))
         self.assert_different(files, output([para("p1", "new "), insertion]), 'p1: the deletion by Ben of "old" is lost')
+
+    def test_changes_in_unusual_places(self) -> None:
+        gone = '<w:r><w:delText>old</w:delText></w:r>'
+        stray = word_file(p(r("a") + gone))
+        self.assert_same(stray, output([para("p1", "a")], [named("w:delText", 1, 3)]))
+        self.assert_different(stray, output([para("p1", "a")]), '"old"')
+        for kind, content, name in (("conflictIns", r("b"), "insertion"), ("conflictDel", gone, "deletion")):
+            words = {"insertion": "b", "deletion": "old"}[name]
+            files = word_file(p(r("a") + changed(kind, "Ben", content).replace(f"w:{kind}", f"w14:{kind}")))
+            text = para("p1", "ab" if name == "insertion" else "a")
+            self.assert_same(files, output([text, told("p1", name, "Ben", words)]))
+            self.assert_different(files, output([text]), f'p1: the {name} by Ben of "{words}" is lost')
+        around = word_file(changed("ins", "Ana", p() + p(r("b"))))
+        blocks = [para("p1"), para("p2", "b"), told("p2", "insertion", "Ana", "b")]
+        self.assert_same(around, output(blocks))
+        self.assert_same(around, output([*blocks, told("p1", "insertion", "Ana")]))
+        aid = word_file(p(f'<w:r><w:ruby><w:rt>{r("u")}{changed("ins", "Ana", r("mi"))}</w:rt><w:rubyBase>{r("x")}</w:rubyBase></w:ruby></w:r>'))
+        text = para("p1", "x", looks=[{"kind": "reading", "text": "x", "with": "umi"}])
+        self.assert_same(aid, output([text, told("p1", "insertion", "Ana", "mi")]))
+        self.assert_different(aid, output([text]), 'p1: the insertion by Ana of "mi" is lost')
+        page = word_file(p(changed("ins", "Ana", code("PAGE") + mark("separate")) + r("3") + mark("end")))
+        self.assert_same(page, output([para("p1", "3", fields=[{"code": "PAGE", "text": "3"}]), told("p1", "insertion", "Ana")]))
+        empty = word_file(p(r("a") + changed("del", "Ben", "<w:r><w:lastRenderedPageBreak/></w:r>")))
+        self.assert_same(empty, output([para("p1", "a"), told("p1", "deletion", "Ben")]))
+        self.assert_different(empty, output([para("p1", "a")]), 'p1: the deletion by Ben of "" is lost')
+        for content in (changed("moveFrom", "Ana", r("c")) + changed("moveTo", "Ana", r("b")), changed("moveTo", "Ana", r("b")) + changed("moveFrom", "Ana", r("c"))):
+            for words in ("bc", "cb"):
+                self.assert_same(word_file(p(content)), output([para("p1", "b"), told("p1", "move", "Ana", words)]))
 
     def test_notes_that_nobody_refers_to(self) -> None:
         notes = f'<w:footnote w:type="separator" w:id="0">{p(r("abc"))}</w:footnote><w:footnote w:id="7">{p(r("lonely"))}</w:footnote>'

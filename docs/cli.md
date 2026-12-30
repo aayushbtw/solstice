@@ -35,7 +35,7 @@ JSON fields:
 ./solstice read FILE [--only PLACE]... [--slide N] [--from PLACE] [--limit N] [--json]
 ```
 
-`read` prints the text, tables, headers, footers, notes, and comments of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
+`read` prints the text, tables, headers, footers, notes, comments, and tracked changes of Word files, the cells and formulas of Excel files, and the text, tables, notes, comments, and pictures of PowerPoint files. For every format, it reports how much the file holds and names what Solstice did not read.
 
 It accepts `.docx`, `.xlsx`, `.pptx`, and their macro and template kinds, such as `.xlsm` and `.dotx`. Solstice detects the format from the content of `FILE`, not from its name.
 
@@ -60,7 +60,7 @@ See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 
 The first line says what is shown, such as `all of p1 to p16`, `Costs!B2:D9 of 2 sheets`, or `none of p1 to p6` when nothing is shown. It names at most 5 places, then says how many more there are. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
-Today, the second line counts tables, footnotes, endnotes, comments, replies, headers, and footers in Word files, formulas and hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. What building blocks hold is not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+Today, the second line counts tables, footnotes, endnotes, comments, replies, headers, footers, tracked changes, formatting changes, and hidden texts in Word files, formulas and hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. What building blocks hold is not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
 For Word files, `read` prints:
 
@@ -73,6 +73,7 @@ For Word files, `read` prints:
 - Tabs, `<br>` for any break, no-break and soft characters, and readings over East Asian text. No-break characters, soft hyphens, and readings are also named in the comment.
 - Headers and footers, once each, after the body.
 - Footnotes, endnotes, and comments, once each, after the paragraph or table that refers to them.
+- Tracked changes, after the notes and comments of their paragraph or table.
 
 Every paragraph outside tables ends with its place, such as `<!-- p1 -->`, including empty paragraphs. A paragraph in a table has its place only in the JSON.
 
@@ -92,6 +93,23 @@ For footnotes, endnotes, and comments of Word files:
 - The text of a comment is plain. The addresses of its links, its field codes, and its lists and looks, such as headings and readings, are named under `not_checked`.
 - A mark without a note is named under `not_checked`. So is text in the same part that is outside every note and comment, and the text of the lines that Word puts between the body and its notes, when they hold any.
 
+For looks of text in Word files that change its meaning:
+
+- Hidden, struck-through, raised, and lowered text, and text in a symbol font, are printed and named in the comment, also when a style or the defaults of the document give that look. An example is `<!-- p3, hidden "key under the mat" -->`. The second line of the output counts the hidden texts.
+- Text that is raised or lowered names the word before it, as in `raised "2" after "m"`. A paragraph that is all raised or all lowered is not marked.
+- Characters that only a symbol font has are always named, with `unknown` when the file gives no font for them.
+
+For tracked changes in Word files:
+
+- The text reads as if all changes were accepted.
+- Each insertion, deletion, and move prints after the notes and comments of its paragraph, or of its table in Markdown and its row in JSON. It gives the author, the date as the file stores it, the words, and the word after it as `before`. An example is `<!-- change in p3 by Pat Example, 2024-05-04T09:30:00Z: deleted "ten" before "nine." -->`. In a table, Markdown also names the cell, such as `change in p6 in t1!B1`.
+- A move names the other paragraph at both places, such as `to p11` and `here from p4`, unless the file does not say which paragraphs belong together, such as when one paragraph came from two.
+- When the end of a paragraph is deleted, both paragraphs print, and the comment says which ones Word joins.
+- A changed row or cell is named by its place, such as `t1!3` or `t1!B3`. A deleted row still prints, and it is empty when its words are deleted too.
+- Changes of formatting are counted only in the second line. This count includes changed list numbering, merged cells, and content controls.
+- Text that one person inserted and another deleted prints as both.
+- Changed content without text, such as a picture, prints without words.
+
 In tables of Word files:
 
 - The comment above a table has its place, such as `t1`, its number of rows, and its merged ranges, such as `A2:A3`. Columns have letters and rows have numbers, as in Excel.
@@ -104,8 +122,7 @@ For Word files, `read` does not read these items yet and names them under `not_c
 
 - The title and description of a table, which are its alt text.
 - Building blocks, with their headers and footers.
-- Tracked changes. Inserted text is printed, and deleted text is not.
-- Hidden, struck-through, raised, and lowered text, and text in a symbol font, which are all still printed. Apart from hidden text, they are named only when the text itself has that setting, not when a style gives it.
+- Text that a table style hides, strikes, raises, or lowers, or gives a symbol font. It is still printed, and only the styles part is named.
 - Pictures, text boxes, symbols, equations, and form fields.
 - Field codes, second copies stored for older programs, and any element that Solstice does not know.
 
@@ -135,14 +152,15 @@ JSON fields:
 - `places`: the paragraphs of the main part of a Word file, such as `["p1:p13"]`, all sheets, such as `["Costs", "'Old prices'"]`, or all slides, such as `["slide1:slide5"]`. Paragraphs in headers, footers, notes, and comments are not among them. It is `[]` when the file has none or could not be read.
 - `shown`: the places that were printed, such as `["p1:p212"]`, `["Costs", "'Old prices'!1:40"]`, or `["slide1:slide3"]`. It has an area such as `Costs!A5:F5` when columns are left out. It is `[]` when the file has no blocks.
 - `next`: the place for `--from` after a cut, without quotes for a shell. It is `""` when nothing was cut.
-- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, and `comment`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
+- `blocks`: the blocks printed for the file. For Word, each block of text except a table row has `at` and `type` (`paragraph`, `heading`, `list_item`, or `table`), plus `level` for headings and list items, `label` for a computed list label, and `text` when non-empty. A `header` or `footer` block has `pages`, no `at`, and `"shown": false` when Word does not show it. Its text follows as blocks of their own. Word files can also have `footnote`, `endnote`, `comment`, and `change`. For PowerPoint, each slide is a block with `type` `slide`, `number`, and optional `hidden` and `section`, and text blocks add `list_item` with `level` and `label`. PowerPoint files can also have `table`, `picture`, `equation`, `slide_notes`, and `comment`. A text block can also have `links` (`text`, `to`), `fields` (`code`, `text`), `looks` (such as readings over East Asian text), and `"edit": false` when `edit --replace` does not find its text. A block of the type `columns_left_out` has the row in `on` and the place for `--only` in `only`.
   - A paragraph has the places of its footnotes and endnotes in `notes`. A `footnote` or `endnote` has `mark`, `on` with the paragraph or cell that refers to it, and optional `label` and `remark`. The block before a note that holds only tables has no `at` and no `text`.
   - A `table` has `rows` and `columns`, which are counts, and `merged`, a list of ranges, when it has merged cells. Its rows follow as blocks.
   - A row has `at`, such as `t1!2`, and `cells`, with a list of blocks for each column letter. A blank cell is left out. In a cell, a paragraph has no `type`, and an inner table is followed by its rows.
   - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
   - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
   - A `comment` has `on`, `author`, `date`, `text`, `replies` (`author`, `date`, `text`), and `resolved` when it is done. In a Word file, `about` has the words that it is about, and `"about_cut": true` means that `about` is only the start of the words. A comment in a Word file has `at` when nothing refers to it.
-- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
+  - A `change` has `on`, `kind` (`insertion`, `deletion`, or `move`), and optional `author`, `date`, `text`, `before`, `paragraph_end`, `joined_with`, `to`, and `from`.
+- `holds`: counts of what the whole file holds (`tables`, `footnotes`, `endnotes`, `headers`, `footers`, `tracked_changes`, `formatting_changes`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_texts`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 

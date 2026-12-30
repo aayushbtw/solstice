@@ -133,7 +133,7 @@ fn Labels.new(file: solstice.Opened, styles: Styles) -> Labels fails { solstice.
             },
             "lvl" => if !stands_in(reader, ["lvlOverride"]) { at = id_in(tag, "ilvl") },
             "vanish" => level.is_unfit = level.is_unfit || is_on(tag.attr(.Word, "val")),
-            "rStyle" => level.is_unfit = level.is_unfit || styles.style_hides(tag.attr(.Word, "val").to_owned(), false),
+            "rStyle" => level.is_unfit = level.is_unfit || (styles.style_look(tag.attr(.Word, "val").to_owned(), false).vanish ?? false),
             "rFonts" => level.is_unfit = level.is_unfit || has_symbol_font(tag),
             _ => {},
         }
@@ -374,7 +374,7 @@ priv fn number_word(kind: str, number: u64) -> Option<str> {
 
 /// Whether Word may show no number in front of the paragraph.
 priv fn ReadStory.may_hide_label(s: ReadStory) -> bool {
-    let is_hidden = s.draft.mark.vanish ?? s.styles.hide(s.draft.style, s.draft.mark.style)
+    let is_hidden = s.draft.mark.look.vanish ?? s.styles.hide(s.draft.style, s.draft.mark.style)
     is_hidden || s.is_covered || s.draft.has_section && s.draft.fragments.is_empty() && s.draft.text == ""
 }
 

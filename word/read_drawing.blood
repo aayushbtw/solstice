@@ -2,6 +2,7 @@ namespace solstice.word
 
 fn ReadStory.read_drawing(mut s: ReadStory) fails { solstice.Fault } {
     let tag = s.reader.tag()
+    if tag.space is .Math || tag.named(.Word, "drawing") || tag.named(.Word, "pict") || tag.named(.Word, "object") || tag.named(.Word, "sym") { s.add_to_changes("") }
     s.leave_out(if tag.space is .Math {
         "Solstice does not read equations yet."
     } else {

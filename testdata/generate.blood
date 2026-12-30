@@ -768,6 +768,29 @@ fn labels() -> Vec<Case> {
     ]
 }
 
+fn changes() -> Vec<Case> {
+    let mark: fn(u64) -> str = { id => "<w:rPr><w:del ${by(id)}/></w:rPr>" }
+    let moved: fn(u64, str) -> str = { id, side => "<w:move${side}RangeStart w:id=\"$id\" w:name=\"move1\" w:author=\"Pat Example\" w:date=\"2024-05-04T09:30:00Z\"/><w:move$side ${by(id + 1)}>${run("", "Bring a torch.")}</w:move$side><w:move${side}RangeEnd w:id=\"$id\"/>" }
+    let rows: Vec<str> = [
+        table_row("", "${table_cell("", plain("Boat"))}${table_cell("<w:cellIns ${by(5)}/>", para("", inserted(6, "Crew")))}"),
+        table_row("<w:ins ${by(7)}/>", "${table_cell("", para("", inserted(8, "Kestrel")))}${table_cell("", para("", inserted(9, "4")))}"),
+        table_row("<w:del ${by(10)}/>", "${table_cell("", para(mark(11), deleted(12, "Heron")))}${table_cell("<w:cellDel ${by(13)}/>", para("", deleted(14, "2")))}"),
+    ]
+    let found: Vec<(str, Option<u64>, str)> = [
+        ("deletion", .Some(3), ""), ("deletion", .Some(3), "ten"), ("insertion", .Some(3), "nine"), ("move", .Some(4), "Bring a torch."),
+        ("insertion", .None, ""), ("insertion", .Some(6), "Crew"), ("insertion", .None, ""), ("insertion", .Some(7), "Kestrel"), ("insertion", .Some(8), "4"),
+        ("deletion", .None, ""), ("deletion", .Some(9), ""), ("deletion", .Some(9), "Heron"), ("deletion", .None, ""), ("deletion", .Some(10), "2"),
+    ]
+    [
+        Case {
+            check: "read", name: "changes",
+            why: "The end of a paragraph is deleted, so accepting the changes joins it with the next one. One sentence moved, and a row and a cell of the table are inserted and deleted.",
+            parts: [document("${para(mark(1), "${run("", "The boat leaves at ")}${deleted(2, "ten")}${inserted(3, "nine")}${run("", ".")}")}${para("", "${run("", "Be early. ")}${moved(20, "From")}")}${table_of("", 2, std.text.join(rows, ""))}${para("", moved(30, "To"))}")],
+            problems: [Problem { check: "leftovers", kind: "tracked_${f.0}", paragraph: f.1, detail: f.2.clone() } for f in found],
+        },
+    ]
+}
+
 pub fn cases() -> Vec<Case> {
     let all = leftovers()
     all.append_move(opens())
@@ -778,6 +801,7 @@ pub fn cases() -> Vec<Case> {
     all.append_move(font_files())
     all.append_move(tables())
     all.append_move(labels())
+    all.append_move(changes())
     all
 }
 

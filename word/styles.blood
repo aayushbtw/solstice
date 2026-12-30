@@ -1,10 +1,79 @@
 namespace solstice.word
 
+/// The properties of text that change its meaning. None is what the style below decides. A font is "" when the theme gives it.
+struct TextLook {
+    vanish: Option<bool> = .None
+    strike: Option<bool> = .None
+    dstrike: Option<bool> = .None
+    baseline: Option<solstice.Shift> = .None
+    position: Option<solstice.Shift> = .None
+    ascii: Option<str> = .None
+    high: Option<str> = .None
+    east_asian: Option<str> = .None
+    cs: Option<bool> = .None
+    rtl: Option<bool> = .None
+    /// The font of w:cs in w:rFonts.
+    complex: Option<str> = .None
+}
+
+/// Reads an element directly in a w:rPr.
+fn TextLook.read(mut l: TextLook, tag: solstice.Tag) {
+    let value = tag.attr(.Word, "val")
+    match tag.local {
+        "vanish" => l.vanish = .Some(is_on(value)),
+        "strike" => l.strike = .Some(is_on(value)),
+        "dstrike" => l.dstrike = .Some(is_on(value)),
+        "vertAlign" => l.baseline = .Some(if value == "superscript" { .Raised } else if value == "subscript" { .Lowered } else { .Level }),
+        "position" => l.position = .Some(solstice.shift_of(value.to_owned())),
+        "cs" => l.cs = .Some(is_on(value)),
+        "rtl" => l.rtl = .Some(is_on(value)),
+        "rFonts" => l = TextLook { ascii: font_in(tag, "ascii", "asciiTheme"), high: font_in(tag, "hAnsi", "hAnsiTheme"), east_asian: font_in(tag, "eastAsia", "eastAsiaTheme"), complex: font_in(tag, "cs", "cstheme") }.or(l),
+        _ => {},
+    }
+}
+
+/// A longer name is cut, because the output repeats it for each look. The names in Word have at most 31 characters.
+const MAX_FONT_BYTES: u64 = 128
+
+priv fn font_in(tag: solstice.Tag, slot: str, theme: str) -> Option<str> {
+    if tag.attr(.Word, theme) != "" { return .Some("") }
+    let name = start_of(tag.attr(.Word, slot), MAX_FONT_BYTES)
+    if name == "" { .None } else { .Some(name) }
+}
+
+fn TextLook.stands_out(l: TextLook) -> bool {
+    (l.strike ?? false) || (l.dstrike ?? false) || !((l.baseline ?? .Level) is .Level) || !((l.position ?? .Level) is .Level) || [l.ascii.clone(), l.high.clone(), l.east_asian.clone(), l.complex.clone()].any({ font => is_symbol_font(font ?? "") })
+}
+
+/// At most the first `max` bytes, without a part of a character.
+fn start_of(text: str, max: u64) -> str { text[..text.floor_char_boundary(std.num.min(text.len(), max))].clone() }
+
+fn is_symbol_font(name: str) -> bool {
+    let font = std.text.ascii_lower_str(name)
+    font == "symbol" || font == "webdings" || font.starts_with("wingdings")
+}
+
+priv fn first_of<T: std.Clone>(a: Option<T>, b: Option<T>) -> Option<T> { if a is .None { b.clone() } else { a.clone() } }
+
+fn TextLook.or(l: TextLook, below: TextLook) -> TextLook {
+    TextLook {
+        vanish: first_of(l.vanish, below.vanish), strike: first_of(l.strike, below.strike), dstrike: first_of(l.dstrike, below.dstrike),
+        baseline: first_of(l.baseline, below.baseline), position: first_of(l.position, below.position),
+        ascii: first_of(l.ascii, below.ascii), high: first_of(l.high, below.high), east_asian: first_of(l.east_asian, below.east_asian),
+        cs: first_of(l.cs, below.cs), rtl: first_of(l.rtl, below.rtl), complex: first_of(l.complex, below.complex),
+    }
+}
+
+/// In a run of a complex script every character takes the font of that slot (ISO 29500-1, 17.3.2.26).
+fn TextLook.in_script(l: TextLook) -> TextLook {
+    if (l.cs ?? false) || (l.rtl ?? false) { TextLook { ascii: l.complex.clone(), high: l.complex.clone(), east_asian: l.complex.clone(), ..l.clone() } } else { l.clone() }
+}
+
 struct Style {
     id: str
     paragraph: bool
     based_on: str = ""
-    vanish: Option<bool> = .None
+    look: TextLook = TextLook {}
     outline: Option<u64> = .None
     num: Option<GivenNum> = .None
     num_level: Option<u64> = .None
@@ -23,13 +92,16 @@ const BODY_LEVEL: u64 = 9
 /// How many styles that are based on each other are looked at for a list level.
 const MAX_CHAIN: u64 = 32
 
-/// What the styles part says about hidden text, headings and numbering.
+/// What the styles part says about the looks of text, headings and numbering.
 pub struct Styles {
-    hidden_by_default: bool = false
+    /// What w:docDefaults gives.
+    defaults: TextLook = TextLook {}
     styles: Vec<Style> = []
     /// By type and id, such as `paragraph Title`.
     ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
     pub table_hides: bool = false
+    /// Whether a table style strikes, raises or lowers text or gives it a symbol font.
+    has_table_look: bool = false
     default_paragraph: str = ""
     default_character: str = ""
 }
@@ -77,12 +149,16 @@ pub fn Styles.read(part: str, move data: Vec<u8>) -> Styles fails { solstice.Fau
                         let last = out.styles.len() - 1
                         if tag.local == "numId" { out.styles[last].num = .Some(GivenNum { num: id_in(tag, "val"), from: last }) } else { out.styles[last].num_level = .Some(id_in(tag, "val")) }
                     },
-                    "vanish" => if reader.inside(1, .Word, "rPr") {
-                        if in_table_style && is_on(value) { out.table_hides = true }
-                        if reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].vanish = .Some(is_on(value)) }
-                        if reader.inside(2, .Word, "rPrDefault") { out.hidden_by_default = is_on(value) }
+                    _ => if reader.inside(1, .Word, "rPr") {
+                        if in_table_style && tag.local == "vanish" && is_on(value) { out.table_hides = true }
+                        if in_table_style && (reader.inside(2, .Word, "style") || reader.inside(2, .Word, "tblStylePr")) {
+                            let own = TextLook {}
+                            own.read(tag)
+                            if own.stands_out() { out.has_table_look = true }
+                        }
+                        if reader.inside(2, .Word, "style") { out.styles[out.styles.len() - 1].look.read(tag) }
+                        if reader.inside(2, .Word, "rPrDefault") { out.defaults.read(tag) }
                     },
-                    _ => {},
                 }
             },
             .Close => if is_title && reader.tag().named(.Word, "style") && out.styles[out.styles.len() - 1].outline is .None { out.styles[out.styles.len() - 1].outline = .Some(0) },
@@ -117,12 +193,25 @@ priv fn Styles.inherited<T: std.Clone>(s: Styles, own: Style -> Option<T>) -> Ve
 }
 
 fn Styles.inherit(mut s: Styles) {
-    let vanish = s.inherited({ style => style.vanish })
+    let vanish = s.inherited({ style => style.look.vanish })
+    let strike = s.inherited({ style => style.look.strike })
+    let dstrike = s.inherited({ style => style.look.dstrike })
+    let baseline = s.inherited({ style => style.look.baseline })
+    let position = s.inherited({ style => style.look.position })
+    let ascii = s.inherited({ style => style.look.ascii.clone() })
+    let high = s.inherited({ style => style.look.high.clone() })
+    let east_asian = s.inherited({ style => style.look.east_asian.clone() })
+    let cs = s.inherited({ style => style.look.cs })
+    let rtl = s.inherited({ style => style.look.rtl })
+    let complex = s.inherited({ style => style.look.complex.clone() })
     let outline = s.inherited({ style => style.outline })
     let num = s.inherited({ style => style.num })
     let num_level = s.inherited({ style => style.num_level })
     for i in 0..s.styles.len() {
-        s.styles[i].vanish = vanish[i]
+        s.styles[i].look = TextLook {
+            vanish: vanish[i], strike: strike[i], dstrike: dstrike[i], baseline: baseline[i], position: position[i],
+            ascii: ascii[i].clone(), high: high[i].clone(), east_asian: east_asian[i].clone(), cs: cs[i], rtl: rtl[i], complex: complex[i].clone(),
+        }
         s.styles[i].outline = outline[i]
         s.styles[i].num = num[i]
         s.styles[i].num_level = num_level[i]
@@ -135,8 +224,8 @@ fn Styles.used(s: Styles, id: str, paragraph: bool) -> Option<u64> {
     s.find(if paragraph { s.default_paragraph } else { s.default_character }, paragraph)
 }
 
-fn Styles.style_hides(s: Styles, id: str, paragraph: bool) -> bool {
-    if s.used(id, paragraph) is .Some(i) { s.styles[i].vanish ?? false } else { false }
+fn Styles.style_look(s: Styles, id: str, paragraph: bool) -> TextLook {
+    if s.used(id, paragraph) is .Some(i) { s.styles[i].look.clone() } else { TextLook {} }
 }
 
 /// The outline level of a paragraph style, from 0.
@@ -168,8 +257,14 @@ fn Styles.linked_num(s: Styles, id: str) -> u64 {
     if s.styles[i].num is .Some(given) { given.num } else { 0 }
 }
 
-/// Whether a run with these styles is hidden when it has no w:vanish of its own.
-/// w:vanish is a toggle: a paragraph style and a character style that both set it cancel out (ISO 29500-1, 17.7.3).
-pub fn Styles.hide(s: Styles, paragraph: str, character: str) -> bool {
-    s.hidden_by_default || s.style_hides(paragraph, true) != s.style_hides(character, false)
+/// w:vanish and w:strike are toggles: a paragraph style and a character style that both set one cancel out (ISO 29500-1, 17.7.3).
+fn Styles.look(s: Styles, paragraph: str, character: str) -> TextLook {
+    let below = s.style_look(paragraph, true)
+    let above = s.style_look(character, false)
+    let vanish = (s.defaults.vanish ?? false) || (below.vanish ?? false) != (above.vanish ?? false)
+    let strike = (s.defaults.strike ?? false) || (below.strike ?? false) != (above.strike ?? false)
+    TextLook { vanish: .Some(vanish), strike: .Some(strike), ..above.or(below).or(s.defaults) }
 }
+
+/// Whether a run with these styles is hidden when it has no w:vanish of its own.
+pub fn Styles.hide(s: Styles, paragraph: str, character: str) -> bool { s.look(paragraph, character).vanish ?? false }

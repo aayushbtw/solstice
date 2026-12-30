@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "why": "The end of a paragraph is deleted, so accepting the changes joins it with the next one. One sentence moved, and a row and a cell of the table are inserted and deleted.",
+  "exit": 1,
+  "problems": [
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "ten"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 3,
+      "detail": "nine"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_move",
+      "part": "word/document.xml",
+      "paragraph": 4,
+      "detail": "Bring a torch."
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 6,
+      "detail": "Crew"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 7,
+      "detail": "Kestrel"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_insertion",
+      "part": "word/document.xml",
+      "paragraph": 8,
+      "detail": "4"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 9,
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 9,
+      "detail": "Heron"
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "detail": ""
+    },
+    {
+      "check": "leftovers",
+      "kind": "tracked_deletion",
+      "part": "word/document.xml",
+      "paragraph": 10,
+      "detail": "2"
+    }
+  ]
+}

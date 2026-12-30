@@ -167,8 +167,7 @@ test "a paragraph that may show no number makes the next ones uncertain up to a 
         ("1/0 1/1 s1/1 1/1 1/0 1/1", "1. a) * * 2. a) number:2"), ("1/0 1/0=Gone 1/0", "1. * * number:2"), ("1/0 v1/0=Gone 1/0", "1. 2. 3."), ("s- h- 1/0", "- - 1."), ("h1/1 1/0 1/1", "* * a) number:2"),
     ])?
     std.r#test.assert_eq_str("section with text", labels_in(numbering, "", p("<w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr><w:sectPr/></w:pPr>${r("a")}"))?, "1.")
-    let look = read_body(p("<w:pPr><w:rPr><w:specVanish/></w:rPr></w:pPr>"))?
-    assert look.named == ["w:specVanish 1 0"]
+    assert read_body(p("<w:pPr><w:rPr><w:specVanish/></w:rPr></w:pPr>"))?.named.is_empty()
     let row: fn(str) -> str = { cells => "<w:tr>$cells</w:tr>" }
     for merge in ["<w:vMerge/>", "<w:hMerge/>", "<w:vMerge w:val=\"continue\"/>"] {
         let table = "<w:tbl>${row(cell("<w:vMerge w:val=\"restart\"/>", paragraphs("1/0 1/1")))}${row("${cell(merge, "<w:tbl>${row(cell("", paragraphs("1/1")))}</w:tbl>${paragraphs("1/1")}")}${cell("", paragraphs("1/1 1/0 1/1"))}")}</w:tbl>"
