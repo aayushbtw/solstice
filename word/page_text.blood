@@ -32,7 +32,7 @@ priv fn page_text_shape(name: str) -> solstice.Shape {
     solstice.Shape {
         name: name.clone(), whole: if name == "header" { HEADER } else { FOOTER },
         fields: [field("left", "\"Harbour survey\"", false), field("center", "\"Draft\"", false), field("right", "\"May 2026\"", false)],
-        hints: all_hints([renamed(["centre", "middle"], "center"), advised(["text", "content"], PUT_IN_POSITION), advised(["field"], PUT_FIELD_IN_POSITION), advised(["image", "images", "logo", "picture", "path", "src", "url", "file"], PUT_IMAGE_IN_CONTENT)]),
+        hints: all_hints([renamed(["centre", "middle"], "center"), advised(["text", "content"], PUT_IN_POSITION), advised(["field"], PUT_FIELD_IN_POSITION), advised(["image", "images", "logo", "picture"], PUT_IMAGE_IN_CONTENT)]),
     }
 }
 
@@ -90,7 +90,9 @@ priv fn read_page_text(mut d: solstice.Description, o: solstice.Object, name: st
         refuse_loose_text(mut d, v, name)
         return .None
     }
-    if refuse_blocks(mut d, v, TextRule { noun: name.clone(), empty: fill_or_leave_out(name) }) { return .None }
+    // Beside text, only the logo has to move.
+    let has_text = d.kind(v) is .Object && d.children(v).any({ field => ["left", "center", "centre", "middle", "right", "text", "content"].any({ place => place == name_of(d, field).lower() }) })
+    if !has_text && refuse_blocks(mut d, v, TextRule { noun: name.clone(), empty: fill_or_leave_out(name) }) { return .None }
     let found = d.object(v, page_text_shape(name))?
     let texts = [if found.get(place) is .Some(at) { read_position(mut d, at, name, place) } else { [] } for place in ["left", "center", "right"]]
     .Some(PageText { left: texts[0].clone(), center: texts[1].clone(), right: texts[2].clone() })
