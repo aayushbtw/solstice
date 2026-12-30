@@ -40,3 +40,515 @@ pub fn replace_in(mut pieces: Vec<str>, old: str, new: str) -> u64 {
     }
     count
 }
+
+/// What a match cannot cross. `Other` holds the name of an element.
+@derive(Eq)
+enum Edge { Tab, Break, Hyphen, SoftHyphen, Note, Picture, Symbol, Field, Equation, Control, Reading, Other(str) }
+
+fn Edge.words(e: Edge) -> str {
+    match e {
+        .Tab => "a tab",
+        .Break => "a line break",
+        .Hyphen => "a no-break hyphen that Word stores as an element",
+        .SoftHyphen => "a soft hyphen that Word stores as an element",
+        .Note => "a note mark",
+        .Picture => "a picture or drawing",
+        .Symbol => "a symbol",
+        .Field => "a field",
+        .Equation => "an equation",
+        .Control => "a content control that Word fills from another part",
+        .Reading => "a reading aid over the text",
+        .Other(name) => "the element $name",
+    }
+}
+
+/// The character that the edge looks like, or "" for one that a phrase leaves out.
+fn Edge.character(e: Edge) -> str {
+    match e {
+        .Tab | .Break => " ",
+        .Hyphen => "-",
+        _ => "",
+    }
+}
+
+/// An edge in a paragraph, with the text in it that is not searched.
+struct Gap { edge: Edge, text: str = "" }
+
+struct OpenLine { number: u64, gaps: Vec<Gap> = [] }
+
+/// The open paragraphs, the innermost last. Each has the gaps since its last searched text.
+struct Lines { count: u64 = 0, open: Vec<OpenLine> = [] }
+
+fn Lines.enter(mut l: Lines) {
+    l.count += 1
+    l.open.push(OpenLine { number: l.count })
+}
+
+/// The number of the innermost paragraph and its gaps, which start again.
+fn Lines.take(mut l: Lines) -> (u64, Vec<Gap>) {
+    let last = l.open.len()
+    if last == 0 { return (0, []) }
+    (l.open[last - 1].number, std.mem.replace(mut l.open[last - 1].gaps, []))
+}
+
+fn Lines.leave(mut l: Lines) -> (u64, Vec<Gap>) {
+    let (number, gaps) = l.take()
+    if !l.open.is_empty() { l.open.truncate(l.open.len() - 1) }
+    (number, gaps)
+}
+
+/// Records `tag` as an edge. One without an `Edge` of its own counts only when nothing else separates the texts.
+fn Lines.edge(mut l: Lines, edge: Option<Edge>, tag: Tag) {
+    let last = l.open.len()
+    if last == 0 { return }
+    let i = l.open[last - 1].gaps.len()
+    let .Some(e) = edge else {
+        if i == 0 { l.open[last - 1].gaps.push(Gap { edge: .Other(qualified(tag.prefix, tag.local)) }) }
+        return
+    }
+    while i > 0 && !(e is .Hyphen) {
+        i -= 1
+        let gap: view Gap = l.open[last - 1].gaps[i]
+        if gap.edge == e { return }
+        if gap.edge is .Hyphen || gap.text != "" { break }
+    }
+    l.open[last - 1].gaps.push(Gap { edge: e.clone() })
+}
+
+fn Lines.unread(mut l: Lines, edge: Option<Edge>, tag: Tag, text: str) {
+    let last = l.open.len()
+    if last == 0 { return }
+    let e: Edge = if edge is .Some(e) { e.clone() } else { .Other(qualified(tag.prefix, tag.local)) }
+    let count = l.open[last - 1].gaps.len()
+    if count > 0 && l.open[last - 1].gaps[count - 1].edge == e {
+        l.open[last - 1].gaps[count - 1].text.push(text)
+    } else {
+        l.open[last - 1].gaps.push(Gap { edge: e, text: text.clone() })
+    }
+}
+
+/// Text that a match may span, after `gaps`, in the paragraph with the number `line`.
+struct Strip { line: u64, gaps: Vec<Gap>, text: str }
+
+/// What the looser search makes of a piece of text.
+@derive(Copy, Eq)
+enum Form { Same, Blank, Hyphen, Gone }
+
+/// The size of the next piece of `text` from `at`, of at most `most` bytes when it stays the same, and its form.
+fn next_form(text: str, at: u64, most: u64) -> (u64, Form) {
+    let bytes: [u8] = text
+    let limit = std.num.min(most, text.len() - at) + at
+    let end = at
+    while end < limit {
+        match bytes[end] {
+            // The first bytes of the characters that change.
+            0x20 | 0x09 | 0x0A | 0x0D | 0xC2 | 0xE2 | 0xEF => break,
+            _ => end += 1,
+        }
+    }
+    if end > at { return (end - at, .Same) }
+    let next = std.text.decode_char(text, at)
+    let form: Form = match next.c {
+        0x20 | 0x09 | 0x0A | 0x0D | 0xA0 | 0x202F => .Blank,
+        0x2011 => .Hyphen,
+        0xAD | 0xFFFD => .Gone,
+        _ => .Same,
+    }
+    (next.len, form)
+}
+
+/// A gap in `Loose.text`.
+struct Crossing { edge: Edge, start: u64, end: u64, holds_text: bool }
+
+/// A strip in `Loose.text`. `opens_blank` is whether it starts with a space that is one with the space before it.
+@derive(Copy)
+struct Run { strip: u64, start: u64, end: u64, opens_blank: bool }
+
+/// The text of a line with one kind of space and hyphen, where spaces in a row are one.
+struct Loose { text: str = "", crossings: Vec<Crossing> = [], runs: Vec<Run> = [] }
+
+/// Returns whether `text` starts with a space that is one with the space before it.
+fn Loose.add(mut l: Loose, text: str) -> bool {
+    let start = l.text.len()
+    let opens_blank = false
+    let at: u64 = 0
+    while at < text.len() {
+        let (size, form) = next_form(text, at, text.len())
+        match form {
+            .Same => l.text.push(text[at..at + size]),
+            .Hyphen => l.text.push("-"),
+            .Blank => if !l.text.ends_with(" ") { l.text.push(" ") } else if l.text.len() == start { opens_blank = true },
+            .Gone => {},
+        }
+        at += size
+    }
+    opens_blank
+}
+
+fn Loose.cross(mut l: Loose, gap: Gap) {
+    let start = l.text.len()
+    l.add(gap.edge.character())
+    l.add(gap.text)
+    l.crossings.push(Crossing { edge: gap.edge.clone(), start, end: l.text.len(), holds_text: gap.text != "" })
+}
+
+/// A place in the text of a strip, and the same place in `Loose.text`.
+@derive(Copy)
+struct Cursor { run: u64 = 0, at: u64 = 0, loose: u64 = 0, after_blank: bool = false }
+
+fn Cursor.go(mut p: Cursor, text: str, to: u64) {
+    while p.loose < to && p.at < text.len() {
+        let (size, form) = next_form(text, p.at, to - p.loose)
+        p.at += size
+        if form is .Gone || form is .Blank && p.after_blank { continue }
+        p.loose += if form is .Same { size } else { 1 }
+        p.after_blank = form is .Blank
+    }
+}
+
+/// A match of the looser search. `inner` are the edges that it crosses, `outer` those that it starts or ends with, and `within` those that hold a part of it.
+/// `exact` is its text in the file, when it has no edges.
+struct Hit { part: str, exact: str = "", inner: Vec<Edge> = [], outer: Vec<Edge> = [], within: Vec<Edge> = [], is_searched: bool = true }
+
+fn Hit.has_edges(h: Hit) -> bool { !(h.inner.is_empty() && h.outer.is_empty() && h.within.is_empty()) }
+
+/// OLD in the form that the looser search takes. `head` and `tail` are what it has at each end before or after its first and last visible character.
+/// `has_slash`, `has_note` and `has_break` say what `read` could have added to it.
+struct Phrase { text: str, loose: str = "", head: str = "", tail: str = "", has_slash: bool = false, has_note: bool = false, has_break: bool = false }
+
+fn Phrase.loosen(mut p: Phrase) {
+    let loose = Loose {}
+    loose.add(p.text)
+    if loose.text.trim() == "" { return }
+    p.loose = loose.text
+    let first = p.text.len()
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < p.text.len() {
+        let (size, form) = next_form(p.text, at, p.text.len())
+        if form is .Same | .Hyphen {
+            first = std.num.min(first, at)
+            last = at + size
+        }
+        at += size
+    }
+    p.head = p.text[..first].clone()
+    p.tail = p.text[last..].clone()
+}
+
+/// Whether OLD gives `e` itself, in the text `blank` at one of its ends.
+fn Edge.is_given(e: Edge, blank: str) -> bool {
+    match e {
+        .Break => blank.contains("\n"),
+        .SoftHyphen => blank.contains("\u{AD}"),
+        .Symbol => blank.contains("\u{FFFD}"),
+        _ => false,
+    }
+}
+
+/// The match of `p` from `start` to `end`. `first` is the first crossing that does not end before it, and `run` the first strip that ends after its first space.
+/// A space at one end of it is the one that touches the rest of the match, when the strip has one there.
+fn Loose.hit(l: Loose, p: Phrase, start: u64, end: u64, first: u64, run: u64) -> Hit {
+    let hit = Hit { part: "" }
+    let left = if p.loose.starts_with(" ") { start + 1 } else { start }
+    let right = if p.loose.ends_with(" ") { end - 1 } else { end }
+    let has_head = run < l.runs.len() && (l.runs[run].start < left || l.runs[run].start == left && l.runs[run].opens_blank)
+    let from = if has_head { left } else { start }
+    let covered: u64 = 0
+    for i in first..l.crossings.len() {
+        let c: view Crossing = l.crossings[i]
+        if c.start > end { break }
+        let low = std.num.max(c.start, from)
+        let high = std.num.min(c.end, end)
+        if high > low { covered += high - low }
+        let is_space = c.edge is .Tab | .Break
+        if c.holds_text && high > low {
+            hit.within.push(c.edge.clone())
+        } else if c.end <= left && c.edge.is_given(p.head) || c.start >= right && c.edge.is_given(p.tail) {
+            hit.outer.push(c.edge.clone())
+        } else if c.start > left && c.end < right {
+            hit.inner.push(c.edge.clone())
+        } else if c.end > left && c.start < right {
+            if high > low { hit.outer.push(c.edge.clone()) }
+        } else if left > start && !has_head && c.end == left || right < end && c.start == right {
+            if is_space { hit.outer.push(c.edge.clone()) } else { hit.inner.push(c.edge.clone()) }
+        }
+    }
+    hit.is_searched = covered < end - from
+    hit
+}
+
+/// The text in the file of a match without edges. `cursor` moves on to its end.
+fn Loose.exact(l: Loose, p: Phrase, start: u64, end: u64, run: u64, mut cursor: Cursor, strips: Vec<Strip>) -> str {
+    let text: view str = strips[l.runs[run].strip].text
+    if cursor.run != run || cursor.loose == 0 {
+        let base = l.runs[run].start
+        cursor = Cursor { run, loose: base, after_blank: base > 0 && l.text.byte(base - 1) == ' ' }
+    }
+    cursor.go(text, start)
+    while cursor.at < text.len() {
+        let (size, form) = next_form(text, cursor.at, 1)
+        if !(form is .Gone || form is .Blank && !p.loose.starts_with(" ")) { break }
+        cursor.at += size
+    }
+    let from = cursor.at
+    cursor.go(text, end)
+    let to = cursor.at
+    let at = to
+    while p.loose.ends_with(" ") && at < text.len() {
+        let (size, form) = next_form(text, at, 1)
+        if !(form is .Gone | .Blank) { break }
+        at += size
+        if form is .Blank { to = at }
+    }
+    text[from..to].clone()
+}
+
+/// The end of the note mark that `read` prints at `at`, such as `[^1]`.
+fn note_mark_end(text: str, at: u64) -> Option<u64> {
+    if !text[at..].starts_with("[^") { return .None }
+    let from = if text[at + 2..].starts_with("e") { at + 3 } else { at + 2 }
+    let end = from
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end > from && text[end..].starts_with("]") && !text[end + 1..].starts_with("(") { .Some(end + 1) } else { .None }
+}
+
+/// `old` without what `read` adds to the text of a file.
+fn without_marks(old: str) -> Phrase {
+    let p = Phrase { text: "" }
+    let i: u64 = 0
+    while i < old.len() {
+        let size = std.text.decode_char(old, i).len
+        if old.byte(i) == '\\' && i + 1 < old.len() {
+            let next = std.text.decode_char(old, i + 1)
+            let is_mark = next.c > ' ' && next.c < 0x7F && !std.text.is_ascii_alnum(old.byte(i + 1)) || next.c == 0xFFFD
+            if is_mark || i == 0 && (next.c == ' ' || next.c == '\t') {
+                p.has_slash = true
+                i += 1
+                size = next.len
+            }
+        } else if old[i..].starts_with("<br>") {
+            p.has_break = true
+            p.text.push("\n")
+            i += 4
+            continue
+        } else if note_mark_end(old, i) is .Some(end) {
+            p.has_note = true
+            i = end
+            continue
+        }
+        p.text.push(old[i..i + size])
+        i += size
+    }
+    p
+}
+
+/// Looks for text like `old`, which has no match, to say why. `form` is the place in `phrases` of the one that matched. A lower `form` is better, then a lower `kind`:
+/// 0 for a match without edges, 1 for one with edges, 2 for one in text that is not searched.
+struct Near { old: str, phrases: Vec<Phrase>, hit: Option<Hit> = .None, form: u64 = 0, kind: u64 = 0, count: u64 = 0 }
+
+fn Near.new(old: str) -> Near {
+    let phrases: Vec<Phrase> = [Phrase { text: old.clone() }]
+    let plain = without_marks(old)
+    if plain.text != old { phrases.push(plain) }
+    for p in mut phrases { p.loosen() }
+    Near { old: old.clone(), phrases }
+}
+
+fn Near.search(mut n: Near, part: str, line: Loose, strips: Vec<Strip>) {
+    for form in 0..n.phrases.len() {
+        if n.count > 0 && n.form < form { return }
+        let size = n.phrases[form].loose.len()
+        if size == 0 { continue }
+        let first: u64 = 0
+        let run: u64 = 0
+        let from: u64 = 0
+        let cursor = Cursor {}
+        while true {
+            let start = line.text.find_from(n.phrases[form].loose, from) catch { NotFound { .. } => break }
+            from = start + size
+            let left = if n.phrases[form].loose.starts_with(" ") { start + 1 } else { start }
+            while first < line.crossings.len() && line.crossings[first].end < start { first += 1 }
+            while run < line.runs.len() && line.runs[run].end <= left { run += 1 }
+            let hit = line.hit(n.phrases[form], start, from, first, run)
+            if !hit.has_edges() { hit.exact = line.exact(n.phrases[form], start, from, run, mut cursor, strips) }
+            // A <br> that is an ordinary space in the file is another place.
+            let has_break = hit.inner.contains(.Break) || hit.outer.contains(.Break) || holds_line_break(hit.exact)
+            if n.phrases[form].has_break && !has_break || hit.exact == n.old { continue }
+            let kind: u64 = if !hit.is_searched { 2 } else if hit.has_edges() { 1 } else { 0 }
+            if n.form > form { n.count = 0 }
+            if n.count == 0 || kind < n.kind {
+                hit.part = part.clone()
+                n.hit = .Some(hit)
+                n.form = form
+                n.kind = kind
+            }
+            n.count += 1
+        }
+    }
+}
+
+fn Near.look(mut n: Near, part: str, strips: Vec<Strip>) {
+    let lines: Vec<Vec<u64>> = []
+    for i in 0..strips.len() {
+        while lines.len() <= strips[i].line { lines.push([]) }
+        lines[strips[i].line].push(i)
+    }
+    for line in lines {
+        let loose = Loose {}
+        for i in line {
+            for gap in strips[i].gaps { loose.cross(gap) }
+            let start = loose.text.len()
+            let opens_blank = loose.add(strips[i].text)
+            loose.runs.push(Run { strip: i, start, end: loose.text.len(), opens_blank })
+        }
+        n.search(part, loose, strips)
+    }
+}
+
+fn joined_words(words: Vec<str>) -> str {
+    let out = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push(if i + 1 == words.len() { " and " } else { ", " }) }
+        out.push(words[i])
+    }
+    out
+}
+
+fn named_edges(edges: Vec<Edge>) -> str {
+    let words: Vec<str> = []
+    for e in edges {
+        if !(e is .Other(_) || words.contains(e.words())) { words.push(e.words()) }
+    }
+    if words.is_empty() { edges[0].words() } else { joined_words(words) }
+}
+
+const SPECIAL: [(str, str); 6] = [
+    ("\u{A0}", "a no-break space (U+00A0)"), ("\u{202F}", "a narrow no-break space (U+202F)"), ("\u{2011}", "a no-break hyphen (U+2011)"),
+    ("\u{AD}", "a soft hyphen (U+00AD)"), ("\t", "a tab (U+0009)"), ("\u{FFFD}", "a replacement character (U+FFFD)"),
+]
+
+fn count_spaces(text: str) -> u64 {
+    let count: u64 = 0
+    for c in text.chars() {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xA0 || c == 0x202F { count += 1 }
+    }
+    count
+}
+
+fn holds_line_break(text: str) -> bool { text.contains("\n") || text.contains("\r") }
+
+/// Whether nobody can see the character `c`, or tell it from another one.
+fn needs_code(c: u32) -> bool { std.text.is_term_hazard(c) || SPECIAL.any({ special => std.text.decode_char(special.0, 0).c == c }) }
+
+fn has_special(text: str) -> bool {
+    for c in text.chars() {
+        if needs_code(c) { return true }
+    }
+    false
+}
+
+/// `text` as one word of bash or zsh, with codes for the characters that nobody can see.
+fn shell_word(text: str) -> str {
+    if !has_special(text) {
+        if !text.contains("'") { return "'$text'" }
+        if !["\"", "$", "`", "\\", "!"].any({ c => text.contains(c) }) { return "\"$text\"" }
+    }
+    let out = "$$'"
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let c: view str = text[at..at + next.len]
+        // An interactive bash 3.2 expands a ! after a \'.
+        if next.c == '!' || needs_code(next.c) {
+            for b in std.bytes.of_str(c) {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, b.to_u64(), 2)
+            }
+        } else {
+            if next.c == '\\' || next.c == '\'' { out.push("\\") }
+            out.push(c)
+        }
+        at += next.len
+    }
+    out.push("'")
+    out
+}
+
+/// The message and fix for a match that crosses no edge, so that only characters differ.
+fn differing(exact: str, p: Phrase, app: str) -> (str, str) {
+    let extra: Vec<str> = []
+    let missing: Vec<str> = []
+    for (c, name) in SPECIAL {
+        let here = exact.count(c)
+        let given = p.text.count(c)
+        if here > given { extra.push(name.clone()) }
+        if given > here { missing.push(name.clone()) }
+    }
+    let new_characters = extra.len()
+    if holds_line_break(exact) {
+        extra.push("a line break")
+    } else if count_spaces(exact) != count_spaces(p.text) {
+        extra.push("a different number of spaces")
+    }
+    let added: Vec<str> = []
+    if p.has_slash { added.push("the \\") }
+    if p.has_note { added.push("the note mark") }
+    if extra.is_empty() && missing.is_empty() && added.is_empty() { extra.push("its spaces or hyphens in another order") }
+    let message = "The file has \"$exact\""
+    if !extra.is_empty() { message.push(" with ${joined_words(extra)}") }
+    if !added.is_empty() { message.push("${if extra.is_empty() { "" } else { "," }} without ${joined_words(added)} that read adds") }
+    message.push(".")
+    if !missing.is_empty() { message.push(" OLD has ${joined_words(missing)}, which the file does not have there.") }
+
+    let shorter = "Give a shorter phrase without ${if new_characters > 1 { "them" } else { "it" }}"
+    let word = shell_word(exact)
+    let fix = if holds_line_break(exact) || app == "Word" && exact.contains("\t") {
+        "Give a shorter phrase, without the line break or tab in the text."
+    } else if !has_special(exact) {
+        "Give OLD as $word."
+    } else if new_characters > 0 {
+        "$shorter, or in bash or zsh give OLD as $word."
+    } else {
+        "In bash or zsh, give OLD as $word."
+    }
+    (message, fix)
+}
+
+/// Says why `old` has no match, or None when nothing like it was found.
+fn Near.problem(n: Near, number: u64, app: str) -> Option<Problem> {
+    let .Some(hit) = n.hit else { return .None }
+    let phrase: view Phrase = n.phrases[n.form]
+    let old = n.old
+    let sides = "Edit the text on each side of it on its own, with enough words to match only there."
+    let (message, fix) = if !hit.is_searched {
+        let edges = hit.within.clone()
+        edges.append_cloned(hit.outer)
+        ("\"$old\" is only in ${named_edges(edges)}, which Solstice does not search.", "Change it in $app.")
+    } else if !hit.within.is_empty() {
+        let others = [e.clone() for e in hit.inner if !(e is .Other(_)) && !hit.within.contains(e)]
+        let also = if others.is_empty() { "" } else { " It also crosses ${named_edges(others)}." }
+        ("\"$old\" is there, but a part of it is in ${named_edges(hit.within)}, which Solstice does not search.$also", sides.clone())
+    } else if !hit.inner.is_empty() {
+        ("\"$old\" is there, but it crosses ${named_edges(hit.inner)}, which a match cannot cross.", sides.clone())
+    } else if !hit.outer.is_empty() {
+        ("\"$old\" is there, but it starts or ends with ${named_edges(hit.outer)}, which a match cannot hold.", "Leave that out of OLD and NEW.")
+    } else {
+        differing(hit.exact, phrase, app)
+    }
+    if n.kind == 1 && phrase.has_slash { fix.push(" Leave out the \\ that read adds.") }
+    if n.count > 1 { message.push(if n.count == 2 { " There is 1 other near match." } else { " There are ${n.count - 1} other near matches." }) }
+    let problem = edit_problem("not_found", .Some(number), message, fix)
+    problem.part = hit.part.clone()
+    .Some(problem)
+}
+
+/// What to do about an `old` that is nowhere in the file.
+fn unfound_fix(old: str) -> str {
+    let p = without_marks(old)
+    let steps: Vec<str> = []
+    if p.has_break { steps.push("<br> stands for a line break or a new paragraph in a table cell, so edit the text on each side of it on its own") }
+    if p.has_slash { steps.push("leave out the \\ that it adds") }
+    if steps.is_empty() { return "Give it exactly as it is in the file, or leave out this edit." }
+    "If you copied it from read, ${joined_words(steps)}. Otherwise, give it exactly as it is in the file."
+}

@@ -286,7 +286,7 @@ JSON fields:
 - `format`: `word`, `excel`, or `powerpoint` (absent when Solstice cannot detect the format).
 - `written`: whether `OUT` was written.
 - `edits`: one item per edit in input order with `edit` (`replace` or `set`), `target`, `value`, `count`, and `parts`. Each item of `parts` has a `part` and its `count`, and for PowerPoint the `slide` number. For Excel, `wrote` describes how Solstice parsed the value (such as `number 5` or `date 2026-01-05, stored as 46027`), and is absent when refused.
-- `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `unknown_slide`, `broken_edit`, `not_writable`, and the Excel kinds below.
+- `problems`: same fields as `check`, plus optional 1-based `edit`. Unreadable files use the `opens` kinds, `unreadable`, or `unknown_format`. Other kinds are `wrong_option`, `bad_value`, `not_supported`, `signed`, `not_found`, `unknown_slide`, `broken_edit`, `not_writable`, and the Excel kinds below. [When a phrase is not found](#when-a-phrase-is-not-found) explains `not_found`.
 - `not_checked`: content Solstice did not search, stored results that may be out of date (`recalculation`), or a new Excel formula that Solstice cannot fully check (`index_of_zero`, `circular_reference`).
 
 ### Word (`--replace`)
@@ -298,7 +298,7 @@ JSON fields:
 Searches the body, headers, footers, footnotes, endnotes, tables, links, content controls, and text boxes. Matching is exact and case-sensitive.
 
 - Only the characters that differ between `OLD` and `NEW` change, keeping surrounding formatting intact. New text takes the formatting of the first replaced character. Inserted text takes the formatting of the character before it, or the character after it at the start of a match.
-- A match can cross formatting changes and tracked deletions. It cannot cross a paragraph end, tab, line break, field edge, footnote mark, or picture.
+- A match can cross formatting changes and tracked deletions. It cannot cross a paragraph end, tab, line break, field edge, footnote or endnote mark, picture, symbol, equation, reading aid over East Asian text, or a hyphen that Word stores as an element.
 - When a text box is stored twice, Solstice edits both copies and counts it once. A part where only the fallback copy matched is listed in `parts` with a `count` of 0. The edit is refused when no part has a match outside a fallback copy.
 - Field results (such as a table of contents) are edited, though Word may recompute them. Deleted tracked text stays in the file, and edits are not recorded as tracked changes.
 - `bad_value` means `OLD` or `NEW` contains a tab or line break, or `NEW` contains a character XML does not allow.
@@ -314,12 +314,25 @@ Searches the body, headers, footers, footnotes, endnotes, tables, links, content
 Searches the slides that the presentation lists, in shapes, groups, tables, placeholders, and links. Matching is exact and case-sensitive, and formatting follows the same rule as in Word.
 
 - `--slide N` counts slides from 1 in presentation order, including hidden slides. File names in the archive and a custom first slide number do not matter. Without `--slide`, all listed slides are searched.
-- A match can cross formatting changes. It cannot cross a paragraph end, line break, field, or equation. A tab is ordinary text.
+- A match can cross formatting changes. It cannot cross a paragraph end, line break, field, or equation. A tab is ordinary text, so `OLD` must have a tab where the file has one.
 - An edit that removes all text of a run leaves the empty run in place.
 - When content is stored twice, Solstice edits both copies and counts it once. A slide where only the fallback copy matched is listed in `parts` with a `count` of 0. The edit is refused when no slide has a match outside a fallback copy.
 - `bad_value` means `OLD` or `NEW` contains a line break, or `NEW` contains a character XML does not allow. `unknown_slide` means the presentation has no slide `N`, or lists one that the file does not hold.
 - Fields (such as slide numbers and dates), equations, notes, comments, charts, diagrams, embedded files, controls, and VML drawings are not searched and are listed under `not_checked` when present. Without `--slide`, so are slides the presentation does not list. Layouts and masters are listed when they hold text outside their placeholders.
 - Document properties, alt text, link URLs, bullet characters, and placeholder prompts in layouts are not searched and are not listed under `not_checked`.
+
+### When a phrase is not found
+
+When `OLD` has no match in a Word or PowerPoint file, Solstice searches again for text that looks the same. This second search never replaces anything. The exit status stays `1`, and the kind stays `not_found`. The message and the fix give the reason, and `part` names the part that has the text.
+
+- **Other characters.** The file has a no-break space, a no-break hyphen, a soft hyphen, a tab, a line break inside a piece of text, or a different number of spaces where `OLD` does not, or the other way round. The message names the character and its code. The fix gives the text to use, as `$'north\xc2\xa0wall'` for bash or zsh when it has a character that you cannot see. When the text has a line break, or a tab in Word, the fix asks for a shorter phrase, because `OLD` cannot hold those.
+- **Marks from `read`.** `OLD` has a `\` or a note mark such as `[^1]` that `read` added. The fix gives the text without it.
+- **Something in between.** The phrase crosses a tab, line break, note mark, picture, symbol, field, or another element that a match cannot cross. Edit the text on each side on its own. `OLD` may leave a symbol out or have `�` for it.
+- **Text that is not searched.** The phrase, or a part of it, is in a PowerPoint field, an equation, or a data-bound content control.
+
+When several places look the same, the message describes one and counts the others. It prefers a place that differs only in its characters.
+
+When the second search finds nothing either, `part` is absent. If `OLD` has a `<br>` or a `\` that `read` could have added, the fix says what it stands for.
 
 ### Excel (`--set`)
 
