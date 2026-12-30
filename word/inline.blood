@@ -297,10 +297,15 @@ priv fn has_bullets(text: str, started: bool) -> bool {
 
 priv fn has_quotes(text: str, started: bool) -> bool { started && text.starts_with("> ") || text.contains("\n> ") }
 
+priv fn without_quotes(line: str) -> str {
+    let at: u64 = 0
+    while line[at..].starts_with("> ") { at += 2 }
+    line[at..].clone()
+}
+
 /// The words of a line without its `> ` marks, or "" for a line that is only marks.
 priv fn quoted_words(line: str) -> str {
-    let rest = line.clone()
-    while rest.starts_with("> ") { rest = rest[2..].clone() }
+    let rest = without_quotes(line)
     if rest.trim() == ">" { "" } else { rest }
 }
 
@@ -385,9 +390,11 @@ priv fn beside_code(text: str) -> str {
 /// How to keep the names of languages, which stand after the marks of code blocks and do not print.
 priv fn code_names(text: str) -> str {
     let names: Vec<str> = []
-    for m in fences(text) {
-        let name = text[m.from..line_end(text, m.from)].trim().trim_matches("`").trim()
-        if has_words(name) && !names.contains(name) { names.push(name) }
+    for part in [text.clone(), unquoted_lines(beside_code(text), true, false)] {
+        for m in fences(part) {
+            let name = part[m.from..line_end(part, m.from)].trim().trim_matches("`").trim()
+            if has_words(name) && !names.contains(name) { names.push(name) }
+        }
     }
     let shown = fitting(std.text.join(["{\"type\": \"paragraph\", \"text\": ${std.json.encode(name)}}" for name in names], ", "), MAX_FIXED_PART)
     if names.is_empty() { "" } else { " To show the name of the language, put it in a paragraph block${if shown is .Some(json) { ": $json" } else { " before the code" }}." }
@@ -398,8 +405,7 @@ priv fn unquoted_lines(text: str, started: bool, alone: bool) -> str {
     let lines: Vec<str> = []
     let is_start = started
     for line in text.split("\n") {
-        let words = line.clone()
-        while is_start && words.starts_with("> ") { words = words[2..].clone() }
+        let words = if is_start { without_quotes(line) } else { line.clone() }
         is_start = true
         if !alone || has_words(words) && words.trim() != ">" { lines.push(words) }
     }
@@ -958,7 +964,8 @@ priv fn split(p: Chunk, text: str, rule: TextRule, mut lost: Vec<Lost>) -> Optio
 
 priv fn split_lines(mut parts: Vec<Part>, p: Chunk, text: str, rule: TextRule, mut ranks: Vec<Rank>, mut lost: Vec<Lost>) {
     if rule.quote {
-        add_quoted(mut parts, p, unquoted_lines(text, true, true), mut lost)
+        let words = [quoted_words(line) for line in text.split("\n")]
+        add_quote(mut parts, p, mut words, mut lost)
         return
     }
     let lines: Vec<str> = []
