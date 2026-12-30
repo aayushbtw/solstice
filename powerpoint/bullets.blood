@@ -126,7 +126,7 @@ fn family_of(kind: str) -> str {
 
 priv fn plain_kind(kind: str) -> str { if kind == "ctrTitle" { "title" } else if kind == "" { "obj" } else { kind.clone() } }
 
-/// The list styles of a layout or a master. The maps have the first placeholder with each number, kind and family.
+/// The list styles of a layout or a master, also of the notes. The maps have the first placeholder with each number, kind and family.
 struct SheetStyles {
     holders: Vec<(Holder, ListStyle)> = []
     by_index: std.BTreeMap<str, u64> = std.BTreeMap.new()
@@ -173,6 +173,7 @@ fn SheetStyles.read(part: str, move data: Vec<u8>) -> SheetStyles fails { solsti
             "a:lstStyle" if count > 2 && path.names[count - 2] == "p:txBody" && path.names[count - 3] == "p:sp" => list_depth = count,
             _ => {},
         }
+        if count > 3 && path.names[1] == "p:notesStyle" { out.body.read(path.names[2..], tag) }
         if count < 5 || path.names[1] != "p:txStyles" { continue }
         match path.names[2] {
             "p:titleStyle" => out.title.read(path.names[3..], tag),

@@ -1,6 +1,6 @@
 namespace solstice.powerpoint
 
-const MORE: str = "$NAMES xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\" xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:am=\"http://schemas.microsoft.com/office/drawing/2017/model3d\" xmlns:morph=\"http://schemas.microsoft.com/office/powerpoint/2015/09/main\""
+const MORE: str = "$NAMES xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\" xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:am=\"http://schemas.microsoft.com/office/drawing/2017/model3d\" xmlns:p15=\"http://schemas.microsoft.com/office/powerpoint/2012/main\" xmlns:morph=\"http://schemas.microsoft.com/office/powerpoint/2015/09/main\""
 
 struct ReadResult { lines: Vec<str>, named: str, reasons: Vec<str>, blocks: Vec<solstice.Block>, survey: solstice.Survey }
 
@@ -43,11 +43,29 @@ priv fn shown(content: Vec<solstice.Inline>) -> str {
     out
 }
 
+/// Such as `t1 2x3 merged A1:B1` for a table, `t1!1 A(p1 red) C(p2 gate)` for a row and `picture on slide1: a boat (ppt/media/boat.png)`.
+priv fn extra_line(body: solstice.Body) -> str {
+    let on: fn(Option<solstice.Place>) -> str = { place => if place is .Some(at) { at.name().replace("slide1.", "") } else { "nothing" } }
+    match body {
+        .Table { rows, columns, merged, .. } => "${rows}x$columns${if merged.is_empty() { "" } else { " merged ${std.text.join([a.name() for a in merged], " ")}" }}",
+        .Row(.Blocks(cells)) => std.text.join(["${letters_of(c.0)}(${std.text.join([line_of(b) for b in c.1], "; ")})" for c in cells], " "),
+        .Picture { on: place, alt, part } => "picture on ${on(place)}: $alt ($part)",
+        .Equation { on: place, text, .. } => "equation on ${on(place)}: $text",
+        .SlideNotes(place) => "notes of ${place.name()}",
+        .Comment { on: place, author, date, text, replies, is_resolved, .. } => {
+            let lines: Vec<str> = ["comment on ${on(place)}, $author, $date${if is_resolved { ", resolved" } else { "" }}: $text"]
+            for r in replies { lines.push("reply, ${r.author}, ${r.date}: ${r.text}") }
+            std.text.join(lines, "\n")
+        },
+        _ => "?",
+    }
+}
+
 /// Such as `p2 -1 "a." red gate (not searched)`: the place, the level of a list item, the label and the text.
 priv fn line_of(b: solstice.Block) -> str {
     let place = if b.at is .Some(at) { at.name().replace("slide1.", "") } else { "" }
     if b.body is .Slide { number, is_hidden, section } { return "slide$number $is_hidden $section".trim() }
-    let .Paragraph(paragraph) = b.body else { return "?" }
+    let .Paragraph(paragraph) = b.body else { return "$place ${extra_line(b.body)}".trim() }
     let kind = match paragraph.kind { .Plain => "", .Heading(level) => "h$level ", .ListItem(level) => "-$level " }
     let label = if paragraph.label == "" { "" } else { "\"${paragraph.label}\" " }
     "$place $kind$label${shown(paragraph.content)}${if b.is_searched { "" } else { " (not searched)" }}"
@@ -57,15 +75,22 @@ priv fn read_file(data: Vec<u8>) -> ReadResult fails { solstice.Fault } {
     let file = solstice.open(data)?
     let story = Blocks.new(file)?
     let blocks: Vec<solstice.Block> = []
-    while story.next(file)? is .Some(passage) { blocks.push(passage.block.clone()) }
+    while story.next(file)? is .Some(passage) {
+        blocks.push(passage.block.clone())
+        for b in passage.after { blocks.push(b.clone()) }
+    }
     let survey = survey(file)?
     let own = [u.clone() for u in survey.not_checked if u.part == FIRST || u.part == "ppt/presentation.xml"]
     ReadResult { lines: [line_of(b) for b in blocks], named: std.text.join(["${u.element} ${u.count} ${u.characters}" for u in own], ", "), reasons: [u.reason.clone() for u in own], blocks, survey }
 }
 
 /// Reads one slide. The lines leave out those of the slides themselves.
-priv fn read_with(slide: str, setup: Setup) -> ReadResult fails { zip.Error, solstice.Fault } {
-    let got = read_file(slide_file(slide, setup)?)?
+priv fn read_with(slide: str, setup: Setup) -> ReadResult fails { zip.Error, solstice.Fault } { without_slides(read_file(slide_file(slide, setup)?)?) }
+
+/// `read_with` for parts of more than 64 KiB, which `solstice.pack` cannot store.
+priv fn read_large(slide: str, setup: Setup) -> ReadResult fails { zip.Error, solstice.Fault } { without_slides(read_file(solstice.zipped(slide_parts(slide, setup))?)?) }
+
+priv fn without_slides(move got: ReadResult) -> ReadResult {
     got.lines = [l.clone() for l in got.lines if !l.starts_with("slide")]
     got
 }
@@ -96,7 +121,7 @@ test "a place is the slide that edit changes, also when it is listed twice, miss
     let got = read_file(data)?
     assert got.lines == ["slide1 true", "p1 sea", "slide3 false", "slide3.p1 red", "slide4 true"]
     std.r#test.assert_eq_str("places", got.survey.places[0].name(), "slide1:slide4")
-    std.r#test.assert_eq("hidden", got.survey.holds[0].count, 2)
+    std.r#test.assert_eq("hidden", got.survey.holds[4].count, 2)
     assert got.reasons.any({ reason => reason == "Solstice did not find slide 2, which the presentation lists." })
     for (number, text) in [(1u64, "sea"), (3, "red"), (4, "sea")] {
         provide { std.sys.MemFs } {
@@ -141,7 +166,7 @@ test "a section whose name is on no slide is named" {
 test "the presentation part names its custom shows and what Solstice does not know" {
     for (inner, named) in [
         ("<p:sldSz cx=\"1\"/><p:kinsoku/><p:defaultTextStyle><a:defPPr><a:defRPr/></a:defPPr><a:lvl1pPr><a:defRPr/></a:lvl1pPr></p:defaultTextStyle>", ""), ("<p:custShowLst><p:custShow name=\"x\"/></p:custShowLst>", "p:custShowLst 1 0"),
-        ("<p:odd/>", "p:odd 1 0"), ("<n:odd>sea</n:odd>", "n:odd 1 3"), ("<p:sldSz>sea<n:odd/></p:sldSz>", "p:sldSz 1 3, n:odd 1 0"),
+        ("<p:odd/>", "p:odd 1 0"), ("<n:odd>sea</n:odd>", "n:odd 1 3"), ("<p:sldSz>sea<n:odd/></p:sldSz>", "p:sldSz 1 3, n:odd 1 0"), (sp(p(r("sea"))), "p:sp 1 3"), ("<m:oMath/>", "m:oMath 1 0"),
     ] {
         std.r#test.assert_eq_str(inner, read_with("", Setup { presentation: inner.clone() })?.named, named)
     }
@@ -150,7 +175,7 @@ test "the presentation part names its custom shows and what Solstice does not kn
 test "the title comes first, and each paragraph keeps its number from the XML" {
     let title: fn(str) -> str = { kind => holder("type=\"$kind\"", "${p(r("Low"))}${p(r("tide"))}") }
     for kind in ["title", "ctrTitle"] {
-        assert_reads([("${sp(p(r("a")))}${table(p(r("b")))}<p:grpSp>${title(kind)}</p:grpSp>${sp("${p("")}${p(r("c"))}")}", "p4 h1 Low\np5 h1 tide\np1 a\np6 \np7 c", "a:tbl 1 5")])?
+        assert_reads([("${sp(p(r("a")))}${table(p(r("b")))}<p:grpSp>${title(kind)}</p:grpSp>${sp("${p("")}${p(r("c"))}")}", "p4 h1 Low\np5 h1 tide\np1 a\nt1 1x2\nt1!1 A(p2 b) B(p3 gate)\np6 \np7 c", "")])?
     }
 }
 
@@ -168,7 +193,7 @@ test "placeholders without content are left out, and other empty paragraphs are 
     assert_reads([
         (holder("type=\"title\"", p("<a:endParaRPr/>")), "", ""), (holder("idx=\"1\"", "${p("")}${p(r(""))}"), "", ""), (sp("${p("")}${p(r(""))}"), "p1 \np2 ", ""),
         (holder("type=\"title\"", "${p("")}${p(r("a"))}"), "p1 \np2 h1 a", ""), (holder("idx=\"1\"", p("<a:fld type=\"slidenum\"/>")), "p1 {slidenum }", ""), (holder("idx=\"1\"", p("<a:br/>")), "p1 \n", ""),
-        (holder("idx=\"1\"", p("<a14:m><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>")), "p1 ", "a14:m 1 1"),
+        (holder("idx=\"1\"", p("<a14:m><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>")), "p1 \nequation on p1: x", "a14:m 1 0"),
     ])?
 }
 
@@ -479,7 +504,7 @@ test "the first copy is read, and a later one is named when it has other text" {
     let gate = sp(p(r("gate")))
     assert_reads([
         (copies(sp(p(r("a"))), sp(p(r("a")))), "p1 a", ""), (copies(sp(p(r("a"))), gate), "p1 a", "mc:Fallback 1 4"), (copies("", gate), "", "mc:Fallback 1 4"),
-        (copies("${sp(p(r("a")))}$gate", gate), "p1 a\np2 gate", ""), (copies(table(p(r("a"))), gate), "", "a:tbl 1 5"), (copies("<p:pic/>", "<p:pic/>"), "", "p:pic 1 0"),
+        (copies("${sp(p(r("a")))}$gate", gate), "p1 a\np2 gate", ""), (copies(table(p(r("a"))), gate), "t1 1x2\nt1!1 A(p1 a) B(p2 gate)", ""), (copies("<p:pic/>", "<p:pic/>"), "", "p:pic 1 0"),
         (copies(sp(p("${r("ga")}${r("te")}")), gate), "p1 gate", ""), (sp(p(copies("<a14:m/>", r("\u{A0}")))), "p1 ", "a14:m 1 0"), (sp(p(copies(r("a"), r("b")))), "p1 a", "mc:Fallback 1 1"),
         ("<mc:AlternateContent><mc:Fallback>$gate</mc:Fallback></mc:AlternateContent>${sp(p(r("b")))}", "p1 gate\np2 b", ""),
         ("<mc:AlternateContent><mc:Choice>$gate</mc:Choice><mc:Choice>${sp(p(r("b")))}</mc:Choice><mc:Fallback>${sp(p(r("b")))}</mc:Fallback></mc:AlternateContent>", "p1 gate", "mc:Choice 1 1"),
@@ -535,9 +560,9 @@ priv fn media_shape(inner: str) -> str { "<p:sp><p:nvSpPr><p:nvPr>$inner</p:nvPr
 
 test "each kind of content that is not read yet is named with its reason" {
     for (inner, element, words) in [
-        (frame_of("<a:tbl/>"), "a:tbl", "tables"), ("<p:pic><p:nvPicPr><p:cNvPr descr=\"a boat\"/><p:cNvPicPr/></p:nvPicPr><p:blipFill/><p:spPr/></p:pic>", "p:pic", "pictures"),
-        (frame_of("<c:chart r:id=\"x\"/>"), "c:chart", "charts"), (frame_of("<dgm:relIds/>"), "dgm:relIds", "diagrams"), (frame_of("<p:oleObj><p:embed/><p:pic/></p:oleObj>"), "p:oleObj", "embedded files"), (frame_of(copies("<p:oleObj/>", "<p:oleObj><p:pic/></p:oleObj>")), "p:oleObj", "embedded files"),
-        (frame_of(copies("<am:model3d/>", "")), "am:model3d", "3D models"), (frame_of("<a:odd/>"), "a:odd", "does not know"), ("<p:contentPart/>", "p:contentPart", "ink"), ("<p:controls><p:control/></p:controls>", "p:controls", "controls"),
+        ("<p:pic><p:nvPicPr><p:cNvPr descr=\"a boat\"/><p:cNvPicPr/></p:nvPicPr><p:blipFill/><p:spPr/></p:pic>", "p:pic", "does not have this picture"),
+        (frame_of("<c:chart r:id=\"x\"/>"), "c:chart", "charts"), (frame_of("<dgm:relIds/>"), "dgm:relIds", "diagrams"), (frame_of("<p:oleObj><p:embed/></p:oleObj>"), "p:oleObj", "embedded files"), (frame_of(copies("<p:oleObj/>", "<p:oleObj><p:pic/></p:oleObj>")), "p:oleObj", "embedded files"),
+        (frame_of(copies("<am:model3d/>", "")), "am:model3d", "3D models"), (frame_of("<a:odd/>"), "a:odd", "does not know"), ("<p:contentPart/>", "p:contentPart", "ink"), ("<p:controls><p:control/></p:controls>", "p:control", "controls"),
         ("<m:oMath/>", "m:oMath", "equations"), (sp(p("<a14:m><m:oMathPara/></a14:m>")), "a14:m", "equations"),
         (media_shape("<a:audioFile r:link=\"x\"/>"), "a:audioFile", "sound and video"), (media_shape("<a:videoFile/>"), "a:videoFile", "sound and video"), (media_shape("<a:audioCd><a:st/><a:end/></a:audioCd>"), "a:audioCd", "sound and video"), (media_shape("<a:wavAudioFile/>"), "a:wavAudioFile", "sound and video"),
         (shape_named("", "<a:hlinkClick r:id=\"web\"/>"), "a:hlinkClick", "links on shapes"), (shape_named("", "<a:hlinkHover r:id=\"web\"/>"), "a:hlinkHover", "mouse is over"),
@@ -547,7 +572,7 @@ test "each kind of content that is not read yet is named with its reason" {
         let got = read_tree(inner)?
         std.r#test.assert_msg(got.named.starts_with("$element 1 ") && got.reasons.len() == 1 && got.reasons[0].contains(words), "$inner: ${got.named} ${std.text.join(got.reasons, " ")}")
     }
-    assert_reads([(shape_named("descr=\" \"", "<a:hlinkClick r:id=\"\" action=\"ppaction://noaction\"/>"), "", ""), ("<p:pic><p:nvPicPr><p:cNvPr><a:hlinkClick r:id=\"web\"/></p:cNvPr><p:nvPr><a:videoFile/></p:nvPr></p:nvPicPr></p:pic>", "", "p:pic 1 0, a:hlinkClick 1 0, a:videoFile 1 0")])?
+    assert_reads([(shape_named("descr=\" \"", "<a:hlinkClick r:id=\"\" action=\"ppaction://noaction\"/>"), "", ""), ("<p:pic><p:nvPicPr><p:cNvPr><a:hlinkClick r:id=\"web\"/></p:cNvPr><p:nvPr><a:videoFile/></p:nvPr></p:nvPicPr></p:pic>", "", "a:hlinkClick 1 0, a:videoFile 1 0, p:pic 1 0")])?
 }
 
 test "layouts and masters are named only when they have text of their own" {
@@ -566,9 +591,9 @@ test "layouts and masters are named only when they have text of their own" {
     }
 }
 
-test "notes, comments and their authors each have their reason" {
+test "notes and comments of no listed slide are named" {
     let modern: fn(str) -> str = { root => "<x:$root xmlns:x=\"http://schemas.microsoft.com/office/powerpoint/2018/8/main\"/>" }
-    for (text, words) in [(root_of("notes", ""), "speaker notes"), (root_of("cmLst", ""), "comments in"), (modern("cmLst"), "comments in"), (root_of("cmAuthorLst", ""), "authors"), (modern("authorLst"), "authors"), (modern("notes"), "this part")] {
+    for (text, words) in [(root_of("notes", ""), "first notes of each slide"), (root_of("cmLst", ""), "comments of slides"), (modern("cmLst"), "comments of slides"), (modern("notes"), "this part")] {
         let got = read_with("", Setup { parts: [solstice.part("ppt/more.xml", text)] })?
         std.r#test.assert_msg(got.survey.not_checked.any({ u => u.part == "ppt/more.xml" && u.reason.contains(words) }), text)
     }
@@ -602,13 +627,25 @@ priv fn stretches_of(content: Vec<solstice.Inline>, mut out: Vec<str>) {
     }
 }
 
+/// The blocks and those in their cells.
+priv fn with_cells(blocks: Vec<solstice.Block>) -> Vec<solstice.Block> {
+    let out: Vec<solstice.Block> = []
+    for b in blocks {
+        if b.body is .Row(.Blocks(cells)) {
+            for c in cells { out.append_move(c.1.clone()) }
+        }
+        out.push(b.clone())
+    }
+    out
+}
+
 test "edit finds every text that read gives between two marks on its slide" {
     let files: Vec<Vec<u8>> = [
         slide_file(full_slide(), Setup {})?, solstice.pack(solstice.pptx())?.to_bytes(), solstice.zipped(solstice.powerpoint_parts())?, solstice.zipped(solstice.strict_parts(solstice.powerpoint_parts()))?,
     ]
     let count: u64 = 0
     for data in files {
-        for b in read_file(data)?.blocks {
+        for b in with_cells(read_file(data)?.blocks) {
             let .Some(at) = b.at else { continue }
             let .Slide(number) = at.section else { continue }
             let .Paragraph(paragraph) = b.body else { continue }
@@ -639,6 +676,10 @@ test "a slide prints as Markdown and as JSON" {
             - Close the gate <!-- slide1.p1, label "1." -->
             See [the harbour](https://example.com/tide%20x), page 3 now<br>a\tb <!-- slide1.p2, raised "a" after "now", field slidenum "3" -->
             leftrightfirstlast <!-- slide1.p3 -->
+            <!-- table slide1.t1, all 1 row -->
+            | cell | gate |
+            | --- | --- |
+
             stray <!-- slide1.p6 -->
              in side <!-- slide1.p7 -->
             one copy <!-- slide1.p9 -->

@@ -1,0 +1,190 @@
+namespace solstice.powerpoint
+
+/// `is_across` and `is_down` are whether the file says that a cell to the left or above covers it.
+struct ReadCell { span: u64 = 1, rows: u64 = 1, is_across: bool = false, is_down: bool = false, blocks: Vec<solstice.Block> = [] }
+
+/// The columns of a cell. `is_covered` is whether the span of a cell to its left covers it.
+@derive(Copy)
+struct Spot { left: u64, right: u64, is_covered: bool }
+
+/// An area that the next row can continue, at most `rows` times. `is_met` is whether that row says so, and `is_ended` whether another cell takes its place there.
+@derive(Copy)
+struct OpenArea { index: u64, left: u64, right: u64, rows: u64, is_met: bool = false, is_ended: bool = false }
+
+/// `areas` are in the order of their first cell, and `open` in the order of their columns.
+struct Grid { rows: u64 = 0, columns: u64 = 0, areas: Vec<solstice.excel.Area> = [], open: Vec<OpenArea> = [] }
+
+/// A span from 1 to `most`. It is 1 when it is not a whole number.
+priv fn span_in(tag: solstice.Tag, name: str, most: u64) -> u64 {
+    let text = tag.attr(.None, name).trim()
+    let from: u64 = if text.starts_with("+") { 1 } else { 0 }
+    if text.len() == from || solstice.excel.digits_end(text, from) != text.len() { return 1 }
+    std.num.clamp(std.num.parse_u64(text[from..]) ?? most, 1, most)
+}
+
+priv fn spots_of(cells: Vec<ReadCell>, has_spans: bool) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let left: u64 = 1
+    let right: u64 = 0
+    for c in cells {
+        let is_covered = has_spans && c.is_across && left <= right
+        if !is_covered {
+            left = std.num.max(left, right + 1)
+            right = if has_spans && !c.is_across { left + c.span - 1 } else { left }
+        }
+        out.push(Spot { left, right: if is_covered { left } else { right }, is_covered })
+        left += 1
+    }
+    out
+}
+
+priv fn width_of(spots: Vec<Spot>) -> u64 {
+    let width: u64 = 0
+    for s in spots { width = std.num.max(width, s.right) }
+    width
+}
+
+/// Returns the column of each cell. In a row that is too wide for a table each cell takes one column.
+fn Grid.add(mut g: Grid, cells: Vec<ReadCell>) -> Vec<u64> {
+    g.rows += 1
+    let spots = spots_of(cells, true)
+    if width_of(spots) > solstice.excel.MAX_COLUMN { spots = spots_of(cells, false) }
+    g.columns = std.num.max(g.columns, width_of(spots))
+    g.meet(cells, spots)
+    g.join(cells, spots)
+    [s.left for s in spots]
+}
+
+/// Ends the open areas from the one at `at` that reach into the columns up to `right`.
+priv fn Grid.end_open(mut g: Grid, at: u64, right: u64) {
+    let i = at
+    while i < g.open.len() && g.open[i].left <= right {
+        g.open[i].is_ended = true
+        i += 1
+    }
+}
+
+/// Finds the open areas that this row continues.
+priv fn Grid.meet(mut g: Grid, cells: Vec<ReadCell>, spots: Vec<Spot>) {
+    let at: u64 = 0
+    for i in 0..cells.len() {
+        while at < g.open.len() && g.open[at].right < spots[i].left { at += 1 }
+        if !cells[i].is_down {
+            if !spots[i].is_covered { g.end_open(at, spots[i].right) }
+        } else if at < g.open.len() && g.open[at].left == spots[i].left {
+            g.open[at].is_met = true
+        }
+    }
+}
+
+/// Continues those areas and starts new ones.
+priv fn Grid.join(mut g: Grid, cells: Vec<ReadCell>, spots: Vec<Spot>) {
+    let open: Vec<OpenArea> = []
+    let at: u64 = 0
+    for i in 0..cells.len() {
+        let Spot { left, right, is_covered } = spots[i]
+        if is_covered { continue }
+        while at < g.open.len() && g.open[at].right < left { at += 1 }
+        if cells[i].is_down {
+            if at < g.open.len() && g.open[at].left <= left && g.open[at].is_met && !g.open[at].is_ended { continue }
+            g.end_open(at, right)
+        }
+        let rows = if cells[i].is_across { 1 } else { cells[i].rows }
+        if rows > 1 { open.push(OpenArea { index: g.areas.len(), left, right, rows: rows - 1 }) }
+        if rows > 1 || right > left { g.areas.push(solstice.excel.Area { top: g.rows, left, bottom: g.rows, right }) }
+    }
+    for o in g.open {
+        if !o.is_met || o.is_ended { continue }
+        g.areas[o.index].bottom = g.rows
+        if o.rows > 1 { open.push(OpenArea { index: o.index, left: o.left, right: o.right, rows: o.rows - 1 }) }
+    }
+    open.sort_by { a, b => a.left.cmp(b.left) }
+    g.open = open
+}
+
+fn Grid.merged(g: Grid) -> Vec<solstice.excel.Area> { [a for a in g.areas if a.top < a.bottom || a.left < a.right] }
+
+priv fn is_blank_block(b: solstice.Block) -> bool {
+    let .Paragraph(p) = b.body else { return false }
+    p.kind is .Plain && p.label == "" && p.content.is_empty()
+}
+
+/// Reads a:tbl. Its passages come at the end, so nothing stands between its rows.
+fn ReadSlide.read_table(mut s: ReadSlide) fails { solstice.Fault } {
+    if s.in_table { return s.leave_out(PLACE_REASON)? }
+    s.in_table = true
+    let number = s.tables
+    let grid = Grid {}
+    let columns: u64 = 0
+    let rows: Vec<solstice.Passage> = []
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let tag = s.reader.tag()
+        if tag.named(.Drawing, "tblPr") {
+            s.read_look()?
+        } else if tag.named(.Drawing, "tblGrid") {
+            columns += s.read_columns()?
+        } else if tag.named(.Drawing, "tr") {
+            let after: Vec<solstice.Block> = []
+            let cells = s.read_row(mut after)?
+            let starts = grid.add(cells)
+            let filled: Vec<(u64, Vec<solstice.Block>)> = []
+            for i in 0..starts.len() {
+                if !cells[i].blocks.all({ b => is_blank_block(b) }) { filled.push((starts[i], std.mem.take(mut cells[i].blocks))) }
+            }
+            rows.push(s.table_passage(number, .Some(.Rows { first: grid.rows, last: grid.rows }), .Row(.Blocks(filled)), after))
+        } else {
+            s.read_beside()?
+        }
+    }
+    s.in_table = false
+    s.push(s.table_passage(number, .None, .Table { rows: grid.rows, columns: std.num.max(columns, grid.columns), merged: grid.merged() }, []))
+    for row in move rows { s.push(row) }
+}
+
+priv fn ReadSlide.table_passage(s: ReadSlide, number: u64, cells: Option<solstice.Cells>, move body: solstice.Body, move after: Vec<solstice.Block>) -> solstice.Passage {
+    let at = solstice.Place { section: s.section.clone(), spot: .Table { number, cells } }
+    solstice.Passage { block: solstice.Block { at: .Some(at), is_searched: s.section is .Slide(_), body }, after }
+}
+
+fn ReadSlide.read_columns(mut s: ReadSlide) -> u64 fails { solstice.Fault } {
+    let count: u64 = 0
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        if s.reader.tag().named(.Drawing, "gridCol") { count += 1 }
+        s.check_look()?
+    }
+    count
+}
+
+/// `after` gets what belongs to the paragraphs of its cells.
+fn ReadSlide.read_row(mut s: ReadSlide, mut after: Vec<solstice.Block>) -> Vec<ReadCell> fails { solstice.Fault } {
+    let cells: Vec<ReadCell> = []
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        if s.reader.tag().named(.Drawing, "tc") { cells.push(s.read_cell(mut after)?) } else { s.read_beside()? }
+    }
+    cells
+}
+
+fn ReadSlide.read_cell(mut s: ReadSlide, mut after: Vec<solstice.Block>) -> ReadCell fails { solstice.Fault } {
+    let tag = s.reader.tag()
+    let cell = ReadCell { span: span_in(tag, "gridSpan", solstice.excel.MAX_COLUMN + 1), rows: span_in(tag, "rowSpan", std.u64.MAX), is_across: is_on(tag.attr(.None, "hMerge")), is_down: is_on(tag.attr(.None, "vMerge")) }
+    let shape = std.mem.replace(mut s.shape, Shape {})
+    let titles = std.mem.replace(mut s.titles, [])
+    let others = std.mem.replace(mut s.others, [])
+    let depth = s.reader.depth()
+    while s.next_open(depth)? {
+        let inner = s.reader.tag()
+        if inner.named(.Drawing, "txBody") { continue }
+        if inner.named(.Drawing, "tcPr") { s.read_look()? } else { s.read_element()? }
+    }
+    s.shape = shape
+    let passages = std.mem.replace(mut s.titles, titles)
+    passages.append_move(std.mem.replace(mut s.others, others))
+    for passage in move passages {
+        cell.blocks.push(passage.block)
+        after.append_move(passage.after)
+    }
+    cell
+}

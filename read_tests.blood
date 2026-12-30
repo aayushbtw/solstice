@@ -254,7 +254,7 @@ test "the content that a format cannot read yet has its own reason" {
     let word = read_parts(word_with("", [part("word/media/image1.png", "x"), xml_part("word/comments.xml", "w:comments", ""), xml_part("word/endnotes.xml", "w:endnotes", ""), xml_part("word/footer1.xml", "w:ftr", "")]))?
     for (r, cases) in [
         (excel, [("xl/sharedStrings.xml", "This is not the list of shared texts that the workbook uses, so Solstice does not read it."), ("xl/styles.xml", UNREAD_PART)].to_vec()),
-        (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice does not read speaker notes in PowerPoint files yet."), ("ppt/slideMasters/slideMaster1.xml", "Solstice does not read the text of slide masters.")]),
+        (powerpoint, [("ppt/notesSlides/notesSlide1.xml", "Solstice reads only the first notes of each slide that the presentation lists."), ("ppt/slideMasters/slideMaster1.xml", "Solstice does not read the text of slide masters.")]),
         (word, [("word/media/image1.png", "Solstice does not read pictures, sound or video yet."), ("word/comments.xml", "Solstice does not read comments in Word files yet."), ("word/endnotes.xml", "Solstice does not read footnotes and endnotes in Word files yet."), ("word/footer1.xml", "Solstice does not read headers and footers in Word files yet.")]),
     ] {
         for (name, reason) in cases { std.r#test.assert_eq_str(name, std.text.join([u.reason.clone() for u in r.not_checked if u.part == name], "|"), reason) }
@@ -280,12 +280,12 @@ test "tables count in the body, headers, footers, notes and comments" {
 
 test "a slide is hidden only when it says that it does not show" {
     for (show, count) in [("show=\"0\"", 1u64), ("show=\"false\"", 1), ("show=\"1\"", 0), ("show=\"true\"", 0), ("", 0)] {
-        std.r#test.assert_eq(show, read_parts(swap(powerpoint_with(["s2"], []), "ppt/slides/slide2.xml", "show=\"0\"", show))?.holds[0].count, count)
+        std.r#test.assert_eq(show, read_parts(swap(powerpoint_with(["s2"], []), "ppt/slides/slide2.xml", "show=\"0\"", show))?.holds[4].count, count)
     }
 }
 
 test "a hidden slide counts each time the presentation lists it" {
-    std.r#test.assert_eq("hidden", read_parts(powerpoint_with(["s2", "s1", "s2"], []))?.holds[0].count, 2)
+    std.r#test.assert_eq("hidden", read_parts(powerpoint_with(["s2", "s1", "s2"], []))?.holds[4].count, 2)
 }
 
 test "the last paragraph has the number that check gives it, also after a text box that is stored twice" {
