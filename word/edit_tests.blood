@@ -305,3 +305,165 @@ test "Strict files and other prefixes are edited" {
     let .Some(out) = e.out else { std.r#test.fail_msg("not written"); return }
     solstice.same_but("strict", out, e.was, [], [solstice.part("word/document.xml", document(" xml:space=\"preserve\"> gate"))])?
 }
+
+const SIDES: str = "Edit the text on each side of it on its own, with enough words to match only there."
+const PLAIN: str = "Give it exactly as it is in the file, or leave out this edit."
+
+/// Checks why `old` is not found, that nothing is written, and that the text `given`, when there is one, then matches.
+priv fn assert_miss(label: str, body: str, old: str, message: str, fix: str, given: str) needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, solstice.Fault } {
+    let e = edit_body(body, [(old.clone(), "new")])?
+    std.r#test.assert_msg(e.out is .None && e.report.exit == 1 && e.report.problems.len() == 1 && e.report.edits[0].count == 0, label)
+    let problem: view solstice.Problem = e.report.problems[0]
+    std.r#test.assert_eq_str(label, "${problem.kind} ${problem.edit ?? 0} ${problem.part}", "not_found 1 word/document.xml")
+    std.r#test.assert_eq_str(label, problem.message, message)
+    std.r#test.assert_eq_str(label, problem.fix, fix)
+    if given != "" { std.r#test.assert_eq(label, edit_body(body, [(given.clone(), "new")])?.report.edits[0].count, 1) }
+}
+
+test "a phrase that differs only in spaces, hyphens or marks from read is named with the text to give" {
+    let cases: Vec<(str, str, str, str, str, str)> = [
+        ("no-break space", "the north\u{A0}wall", "north wall", "The file has \"north\u{A0}wall\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xc2\\xa0wall'.", "north\u{A0}wall"),
+        ("narrow space", "5\u{202F}km", "5 km", "The file has \"5\u{202F}km\" with a narrow no-break space (U+202F).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'5\\xe2\\x80\\xafkm'.", "5\u{202F}km"),
+        ("no-break hyphen", "north\u{2011}east", "north-east", "The file has \"north\u{2011}east\" with a no-break hyphen (U+2011).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xe2\\x80\\x91east'.", "north\u{2011}east"),
+        ("soft hyphen", "caf\u{E9}\u{AD}table", "caf\u{E9}table", "The file has \"caf\u{E9}\u{AD}table\" with a soft hyphen (U+00AD).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'caf\u{E9}\\xc2\\xadtable'.", "caf\u{E9}\u{AD}table"),
+        ("two of them", "a\u{A0}b\u{2011}c", "a b-c", "The file has \"a\u{A0}b\u{2011}c\" with a no-break space (U+00A0) and a no-break hyphen (U+2011).", "Give a shorter phrase without them, or in bash or zsh give OLD as $$'a\\xc2\\xa0b\\xe2\\x80\\x91c'.", "a\u{A0}b\u{2011}c"),
+        ("the other way", "north wall", "north\u{A0}wall", "The file has \"north wall\". OLD has a no-break space (U+00A0), which the file does not have there.", "Give OLD as 'north wall'.", "north wall"),
+        ("soft hyphen in OLD", "table", "ta\u{AD}ble", "The file has \"table\". OLD has a soft hyphen (U+00AD), which the file does not have there.", "Give OLD as 'table'.", "table"),
+        ("replacement character in OLD", "red gate", "red \u{FFFD}gate", "The file has \"red gate\". OLD has a replacement character (U+FFFD), which the file does not have there.", "Give OLD as 'red gate'.", "red gate"),
+        ("another place", "a\u{A0}b c", "a b\u{A0}c", "The file has \"a\u{A0}b c\" with its spaces or hyphens in another order.", "In bash or zsh, give OLD as $$'a\\xc2\\xa0b c'.", "a\u{A0}b c"),
+        ("double space", "red  gate", "red gate", "The file has \"red  gate\" with a different number of spaces.", "Give OLD as 'red  gate'.", "red  gate"),
+        ("fewer spaces", "red gate", "red   gate", "The file has \"red gate\" with a different number of spaces.", "Give OLD as 'red gate'.", "red gate"),
+        ("quotes and slashes", "Ann's\u{A0}C:\\x", "Ann's C:\\x", "The file has \"Ann's\u{A0}C:\\x\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'Ann\\'s\\xc2\\xa0C:\\\\x'.", "Ann's\u{A0}C:\\x"),
+        ("apostrophe", "Ann's  hat", "Ann's hat", "The file has \"Ann's  hat\" with a different number of spaces.", "Give OLD as \"Ann's  hat\".", "Ann's  hat"),
+        ("apostrophe and $", "Ann's  $$5", "Ann's $$5", "The file has \"Ann's  $$5\" with a different number of spaces.", "Give OLD as $$'Ann\\'s  $$5'.", "Ann's  $$5"),
+        ("tab in the text", "red\tgate", "red gate", "The file has \"red\tgate\" with a tab (U+0009).", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("line break in the text", "red\n gate", "red gate", "The file has \"red\n gate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("one line break in the text", "red\ngate", "red gate", "The file has \"red\ngate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("line break in the text from read", "red gate, red\ngate", "red<br>gate", "The file has \"red\ngate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("hidden characters", "5\u{200E}\u{A0}km!", "5\u{200E} km!", "The file has \"5\u{200E}\u{A0}km!\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'5\\xe2\\x80\\x8e\\xc2\\xa0km\\x21'.", "5\u{200E}\u{A0}km!"),
+        ("only a hidden character", "5\u{202E}  km", "5\u{202E} km", "The file has \"5\u{202E}  km\" with a different number of spaces.", "In bash or zsh, give OLD as $$'5\\xe2\\x80\\xae  km'.", "5\u{202E}  km"),
+        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'. Leave out the \\ in NEW too.", "a_b*"),
+        ("slash at the start", "3. red", "3\\. red", "The file has \"3. red\" without the \\ that read adds.", "Give OLD as '3. red'. Leave out the \\ in NEW too.", "3. red"),
+        ("slash before blanks", "a    red", "\\    red", "The file has \"    red\" without the \\ that read adds.", "Give OLD as '    red'. Leave out the \\ in NEW too.", "    red"),
+        ("slash before a tag", "a &lt;br> b", "a \\<br> b", "The file has \"a <br> b\" without the \\ that read adds.", "Give OLD as 'a <br> b'. Leave out the \\ in NEW too.", "a <br> b"),
+        ("slash and space", "a_b\u{A0}c", "a\\_b c", "The file has \"a_b\u{A0}c\" with a no-break space (U+00A0), without the \\ that read adds.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'a_b\\xc2\\xa0c'. Leave out the \\ in NEW too.", "a_b\u{A0}c"),
+        ("more than one", "a\u{A0}b, a\u{A0}b, a\u{A0}b", "a b", "The file has \"a\u{A0}b\" with a no-break space (U+00A0). There are 2 other near matches.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'a\\xc2\\xa0b'.", ""),
+    ]
+    for (label, text, old, message, fix, given) in cases { assert_miss(label, p("<w:r><w:t$KEEP>$text</w:t></w:r>"), old, message, fix, given)? }
+    assert_miss("over runs", p("${r("the no")}${r("rth\u{A0}")}${r("wall")}"), "north wall", "The file has \"north\u{A0}wall\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xc2\\xa0wall'.", "north\u{A0}wall")?
+    let noted = p("${r("red")}<w:r><w:footnoteReference/></w:r>")
+    assert_miss("note mark at the end", noted, "red[^1]", "The file has \"red\" without the note mark that read adds.", "Give OLD as 'red'. Leave out the note mark in NEW too.", "red")?
+}
+
+test "a phrase that crosses an edge is named with the edge" {
+    let math = "<m:oMath><m:r><m:t>x</m:t></m:r><m:r><m:t>y</m:t></m:r></m:oMath>"
+    let shape = "<w:r><w:drawing><n:odd><n:odd/></n:odd></w:drawing></w:r>"
+    let ruby = "<w:r><w:ruby><w:rubyPr><w:hps/></w:rubyPr><w:rt>${r("in")}</w:rt><w:rubyBase>${r("4")}</w:rubyBase></w:ruby></w:r>"
+    let cases: Vec<(str, str, str, str)> = [
+        ("tab", "<w:r><w:tab/></w:r>", "red gate", "a tab"), ("line break", "<w:r><w:br/></w:r>", "red gate", "a line break"), ("carriage return", "<w:r><w:cr/></w:r>", "red gate", "a line break"),
+        ("line break from read", "<w:r><w:br/></w:r>", "red<br>gate", "a line break"),
+        ("no-break hyphen", "<w:r><w:noBreakHyphen/></w:r>", "red-gate", "a no-break hyphen that Word stores as an element"),
+        ("copied no-break hyphen", "<w:r><w:noBreakHyphen/></w:r>", "red\u{2011}gate", "a no-break hyphen that Word stores as an element"),
+        ("two no-break hyphens", "<w:r><w:noBreakHyphen/><w:noBreakHyphen/></w:r>", "red--gate", "a no-break hyphen that Word stores as an element"),
+        ("soft hyphen", "<w:r><w:softHyphen/></w:r>", "redgate", "a soft hyphen that Word stores as an element"),
+        ("footnote mark", "<w:r><w:footnoteReference/></w:r>", "redgate", "a note mark"), ("footnote mark from read", "<w:r><w:footnoteReference/></w:r>", "red[^1]gate", "a note mark"),
+        ("endnote mark from read", "<w:r><w:endnoteReference/></w:r>", "red[^e2]gate", "a note mark"),
+        ("picture", shape, "redgate", "a picture or drawing"), ("old picture", "<w:r><w:pict/></w:r>", "redgate", "a picture or drawing"), ("object", "<w:r><w:object/></w:r>", "redgate", "a picture or drawing"),
+        ("text box", box(p(r("in"))), "redgate", "a picture or drawing"), ("symbol", "<w:r><w:sym/></w:r>", "redgate", "a symbol"), ("symbol as a sign", "<w:r><w:sym/></w:r>", "red\u{FFFD}gate", "a symbol"),
+        ("start of a field", "$BEGIN<w:r><w:instrText>PAGE</w:instrText></w:r>$SEPARATE${r("4")}$END", "red4", "a field"),
+        ("whole field", "$BEGIN<w:r><w:instrText>PAGE</w:instrText></w:r>$SEPARATE${r("4")}$END", "red4gate", "a field"),
+        ("end of a field", "$BEGIN$SEPARATE${r("4")}$END", "4gate", "a field"),
+        ("start of a simple field", "<w:fldSimple w:instr=\"PAGE\">${r("4")}</w:fldSimple>", "red4", "a field"), ("end of a simple field", "<w:fldSimple w:instr=\"PAGE\">${r("4")}</w:fldSimple>", "4gate", "a field"),
+        ("ruby", ruby.clone(), "red4gate", "a reading aid over the text"), ("start of a ruby", ruby.clone(), "red4", "a reading aid over the text"), ("end of a ruby", ruby, "4gate", "a reading aid over the text"),
+        ("unknown", "<w:r><n:odd/></w:r>", "redgate", "the element n:odd"), ("copies", copies("in", "out"), "redingate", "the element mc:AlternateContent"),
+        ("three", "<w:r><w:tab/><n:odd/><w:tab/><w:br/><w:footnoteReference/></w:r>", "red gate", "a tab, a line break and a note mark"),
+    ]
+    for (label, inner, old, words) in cases {
+        assert_miss(label, between("red", inner), old, "\"$old\" is there, but it crosses $words, which a match cannot cross.", SIDES, "")?
+    }
+    let bound = "<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>${r("in")}</w:sdtContent></w:sdt>"
+    let control = "a content control that Word fills from another part"
+    assert_miss("equation", between("red", math), "redxygate", "\"redxygate\" is there, but a part of it is in an equation, which Solstice does not search.", SIDES, "")?
+    assert_miss("equation and tab", between("red", "$math<w:r><w:tab/></w:r>"), "redxy gate", "\"redxy gate\" is there, but a part of it is in an equation, which Solstice does not search. It also crosses a tab.", SIDES, "")?
+    assert_miss("control", between("red", bound), "ingate", "\"ingate\" is there, but a part of it is in $control, which Solstice does not search.", SIDES, "")?
+    assert_miss("only in an equation", between("red", math), "xy", "\"xy\" is only in an equation, which Solstice does not search.", "Change it in Word.", "")?
+    assert_miss("only in a control", between("red", bound), "in", "\"in\" is only in $control, which Solstice does not search.", "Change it in Word.", "")?
+    let block = "<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>${p(r("in"))}${p(r("out"))}</w:sdtContent></w:sdt>"
+    assert_miss("only in a control of paragraphs", block, "out", "\"out\" is only in $control, which Solstice does not search.", "Change it in Word.", "")?
+    assert_miss("only an element", between("red", "<w:r><w:noBreakHyphen/></w:r>"), "-", "\"-\" is only in a no-break hyphen that Word stores as an element, which Solstice does not search.", "Change it in Word.", "")?
+    assert_miss("at the end", between("red", "<w:r><w:tab/></w:r>"), "red ", "\"red \" is there, but it starts or ends with a tab, which a match cannot hold.", "Leave that out of OLD and NEW.", "")?
+    assert_miss("slash and tab", between("a_b", "<w:r><w:tab/></w:r>"), "a\\_b gate", "\"a\\_b gate\" is there, but it crosses a tab, which a match cannot cross.", "$SIDES Leave out the \\ that read adds, in OLD and NEW.", "")?
+    assert_miss("a match without an edge wins", "${between("red", "<w:r><w:tab/></w:r>")}${p(r("red\u{A0}gate"))}", "red gate", "The file has \"red\u{A0}gate\" with a no-break space (U+00A0). There is 1 other near match.", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'red\\xc2\\xa0gate'.", "red\u{A0}gate")?
+    assert_miss("the text as given wins", "${p(r("a_b\u{A0}c"))}${between("a\\_b", "<w:r><w:tab/></w:r>").replace("gate", "c")}", "a\\_b c", "\"a\\_b c\" is there, but it crosses a tab, which a match cannot cross.", SIDES, "")?
+}
+
+test "a space at the end of a phrase is only the one on that side of an edge" {
+    let run: fn(str) -> str = { text => "<w:r><w:t$KEEP>$text</w:t></w:r>" }
+    let note = "<w:r><w:footnoteReference/></w:r>"
+    let line = "<w:r><w:br/></w:r>"
+    let extra = "a different number of spaces"
+    let shorter = "Give a shorter phrase without it, or in bash or zsh give OLD as"
+    let ends = "Leave that out of OLD and NEW."
+    let cases: Vec<(str, str, str, str, str, str)> = [
+        ("before a line break", p("${run("up to ")}$line${run(" the")}"), "up to  ", "The file has \"up to \" with $extra.", "Give OLD as 'up to '.", "up to "),
+        ("before a note mark", p("${run("height 5\u{A0}")}$note${run(" km")}"), "height 5 ", "The file has \"height 5\u{A0}\" with a no-break space (U+00A0).", "$shorter $$'height 5\\xc2\\xa0'.", "height 5\u{A0}"),
+        ("after a note mark", p("${run("height 5 ")}$note${run("\u{A0}km")}"), " km", "The file has \"\u{A0}km\" with a no-break space (U+00A0).", "$shorter $$'\\xc2\\xa0km'.", "\u{A0}km"),
+        ("on the other side of a note mark", p("${run("height 5")}$note${run(" km")}"), "height 5 ", "\"height 5 \" is there, but it crosses a note mark, which a match cannot cross.", SIDES, ""),
+        ("before the note mark of the space", p("${run("height 5 ")}$note${run("km")}"), " km", "\" km\" is there, but it crosses a note mark, which a match cannot cross.", SIDES, ""),
+        ("line breaks from read", p("${run("king ")}$line$line"), "king <br><br>", "\"king <br><br>\" is there, but it starts or ends with a line break, which a match cannot hold.", ends.clone(), ""),
+        ("a line break from read at the start", p("${run("king ")}$line${run(" of")}"), "<br> of", "\"<br> of\" is there, but it starts or ends with a line break, which a match cannot hold.", ends.clone(), ""),
+        ("soft hyphen at the end", p("${run("red")}<w:r><w:softHyphen/></w:r>"), "red\u{AD}", "\"red\u{AD}\" is there, but it starts or ends with a soft hyphen that Word stores as an element, which a match cannot hold.", ends.clone(), ""),
+        ("symbol between spaces", p("${run("a ")}<w:r><w:sym/></w:r>${run(" b")}"), "a \u{FFFD} b", "\"a \u{FFFD} b\" is there, but it crosses a symbol, which a match cannot cross.", SIDES, ""),
+        ("symbol at the end", p("${run("a ")}<w:r><w:sym/></w:r>"), "a \u{FFFD}", "\"a \u{FFFD}\" is there, but it starts or ends with a symbol, which a match cannot hold.", ends.clone(), ""),
+        ("soft hyphen at the start", p("<w:r><w:softHyphen/></w:r>${run("red")}"), "\u{AD}red", "\"\u{AD}red\" is there, but it starts or ends with a soft hyphen that Word stores as an element, which a match cannot hold.", ends.clone(), ""),
+    ]
+    for (label, body, old, message, fix, given) in cases { assert_miss(label, body, old, message, fix, given)? }
+}
+
+test "text in a data-bound control has a space where it has a tab" {
+    let body = p("<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>${r("in")}<w:r><w:tab/></w:r>${r("out")}</w:sdtContent></w:sdt>")
+    assert_miss("with a space", body, "in out", "\"in out\" is only in a content control that Word fills from another part, which Solstice does not search.", "Change it in Word.", "")?
+    let e = edit_body(body, [("inout", "new")])?
+    std.r#test.assert_eq_str("without a space", e.report.problems[0].message, "Solstice did not find \"inout\" in the content it searched.")
+}
+
+test "a phrase that is nowhere keeps the general reason, and marks from read are named" {
+    let general: fn(str) -> str = { old => "edit 1 not_found: Solstice did not find \"$old\" in the content it searched." }
+    let breaks = "<br> stands for a line break or a new paragraph in a table cell, so edit the text on each side of it on its own"
+    let last = "Otherwise, give it exactly as it is in the file."
+    let cases: Vec<(str, str, str, str)> = [
+        ("two paragraphs", "${p(r("red"))}${p(r("gate"))}", "red gate", PLAIN), ("around a text box", p(box("${p(r("red"))}${p(r("gate"))}")), "redgate", PLAIN),
+        ("inside and around a text box", between("red", box(p(r("in")))), "redin", PLAIN), ("blank", p(r("red")), "\u{A0}", PLAIN), ("only a mark", p(r("red")), "[^1]", PLAIN),
+        ("field code", p("$BEGIN<w:r><w:instrText>in</w:instrText></w:r>$SEPARATE$END"), "in", PLAIN), ("a letter after the slash", p(r("red")), "C:\\new", PLAIN),
+        ("another case", p(r("Red\u{A0}gate")), "red gate", PLAIN), ("different in a fallback copy", p(copies("in", "red\u{A0}gate")), "red gate", PLAIN),
+        ("edge in a fallback copy", p("<w:r><mc:AlternateContent><mc:Choice Requires=\"n\"/><mc:Fallback><w:t>red</w:t><w:tab/><w:t>gate</w:t></mc:Fallback></mc:AlternateContent></w:r>"), "red gate", PLAIN),
+        ("two paragraphs of a cell", "${p(r("red"))}${p(r("gate"))}", "red<br>gate", "If you copied it from read, $breaks. $last"),
+        ("a space for a line break", p(r("red gate")), "red<br>gate", "If you copied it from read, $breaks. $last"),
+        ("slash", p(r("red")), "a\\_b", "If you copied it from read, leave out the \\ that it adds, in OLD and NEW. $last"),
+        ("both", p(r("red")), "a\\_b<br>c", "If you copied it from read, $breaks and leave out the \\ that it adds, in OLD and NEW. $last"),
+    ]
+    for (label, body, old, fix) in cases {
+        let e = edit_body(body, [(old.clone(), "new")])?
+        std.r#test.assert_eq(label, e.report.problems.len(), 1)
+        let problem: view solstice.Problem = e.report.problems[0]
+        std.r#test.assert_eq_str(label, "edit ${problem.edit ?? 0} ${problem.kind}: ${problem.message}", general(old))
+        std.r#test.assert_eq_str(label, problem.fix, fix)
+        assert e.out is .None && problem.part == ""
+    }
+}
+
+test "the reason is about the text that earlier edits left, and each edit gets one" {
+    let e = edit_body(p("${r("red\u{A0}gate")}${r(" sky")}"), [("red gate", "x"), ("\u{A0}", " "), ("red gate", "blue\u{2011}gate"), ("red\u{A0}gate", "x"), ("blue-gate", "x")])?
+    assert e.out is .None && [c.count for c in e.report.edits] == [0, 1, 1, 0, 0]
+    std.r#test.assert_eq_str("problems", std.text.join(["${q.edit ?? 0} ${q.message}" for q in e.report.problems], "\n"), std.text.join([
+        "1 The file has \"red\u{A0}gate\" with a no-break space (U+00A0).",
+        "5 The file has \"blue\u{2011}gate\" with a no-break hyphen (U+2011).",
+        "4 Solstice did not find \"red\u{A0}gate\" in the content it searched.",
+    ], "\n"))
+}
+
+test "a phrase in a note is named with the part of the note" {
+    let notes = solstice.part("word/small.xml", "<w:footnotes $W><w:footnote>${p("<w:r><w:footnoteRef/></w:r>${r("red\u{A0}gate")}")}</w:footnote></w:footnotes>")
+    let e = edit_parts([solstice.part("word/document.xml", "$HEAD${p(r("in"))}$TAIL"), notes, solstice.links("word/_rels/document.xml.rels", solstice.link("e", "footnotes", "small.xml"))], [("red gate", "x")])?
+    assert e.out is .None && ["${q.kind} ${q.part}" for q in e.report.problems] == ["not_found word/small.xml"]
+}

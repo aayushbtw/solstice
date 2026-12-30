@@ -27,11 +27,28 @@ fn unsearched_link(kind: str) -> str {
     }
 }
 
+/// What an element is to a match that would cross it, or None for one without a name of its own.
+fn edge_of(tag: solstice.Tag) -> Option<solstice.Edge> {
+    if tag.space is .Math { return .Some(.Equation) }
+    if !(tag.space is .Word) { return .None }
+    match tag.local {
+        "tab" | "ptab" => .Some(.Tab),
+        "br" | "cr" => .Some(.Break),
+        "noBreakHyphen" => .Some(.Hyphen),
+        "softHyphen" => .Some(.SoftHyphen),
+        "drawing" | "pict" | "object" => .Some(.Picture),
+        "sym" => .Some(.Symbol),
+        "fldChar" | "instrText" | "fldSimple" => .Some(.Field),
+        "ruby" | "rt" | "rubyBase" => .Some(.Reading),
+        _ => if word_meaning(tag.local) is .NoteMark { .Some(.Note) } else { .None },
+    }
+}
+
 /// A w:t element. `keeps` is whether Word shows its outer whitespace.
 struct Piece { el: solstice.Element, run: u64, was: str, keeps: bool }
 
-/// Text that a match may span. `texts` holds the current text of each piece.
-struct Stretch { pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
+/// Text that a match may span, after `gaps`, in the paragraph with the number `line`. `texts` holds the current text of each piece.
+struct Stretch { line: u64 = 0, gaps: Vec<solstice.Gap> = [], pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
 
 @derive(Copy)
 struct Level { role: Role, keeps: bool, bound: bool = false }
@@ -52,6 +69,7 @@ struct Walk {
     stretches: Vec<Stretch> = []
     unsearched: Vec<Role> = []
     stretch: Stretch = Stretch {}
+    lines: solstice.Lines = solstice.Lines {}
     levels: Vec<Level> = []
     open_runs: Vec<OpenRun> = []
     scopes: Vec<Scope> = [Scope {}]
@@ -61,6 +79,23 @@ struct Walk {
 
 fn Walk.break_here(mut w: Walk) {
     if !w.stretch.pieces.is_empty() { w.stretches.push(std.mem.replace(mut w.stretch, Stretch {})) }
+}
+
+/// Ends the text that a match may span at the current element.
+fn Walk.edge(mut w: Walk, r: solstice.Reader, edge: Option<solstice.Edge>) {
+    w.break_here()
+    if !r.repeats() { w.lines.edge(edge, r.tag()) }
+}
+
+fn Walk.unread(mut w: Walk, r: solstice.Reader, edge: Option<solstice.Edge>, text: str) {
+    if !r.repeats() { w.lines.unread(edge, r.tag(), text) }
+}
+
+/// Ends a paragraph. Gaps after its last text get a stretch of their own.
+fn Walk.leave(mut w: Walk) {
+    w.break_here()
+    let (line, gaps) = w.lines.leave()
+    if !gaps.is_empty() { w.stretches.push(Stretch { line, gaps }) }
 }
 
 fn Walk.note(mut w: Walk, role: Role, text: str) {
@@ -101,6 +136,11 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
     let up = w.levels.len()
     if w.skip is .Some(skip) {
         if skip.role is .Properties && tag.local == "dataBinding" && up > 0 { w.levels[up - 1].bound = true }
+        if skip.role is .Bound && tag.named(.Word, "p") {
+            w.lines.enter()
+            w.edge(r, .Some(.Control))
+        }
+        if skip.role is .Bound && r.inside(1, .Word, "r") && edge_of(tag) is .Some(e) { w.unread(r, .Some(.Control), e.character()) }
         return
     }
     let role = role_of(tag)
@@ -114,38 +154,42 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
     if role is .Content && up > 0 && w.levels[up - 1].bound { role = .Bound }
     match role {
         .Hidden | .Properties | .Deleted | .Equation | .Bound => {
-            if role is .Equation | .Bound { w.break_here() }
+            if role is .Equation | .Bound { w.edge(r, .Some(if role is .Bound { .Control } else { .Equation })) }
             w.skip = .Some(Skip { depth: r.depth(), role })
             return
         },
         .Paragraph => {
-            w.break_here()
+            w.edge(r, .None)
+            w.lines.enter()
             w.scopes[w.scopes.len() - 1].paragraphs += 1
         },
         .Run => w.open_runs.push(OpenRun { plain: !w.in_control() }),
         .Text => w.text = "",
         .Through | .Control | .Content => {},
         .Scope => {
-            w.break_here()
+            w.edge(r, .None)
             w.scopes.push(Scope {})
         },
         .Field => {
-            w.break_here()
+            w.edge(r, .Some(.Field))
             w.scopes[w.scopes.len() - 1].field(tag.attr(.Word, "fldCharType"))
         },
         .Art => {
-            w.break_here()
+            w.edge(r, .None)
             w.note(.Art, tag.attr(.None, "string"))
         },
         .SimpleField => {
-            w.break_here()
+            w.edge(r, .Some(.Field))
             w.note(.Field, tag.attr(.Word, "instr"))
         },
         .Subdocument => {
-            w.break_here()
+            w.edge(r, .None)
             w.note(.Subdocument, tag.local)
         },
-        .Barrier | .Code | .Drawn | .Stray => w.break_here(),
+        .Barrier | .Code | .Drawn | .Stray => {
+            w.edge(r, edge_of(tag))
+            if tag.named(.Word, "rt") { w.lines.enter() }
+        },
     }
     let keeps = up > 0 && w.levels[up - 1].keeps
     for a in tag.attributes {
@@ -157,13 +201,17 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
 fn Walk.read(mut w: Walk, r: solstice.Reader, text: str) {
     if w.skip is .Some(skip) {
         if r.tag().local == "t" || r.tag().local == "delText" { w.note(if skip.role.reason() == "" { .Stray } else { skip.role }, text) }
+        if r.tag().local == "t" && skip.role is .Equation | .Bound { w.unread(r, .Some(if skip.role is .Bound { .Control } else { .Equation }), text) }
         return
     }
     match w.levels[w.levels.len() - 1].role {
         .Text => w.text.push(text),
         .Code => w.note(.Field, text),
         .Drawn => w.note(.Drawn, text),
-        .Stray => w.note(.Stray, text),
+        .Stray => {
+            w.note(.Stray, text)
+            w.unread(r, .None, text)
+        },
         _ => {},
     }
 }
@@ -187,11 +235,17 @@ fn Walk.add(mut w: Walk, r: solstice.Reader, keeps: bool) {
     if !el.leaf {
         w.open_runs[at].plain = false
         w.note(.Stray, was)
+        w.unread(r, .None, was)
         return
     }
     let run = w.open_runs[at].index ?? w.runs.len()
     if run == w.runs.len() { w.runs.push(.None) }
     w.open_runs[at].index = .Some(run)
+    if w.stretch.pieces.is_empty() && !r.repeats() {
+        let (line, gaps) = w.lines.take()
+        w.stretch.line = line
+        w.stretch.gaps = gaps
+    }
     w.stretch.repeats = r.repeats()
     w.stretch.texts.push(was.clone())
     w.stretch.pieces.push(Piece { el, run, was, keeps })
@@ -200,6 +254,7 @@ fn Walk.add(mut w: Walk, r: solstice.Reader, keeps: bool) {
 fn Walk.close(mut w: Walk, r: solstice.Reader) {
     if w.skip is .Some(skip) {
         if r.depth() == skip.depth { w.skip = .None }
+        if skip.role is .Bound && r.tag().named(.Word, "p") { w.leave() }
         return
     }
     let last = w.levels.len() - 1
@@ -207,7 +262,7 @@ fn Walk.close(mut w: Walk, r: solstice.Reader) {
     w.levels.truncate(last)
     match level.role {
         .Paragraph => {
-            w.break_here()
+            w.leave()
             w.scopes[w.scopes.len() - 1].paragraphs -= 1
         },
         .Run => {
@@ -220,7 +275,11 @@ fn Walk.close(mut w: Walk, r: solstice.Reader) {
             w.break_here()
             w.scopes.truncate(w.scopes.len() - 1)
         },
-        .Barrier | .Field | .Code | .SimpleField | .Drawn | .Art | .Subdocument | .Stray => w.break_here(),
+        .Barrier | .Field | .Code | .SimpleField | .Drawn | .Art | .Subdocument | .Stray => {
+            if r.tag().named(.Word, "rt") { w.leave() }
+            let edge = edge_of(r.tag())
+            w.edge(r, if edge is .Some(.Hyphen) { .None } else { edge })
+        },
         .Through | .Control | .Content | .Hidden | .Properties | .Deleted | .Equation | .Bound => {},
     }
 }
@@ -305,6 +364,12 @@ fn refusal(request: solstice.Request, number: u64) -> Option<solstice.Problem> {
     } catch { solstice.Refused { why } => .Some(solstice.edit_problem("bad_value", .Some(number), why, "Leave that character out of NEW.")) }
 }
 
+fn near_miss(stories: Vec<EditStory>, old: str, number: u64) -> Option<solstice.Problem> {
+    let near = solstice.Near.new(old)
+    for s in stories { near.look(s.part, [solstice.Strip { line: t.line, gaps: t.gaps.clone(), text: std.text.join(t.texts, "") } for t in s.stretches if !t.repeats]) }
+    near.problem(number, "Word")
+}
+
 fn add_unsearched(package: solstice.Package, stories: Vec<EditStory>, mut report: solstice.EditReport) fails { solstice.Fault } {
     let linked: Vec<u64> = []
     for s in stories {
@@ -337,6 +402,8 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, mut report
             report.edits[i].parts = parts
         } else if !parts.is_empty() {
             report.problems.push(solstice.edit_problem("not_found", .Some(i + 1), "\"${requests[i].target}\" is only in a fallback copy (mc:Fallback), which Word shows when it cannot read the first copy.", "Change it in Word."))
+        } else if near_miss(stories, requests[i].target, i + 1) is .Some(problem) {
+            report.problems.push(problem)
         }
     }
     add_unsearched(opened.package, stories, mut report)?

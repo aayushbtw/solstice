@@ -37,6 +37,14 @@ fn unsearched_text(r: solstice.Reader) -> str {
     if r.inside(1, .Drawing, "fld") { "Solstice does not search fields, such as slide numbers and dates." } else { STRAY }
 }
 
+/// What the current element is to a match that would cross it, or None for one without a name of its own.
+fn edge_of(r: solstice.Reader) -> Option<solstice.Edge> {
+    if r.tag().space is .Math || r.inside(0, .Drawing14, "m") { return .Some(.Equation) }
+    if r.inside(0, .Drawing, "br") { return .Some(.Break) }
+    if r.inside(0, .Drawing, "fld") || r.inside(0, .Drawing, "t") && r.inside(1, .Drawing, "fld") { return .Some(.Field) }
+    .None
+}
+
 fn unsearched_link(kind: str) -> str {
     match kind {
         "notesSlide" => "Solstice does not search notes.",
@@ -55,14 +63,31 @@ fn unsearched_link(kind: str) -> str {
 /// An a:t element.
 struct Piece { el: solstice.Element, was: str }
 
-/// Text that a match may span. `texts` holds the current text of each piece.
-struct Stretch { pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
+/// Text that a match may span, after `gaps`, in the paragraph with the number `line`. `texts` holds the current text of each piece.
+struct Stretch { line: u64 = 0, gaps: Vec<solstice.Gap> = [], pieces: Vec<Piece> = [], texts: Vec<str> = [], repeats: bool = false }
 
 /// `skip` is the depth of the open hidden element. `text` is that of the open a:t.
-struct Walk { stretches: Vec<Stretch> = [], unsearched: Vec<str> = [], stretch: Stretch = Stretch {}, skip: Option<u64> = .None, text: str = "" }
+struct Walk { stretches: Vec<Stretch> = [], unsearched: Vec<str> = [], stretch: Stretch = Stretch {}, lines: solstice.Lines = solstice.Lines {}, skip: Option<u64> = .None, text: str = "" }
 
 fn Walk.break_here(mut w: Walk) {
     if !w.stretch.pieces.is_empty() { w.stretches.push(std.mem.replace(mut w.stretch, Stretch {})) }
+}
+
+/// Ends the text that a match may span at the current element.
+fn Walk.edge(mut w: Walk, r: solstice.Reader, edge: Option<solstice.Edge>) {
+    w.break_here()
+    if !r.repeats() { w.lines.edge(edge, r.tag()) }
+}
+
+fn Walk.unread(mut w: Walk, r: solstice.Reader, edge: Option<solstice.Edge>, text: str) {
+    if !r.repeats() { w.lines.unread(edge, r.tag(), text) }
+}
+
+/// Ends a paragraph. Gaps after its last text get a stretch of their own.
+fn Walk.leave(mut w: Walk) {
+    w.break_here()
+    let (line, gaps) = w.lines.leave()
+    if !gaps.is_empty() { w.stretches.push(Stretch { line, gaps }) }
 }
 
 fn Walk.note(mut w: Walk, reason: str, text: str) {
@@ -75,12 +100,21 @@ fn Walk.open(mut w: Walk, r: solstice.Reader) {
         .Run => {},
         .Text => w.text = "",
         .Hidden => w.skip = .Some(r.depth()),
-        .Barrier => w.break_here(),
+        .Barrier => {
+            w.edge(r, edge_of(r))
+            if r.inside(0, .Drawing, "p") { w.lines.enter() }
+        },
     }
 }
 
 fn Walk.read(mut w: Walk, r: solstice.Reader, text: str) {
-    if w.skip is .None && role_of(r) is .Text { w.text.push(text) } else { w.note(unsearched_text(r), text) }
+    if w.skip is .None && role_of(r) is .Text {
+        w.text.push(text)
+        return
+    }
+    let reason = unsearched_text(r)
+    w.note(reason, text)
+    if w.skip is .None && reason != "" { w.unread(r, edge_of(r), text) }
 }
 
 fn Walk.add(mut w: Walk, r: solstice.Reader) {
@@ -88,9 +122,15 @@ fn Walk.add(mut w: Walk, r: solstice.Reader) {
     if !el.leaf {
         w.break_here()
         w.note(STRAY, w.text.clone())
+        w.unread(r, .None, w.text.clone())
         return
     }
     if w.text == "" { return }
+    if w.stretch.pieces.is_empty() && !r.repeats() {
+        let (line, gaps) = w.lines.take()
+        w.stretch.line = line
+        w.stretch.gaps = gaps
+    }
     w.stretch.repeats = r.repeats()
     w.stretch.texts.push(w.text.clone())
     w.stretch.pieces.push(Piece { el, was: w.text.clone() })
@@ -104,7 +144,7 @@ fn Walk.close(mut w: Walk, r: solstice.Reader) {
     match role_of(r) {
         .Run | .Hidden => {},
         .Text => w.add(r),
-        .Barrier => w.break_here(),
+        .Barrier => if r.inside(0, .Drawing, "p") { w.leave() } else { w.edge(r, edge_of(r)) },
     }
 }
 
@@ -253,6 +293,12 @@ fn refusal(request: solstice.Request, number: u64) -> Option<solstice.Problem> {
     } catch { solstice.Refused { why } => .Some(solstice.edit_problem("bad_value", .Some(number), why, "Leave that character out of NEW.")) }
 }
 
+fn near_miss(slides: Vec<Slide>, old: str, number: u64) -> Option<solstice.Problem> {
+    let near = solstice.Near.new(old)
+    for s in slides { near.look(s.part, [solstice.Strip { line: t.line, gaps: t.gaps.clone(), text: std.text.join(t.texts, "") } for t in s.stretches if !t.repeats]) }
+    near.problem(number, "PowerPoint")
+}
+
 /// Replaces text in every listed slide, or only in the one with the number `slide`.
 pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, slide: Option<u64>, mut report: solstice.EditReport) -> Vec<solstice.Change> fails { solstice.Fault } {
     let package = opened.package
@@ -288,6 +334,8 @@ pub fn edit(opened: solstice.Opened, requests: Vec<solstice.Request>, slide: Opt
             report.edits[i].parts = parts
         } else if !parts.is_empty() {
             report.problems.push(solstice.edit_problem("not_found", .Some(i + 1), "\"${requests[i].target}\" is only in a fallback copy (mc:Fallback), which PowerPoint shows when it cannot read the first copy.", "Change it in PowerPoint."))
+        } else if near_miss(slides, requests[i].target, i + 1) is .Some(problem) {
+            report.problems.push(problem)
         }
     }
     add_unsearched(package, slides, mut report)?

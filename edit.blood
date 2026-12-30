@@ -186,7 +186,7 @@ fn finish_edit(mut report: EditReport, mut p: Package, changes: Vec<Change>, mod
         let number: Option<u64> = .Some(i + 1)
         if report.edits[i].count > 0 || [q.edit for q in report.problems].contains(number) { continue }
         let target = report.edits[i].target.clone()
-        report.problems.push(edit_problem("not_found", number, "Solstice did not find \"$target\" in the content it searched.", "Give it exactly as it is in the file, or leave out this edit."))
+        report.problems.push(edit_problem("not_found", number, "Solstice did not find \"$target\" in the content it searched.", unfound_fix(target)))
     }
     if !report.problems.is_empty() { return }
     try {

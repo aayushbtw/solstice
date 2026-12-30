@@ -316,3 +316,86 @@ test "Strict files and other prefixes are edited" {
     let e = edit_deck([solstice.part("ppt/presentation.xml", main), solstice.part(SECOND, sheet("red gate"))], [("red", "")], .Some(1))?
     assert_out("strict", e, [solstice.part(SECOND, sheet(" gate"))])?
 }
+
+const SIDES: str = "Edit the text on each side of it on its own, with enough words to match only there."
+const PLAIN: str = "Give it exactly as it is in the file, or leave out this edit."
+
+/// Checks why `old` is not found on the first slide, that nothing is written, and that the text `given`, when there is one, then matches.
+priv fn assert_miss(label: str, body: str, old: str, message: str, fix: str, given: str) needs { std.test.Asserts } fails { zip.Error, std.sys.IoError, solstice.Fault } {
+    let e = edit_deck([on_slide(FIRST, body)], [(old.clone(), "new")], .None)?
+    std.r#test.assert_msg(e.out is .None && e.report.exit == 1 && e.report.problems.len() == 1 && e.report.edits[0].count == 0, label)
+    let problem: view solstice.Problem = e.report.problems[0]
+    std.r#test.assert_eq_str(label, "${problem.kind} ${problem.edit ?? 0} ${problem.part}", "not_found 1 $FIRST")
+    std.r#test.assert_eq_str(label, problem.message, message)
+    std.r#test.assert_eq_str(label, problem.fix, fix)
+    if given != "" { std.r#test.assert_eq(label, edit_deck([on_slide(FIRST, body)], [(given.clone(), "new")], .None)?.report.edits[0].count, 1) }
+}
+
+test "a phrase that differs only in spaces, hyphens or marks from read is named with the text to give" {
+    let cases: Vec<(str, str, str, str, str, str)> = [
+        ("no-break space", "the north\u{A0}wall", "north wall", "The file has \"north\u{A0}wall\" with a no-break space (U+00A0).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xc2\\xa0wall'.", "north\u{A0}wall"),
+        ("narrow space", "5\u{202F}km", "5 km", "The file has \"5\u{202F}km\" with a narrow no-break space (U+202F).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'5\\xe2\\x80\\xafkm'.", "5\u{202F}km"),
+        ("no-break hyphen", "north\u{2011}east", "north-east", "The file has \"north\u{2011}east\" with a no-break hyphen (U+2011).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'north\\xe2\\x80\\x91east'.", "north\u{2011}east"),
+        ("soft hyphen", "ta\u{AD}ble", "table", "The file has \"ta\u{AD}ble\" with a soft hyphen (U+00AD).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'ta\\xc2\\xadble'.", "ta\u{AD}ble"),
+        ("tab", "Ann's\tgate", "Ann's gate", "The file has \"Ann's\tgate\" with a tab (U+0009).", "Give a shorter phrase without it, or in bash or zsh give OLD as $$'Ann\\'s\\x09gate'.", "Ann's\tgate"),
+        ("tab in OLD", "red gate", "red\tgate", "The file has \"red gate\". OLD has a tab (U+0009), which the file does not have there.", "Give OLD as 'red gate'.", "red gate"),
+        ("the other way", "north wall", "north\u{A0}wall", "The file has \"north wall\". OLD has a no-break space (U+00A0), which the file does not have there.", "Give OLD as 'north wall'.", "north wall"),
+        ("double space", "red  gate", "red gate", "The file has \"red  gate\" with a different number of spaces.", "Give OLD as 'red  gate'.", "red  gate"),
+        ("line break in the text", "red\ngate", "red<br>gate", "The file has \"red\ngate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("carriage return in the text", "red&#13;gate", "red gate", "The file has \"red\rgate\" with a line break.", "Give a shorter phrase, without the line break or tab in the text.", ""),
+        ("slash", "a_b*", "a\\_b\\*", "The file has \"a_b*\" without the \\ that read adds.", "Give OLD as 'a_b*'. Leave out the \\ in NEW too.", "a_b*"),
+    ]
+    for (label, text, old, message, fix, given) in cases { assert_miss(label, p(r(text)), old, message, fix, given)? }
+}
+
+test "a phrase that crosses an edge is named with the edge" {
+    let field = "<a:fld type=\"slidenum\"><a:rPr/><a:t>4</a:t></a:fld>"
+    let math = "<n:m><m:oMath><m:r><a:rPr/><m:t>x</m:t></m:r><m:r><m:t>y</m:t></m:r></m:oMath></n:m>"
+    let crossed: Vec<(str, str, str, str)> = [
+        ("line break", "<a:br/>", "red gate", "a line break"), ("line break from read", "<a:br><a:rPr/></a:br>", "red<br>gate", "a line break"), ("empty field", "<a:fld/>", "redgate", "a field"),
+        ("unknown", "<n:odd/>", "redgate", "the element n:odd"), ("copies", copies(r("in"), r("in")), "redingate", "the element mc:AlternateContent"),
+        ("run in an unknown element", "<n:odd/><a:br/>", "red gate", "a line break"),
+    ]
+    for (label, inner, old, words) in crossed { assert_miss(label, between("red", inner), old, "\"$old\" is there, but it crosses $words, which a match cannot cross.", SIDES, "")? }
+    let within: Vec<(str, str, str, str)> = [
+        ("field in the middle", between("red", field), "red4gate", "a field"), ("field at the end", p("${r("Page ")}$field"), "Page 4", "a field"), ("field at the start", p("$field${r(" of 9")}"), "4 of 9", "a field"),
+        ("equation", between("red", math), "redxygate", "an equation"), ("equation in copies", between("red", copies(math, r("xy"))), "redxygate", "an equation"),
+        ("text outside a run", between("red", "<a:t>in</a:t>"), "redin", "the element a:t"), ("text that holds an element", between("red", "<a:r><a:t>in<n:odd/></a:t></a:r>"), "ingate", "the element a:t"),
+    ]
+    for (label, body, old, words) in within { assert_miss(label, body, old, "\"$old\" is there, but a part of it is in $words, which Solstice does not search.", SIDES, "")? }
+    assert_miss("only in a field", p("${r("Page ")}$field"), "4", "\"4\" is only in a field, which Solstice does not search.", "Change it in PowerPoint.", "")?
+    assert_miss("only in an equation", p(math), "xy", "\"xy\" is only in an equation, which Solstice does not search.", "Change it in PowerPoint.", "")?
+    assert_miss("spaces on both sides", between("red ", "<a:br/>").replace("gate", " gate"), "red  ", "The file has \"red \" with a different number of spaces.", "Give OLD as 'red '.", "red ")?
+    assert_miss("at the end", between("red", "<a:br/>"), "red<br>", "\"red<br>\" is there, but it starts or ends with a line break, which a match cannot hold.", "Leave that out of OLD and NEW.", "")?
+}
+
+test "a phrase that is nowhere keeps the general reason, and marks from read are named" {
+    let breaks = "If you copied it from read, <br> stands for a line break or a new paragraph in a table cell, so edit the text on each side of it on its own. Otherwise, give it exactly as it is in the file."
+    let two = "${p(r("red"))}${p(r("gate"))}"
+    let cases: Vec<(str, str, str, str)> = [
+        ("two paragraphs", sp(two), "red gate", PLAIN), ("two cells", table(p(r("red"))), "redgate", PLAIN), ("two paragraphs of a cell", table(two), "red<br>gate", breaks),
+        ("different in a fallback copy", sp(p(copies(r("in"), r("red\u{A0}gate")))), "red gate", PLAIN), ("edge in a fallback copy", sp(p(copies("", "${r("red")}<a:br/>${r("gate")}"))), "red gate", PLAIN),
+        ("properties", sp(p("<a:pPr><a:t>red</a:t></a:pPr>${r("gate")}")), "red", PLAIN), ("slash", sp(two), "a\\_b", "If you copied it from read, leave out the \\ that it adds, in OLD and NEW. Otherwise, give it exactly as it is in the file."),
+    ]
+    for (label, tree, old, fix) in cases {
+        let e = edit_deck([solstice.part(FIRST, page("sld", tree))], [(old.clone(), "new")], .None)?
+        std.r#test.assert_eq_str(label, std.text.join([q.line() for q in e.report.problems], "\n"), "error edit 1: Solstice did not find \"$old\" in the content it searched. Fix: $fix")
+        assert e.out is .None && e.report.problems[0].kind == "not_found"
+    }
+}
+
+test "the reason is about the text that earlier edits left, on the chosen slide" {
+    let parts: Vec<solstice.testdata.Part> = [on_slide(FIRST, p(r("red\u{A0}gate"))), on_slide(SECOND, p(r("red  gate")))]
+    let cases: Vec<(Option<u64>, str)> = [
+        (.None, "$FIRST The file has \"red\u{A0}gate\" with a no-break space (U+00A0). There is 1 other near match."), (.Some(1), "$FIRST The file has \"red\u{A0}gate\" with a no-break space (U+00A0)."),
+        (.Some(2), "$SECOND The file has \"red  gate\" with a different number of spaces."),
+    ]
+    for (slide, want) in cases {
+        let e = edit_deck(parts, [("red gate", "x")], slide)?
+        assert e.out is .None
+        std.r#test.assert_eq_str("slide ${slide ?? 0}", std.text.join(["${q.part} ${q.message}" for q in e.report.problems], "\n"), want)
+    }
+    let e = edit_deck(parts, [("\u{A0}", " "), ("red gate", "blue\u{2011}gate"), ("blue-gate", "x"), ("red\u{A0}gate", "x")], .Some(1))?
+    assert e.out is .None && [c.count for c in e.report.edits] == [1, 1, 0, 0]
+    assert ["${q.edit ?? 0} ${q.message.contains("U+2011")}" for q in e.report.problems] == ["3 true", "4 false"]
+}
