@@ -17,6 +17,7 @@ const SPACED: str = "Put a space between them if they are separate words."
 const LINK_FORMS: str = "Write a web address such as \"https://example.com\", a mail address such as \"mailto:office@example.com\", or \"#\" and the id of a heading, such as \"#findings\"."
 const LINKED_NOTE: str = "{\"footnote\": [{\"text\": \"Measured at low tide.\", \"link\": \"https://example.com\"}]}"
 const LINKED_SPAN: str = "{\"text\": \"the standard\", \"link\": \"https://example.com\"}"
+const SAME_LINK: str = ", with the same words and the same address"
 const NOTED_TEXT: str = "[\"The north wall is dry.\", {\"footnote\": \"Measured at low tide.\"}]"
 const LOOKS: str = "Leave the looks to the theme. Write \"theme\" and \"accent\" at the top level to choose them."
 
@@ -120,7 +121,7 @@ priv fn span_shape() -> solstice.Shape {
         hints: all_hints([
             renamed(["b", "strong"], "bold"), renamed(["i", "em", "italics"], "italic"), renamed(["strikethrough"], "strike"),
             renamed(["sup"], "superscript"), renamed(["sub"], "subscript"), renamed(["monospace", "inline_code"], "code"), renamed(["content", "value"], "text"),
-            advised(["type"], "A span has no type. Write its styles as fields of their own, such as {\"text\": \"unsafe\", \"bold\": true}. A link is $LINKED_SPAN, and a footnote is {\"footnote\": \"Measured at low tide.\"}."),
+            advised(["type"], "A span has no type. Write its styles as fields of their own, such as {\"text\": \"unsafe\", \"bold\": true}. Write a link as a span such as $LINKED_SPAN, and a footnote as an item such as {\"footnote\": \"Measured at low tide.\"}."),
             advised(["marks", "style", "styles"], "Write each style as a field of its own, such as {\"text\": \"unsafe\", \"bold\": true}."),
             advised(["underline"], "There is no underline. To stress the words, write \"bold\": true or \"italic\": true."),
             renamed(["url", "href", "address", "hyperlink"], "link"), renamed(["note", "fn"], "footnote"),
@@ -138,8 +139,8 @@ priv fn note_shape(name: str, moved_styles: str, moved_link: str) -> solstice.Sh
         fields: [field(name, "\"Measured at low tide.\"", true)],
         hints: all_hints([
             renamed(["note", "fn"], "footnote"), advised(names, moved_styles), advised(LINK_NAMES, moved_link),
-            advised(["type"], "A footnote has no type, because the field \"footnote\" says what it is. Write only {\"footnote\": \"Measured at low tide.\"}."),
-            advised(["id", "number", "mark"], "Word numbers the footnotes, in the order of the text. Write only {\"footnote\": \"Measured at low tide.\"}."),
+            advised(["type"], "A footnote has no type, because the field \"footnote\" says what it is. Leave this field out."),
+            advised(["id", "number", "mark"], "Word numbers the footnotes, in the order of the text. Leave this field out."),
         ]),
     }
 }
@@ -682,7 +683,7 @@ priv fn what_else(d: solstice.Description, pieces: Vec<Chunk>, lost: Vec<Lost>, 
         let json = if has_place { items_json(moved) } else { Part.Paragraph(moved.clone()).json() }
         let shown: Option<str> = if passes(moved, paragraph_rule([]), Line {}, true) { fitting(json, limit) } else { .None }
         if shown.is_some() { all.append_cloned(moved) }
-        out.push(if has_place { " Words can hold only one link, so put the link that is left out on words of its own: ${shown ?? LINKED_SPAN}." } else { " A $noun holds no link, so put the link in a paragraph block: ${shown ?? "{\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}"}." })
+        out.push(if has_place { " Words can hold only one link, so put the link that is left out on words of its own${if shown is .Some(it) { ": $it" } else { ", with the same address" }}." } else { " A $noun holds no link, so put the link in a paragraph block${if shown is .Some(it) { ": $it" } else { SAME_LINK }}." })
     }
     out.push(lost_ids(d, all, is_full))
     out
@@ -1191,14 +1192,31 @@ priv fn address_message(name: str, text: str) -> str {
     "$name must start with \"https://\", \"http://\", \"mailto:\" or \"#\", not ${solstice.quoted(text)}."
 }
 
+/// The fix for a link in a place that holds none. `address` is "" when there is none to keep.
+priv fn unlinked_fix(d: solstice.Description, at: solstice.Value, address: str, meant: Option<Link>, span: Span, rule: TextRule) -> str {
+    let name = d.subject(at)
+    let has_own = has_words(span.text)
+    let id = id_of(address)
+    let link: Option<Link> = if meant is .None && id != "" && address == "#$id" { .Some(.Heading(id)) } else { meant.clone() }
+    if link is .None && address != "" {
+        let text = "${span.text}${address_after(span.text, address, other_scheme(address) ?? "")}"
+        let piece = Chunk { at, span: Span { text: text.clone(), ..span.clone() }, plain: false }
+        let shown: Option<str> = if has_own && passes([piece], rule, Line { start: false }, false) { fitting(std.json.encode(text), MAX_FIXED) } else { .None }
+        return "This address cannot be a link in any block, so keep it as text: write ${if shown is .Some(json) { "\"text\": $json" } else { "it in round brackets after the words in \"text\"" }} and leave out $name."
+    }
+    let keep = "Keep the words here without $name, and put the link in a paragraph block"
+    if link is .None { return "$keep, such as {\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}." }
+    let pieces: Vec<Chunk> = [Chunk { at, span: Span { text: if has_own { span.text.clone() } else { "the standard" }, link: link.clone(), ..span.clone() }, plain: false }]
+    let shown: Option<str> = if passes(pieces, paragraph_rule([]), Line {}, true) { fitting(Part.Paragraph(pieces.clone()).json(), MAX_FIXED) } else { .None }
+    let block = if shown is .Some(json) { "${if has_own { ":" } else { ", such as" }} $json" } else { SAME_LINK }
+    "$keep$block.${lost_ids(d, pieces, d.fixes_len(.BadLink) < MAX_FIXES)}"
+}
+
 priv fn read_link(mut d: solstice.Description, at: solstice.Value, span: Span, rule: TextRule) -> Option<Link> {
     let written = d.string(at)
     let meant: Option<Link> = if written is .Some(text) { meant_link(d, text) } else { .None }
     if !rule.links {
-        let pieces: Vec<Chunk> = [Chunk { at, span: Span { link: meant.clone(), ..span.clone() }, plain: false }]
-        let is_good = meant.is_some() && passes(pieces, paragraph_rule([]), Line {}, true)
-        let shown: Option<str> = if is_good { fitting(Part.Paragraph(pieces).json(), MAX_FIXED) } else { .None }
-        d.mistake(at, .BadLink, "A ${rule.noun} cannot hold a link.", "Keep the words here without ${d.subject(at)}, and put the link in a paragraph block: ${shown ?? "{\"type\": \"paragraph\", \"text\": [$LINKED_SPAN]}"}.")
+        d.mistake(at, .BadLink, "A ${rule.noun} cannot hold a link.", unlinked_fix(d, at, trimmed(written ?? ""), meant, span, rule))
         return .None
     }
     let .Some(text) = written else {
@@ -1426,9 +1444,11 @@ priv fn read_text(mut d: solstice.Description, v: solstice.Value, rule: TextRule
             if spot.piece.plain && rule.line_marks { levels.append_move(marked_levels(spot.piece.span.text, spot.line.start, mut ranks)) }
         }
     } else if !bare.contains(true) && (!pieces.is_empty() || d.count() == count) {
-        let note = pieces.find_index({ p => p.special is .Some(.Footnote(_)) })
-        let own: Option<str> = if note is .Some(i) && d.count() == count { fitting(d.raw(pieces[i].at), MAX_FIXED_PART).map({ move json => "[${rule.example}, $json]" }) } else { .None }
-        d.mistake(v, .BadText, "${d.subject(v)} holds no text.", if note is .Some(_) { "Put the footnote right after the words it belongs to, such as ${own ?? "[${rule.example}, {\"footnote\": \"Measured at low tide.\"}]"}." } else { rule.empty })
+        let notes = [d.raw(p.at).to_owned() for p in pieces if p.special is .Some(.Footnote(_))]
+        let which = if notes.len() == 1 { "the" } else { "each" }
+        let shown: Option<str> = if d.count() == count { fitting(std.text.join(notes, ", "), MAX_FIXED_PART) } else { .None }
+        let fix = if notes.is_empty() { rule.empty.clone() } else if shown is .Some(json) { "Put $which footnote right after the words it belongs to, such as [${rule.example}, $json]." } else { "Write the words that $which footnote belongs to right before it, as an item of the same list in [ ]." }
+        d.mistake(v, .BadText, "${d.subject(v)} holds no text.", fix)
     }
     let is_listed = rule.links && d.count() > count && !names_like(d, v, NOTE_NAMES).is_empty()
     if kind is .Object && !is_listed {

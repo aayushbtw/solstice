@@ -121,6 +121,34 @@ priv fn shown_after(fix: str, lead: str) -> Option<str> {
     .Some(fix[from..end].clone())
 }
 
+/// Follows a fix that moves a link out of its span, or that puts words before footnotes.
+priv fn check_moved(d: solstice.Description, source: str, m: solstice.Mistake) -> u64 needs { std.r#test.Asserts } fails { solstice.Mistake } {
+    let .Some(v) = value_at(d, d.root(), m.at) else { return 0 }
+    if m.message.ends_with(" holds no text.") && shown_after(m.fix, "right after the words it belongs to, such as ") is .Some(json) {
+        let corrected = source.replace(d.raw(v).to_owned(), json)
+        let again = solstice.Description.parse(corrected)?
+        let doc = read_without_images(mut again)
+        std.r#test.assert_eq_str(corrected, std.text.join([left.message.clone() for left in again.mistakes()], " "), "")
+        std.r#test.assert_msg(doc is .Some(read) && printed(read).contains(written(d, v)), corrected)
+        return 1
+    }
+    if !m.message.ends_with(" cannot hold a link.") { return 0 }
+    let names = m.at.split(".")
+    let link = ", \"${names[names.len() - 1]}\": ${d.raw(v)}"
+    let corrected = source.replace(link, "")
+    if shown_after(m.fix, "write \"text\": ") is .Some(text) {
+        let .Some(words) = value_at(d, d.root(), "${std.text.join(names[..names.len() - 1].to_vec(), ".")}.text") else { return 0 }
+        corrected = corrected.replace("\"text\": ${d.raw(words)}", "\"text\": $text")
+    } else {
+        let .Some(block) = shown_after(m.fix, if m.fix.contains("block: ") { "in a paragraph block: " } else { "in a paragraph block, such as " }) else { return 0 }
+        let heading = if shown_after(m.fix, "so add \"id\": ") is .Some(id) { ", {\"type\": \"heading\", \"level\": 1, \"text\": \"-\", \"id\": $id}" } else { "" }
+        corrected = "${std.text.strip_suffix(corrected, "]}") ?? ""}, $block$heading]}"
+    }
+    std.r#test.assert_eq_str(corrected, problems(corrected)?, "")
+    std.r#test.assert_msg(corrected.contains(d.string(v) ?? ""), corrected)
+    1
+}
+
 priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts } fails { solstice.Mistake } {
     let d = solstice.Description.parse(source)?
     read_without_images(mut d)
@@ -128,6 +156,7 @@ priv fn check_fixes(source: str, same: bool) -> u64 needs { std.r#test.Asserts }
     let words = [written(d, v) for place in ["text", "items", "caption", "header", "rows"] if value_at(d, d.root(), "content[0].$place") is .Some(v)]
     let before = if !words.is_empty() { std.text.join(words, "") } else if value_at(d, d.root(), "content") is .Some(content) { written(d, content) } else { "" }
     for m in d.mistakes() {
+        count += check_moved(d, source, m)?
         for lead in ["like this: ", "in place of this one: ", "in its place: ", "rest of the text: ", "around it: ", "as a block: ", "list of blocks: ", "as they are, write ", "with this mark, write ", "Write \"link\": ", "Write \"id\": ", "in place of this span: "] {
             let .Some(json) = shown_after(m.fix, lead) else { continue }
             if m.fix.contains("Write that part like this: ") { continue }
@@ -303,7 +332,7 @@ bad_value content[0].text.bold "bold" can only be true. | Write "bold": true, or
 unknown_field content[0].text[0].em This span has no field "em". | Rename it to "italic".
 unknown_field content[0].text[0].strike_through This span has no field "strike_through". | Rename it to "strike"."# },
         Row { json: r#"[{"text": "wet", "underline": true}]"#, want: r#"unknown_field content[0].text[0].underline This span has no field "underline". | There is no underline. To stress the words, write "bold": true or "italic": true."# },
-        Row { json: r#"[{"type": "text", "text": "wet"}]"#, want: r#"unknown_field content[0].text[0].type This span has no field "type". | A span has no type. Write its styles as fields of their own, such as {"text": "unsafe", "bold": true}. A link is {"text": "the standard", "link": "https://example.com"}, and a footnote is {"footnote": "Measured at low tide."}."# },
+        Row { json: r#"[{"type": "text", "text": "wet"}]"#, want: r#"unknown_field content[0].text[0].type This span has no field "type". | A span has no type. Write its styles as fields of their own, such as {"text": "unsafe", "bold": true}. Write a link as a span such as {"text": "the standard", "link": "https://example.com"}, and a footnote as an item such as {"footnote": "Measured at low tide."}."# },
         Row { json: r#"[{"text": "wet", "marks": ["bold"]}]"#, want: r#"unknown_field content[0].text[0].marks This span has no field "marks". | Write each style as a field of its own, such as {"text": "unsafe", "bold": true}."# },
         Row { json: r#"[{"text": "wet", "link": "https://example.com"}]"#, want: "" },
         Row { json: r#"[{"footnote": "At low tide."}]"#, want: r#"bad_text content[0].text "text" holds no text. | Put the footnote right after the words it belongs to, such as ["The north wall is dry.", {"footnote": "At low tide."}]."# },
@@ -482,8 +511,10 @@ test "each mistake in a footnote has a fix that keeps the note" {
         Row { json: r#"["The wall.\n", {"footnote": "x"}, "\nThe gate."]"#, want: "" },
         Row { json: r#"["The wall", {"footnote": ["See ", {"text": "the standard", "link": "https://example.com"}, ".\nThen measure."]}]"#, want: "" },
         Row { json: r#"[{"footnote": "At low tide."}]"#, want: r#"bad_text content[0].text "text" holds no text. | Put the footnote right after the words it belongs to, such as ["The north wall is dry.", {"footnote": "At low tide."}]."# },
-        Row { json: r#"["", {"footnote": ""}]"#, want: r#"bad_text content[0].text "text" holds no text. | Put the footnote right after the words it belongs to, such as ["The north wall is dry.", {"footnote": "Measured at low tide."}].
+        Row { json: r#"["", {"footnote": ""}]"#, want: r#"bad_text content[0].text "text" holds no text. | Write the words that the footnote belongs to right before it, as an item of the same list in [ ].
 bad_text content[0].text[1].footnote "footnote" holds no text. | Write the words of the note. If there is no note here, take its item out of the list."# },
+        Row { json: r#"[{"footnote": "first"}, {"footnote": "second"}]"#, want: r#"bad_text content[0].text "text" holds no text. | Put each footnote right after the words it belongs to, such as ["The north wall is dry.", {"footnote": "first"}, {"footnote": "second"}]."# },
+        Row { json: "[{\"footnote\": \"first\"}, {\"footnote\": \"${"a ".repeat(100)}b\"}]", want: r#"bad_text content[0].text "text" holds no text. | Write the words that each footnote belongs to right before it, as an item of the same list in [ ]."# },
         Row { json: r#"["Wall", {"footnote": "x", "bold": true}]"#, want: r#"unknown_field content[0].text[1].bold This footnote has no field "bold". | Put it on the words of the note, such as {"footnote": [{"text": "x", "bold": true}]}."# },
         Row { json: r##"["Wall", {"footnote": ["x ", {"text": "y", "code": true}], "b": true, "link": "#gate"}]"##, want: r##"unknown_field content[0].text[1].b This footnote has no field "b". | Put it on the words of the note, such as {"footnote": [{"text": "x ", "bold": true, "link": "#gate"}, {"text": "y", "bold": true, "code": true, "link": "#gate"}]}.
 unknown_field content[0].text[1].link This footnote has no field "link". | Put it on the words of the note, such as {"footnote": [{"text": "x ", "bold": true, "link": "#gate"}, {"text": "y", "bold": true, "code": true, "link": "#gate"}]}."## },
@@ -491,8 +522,8 @@ unknown_field content[0].text[1].link This footnote has no field "link". | Put i
         Row { json: r##"["Wall", {"footnote": "x", "link": "bad"}]"##, want: r##"unknown_field content[0].text[1].link This footnote has no field "link". | Put it on the words of the note, such as {"footnote": [{"text": "Measured at low tide.", "link": "https://example.com"}]}."## },
         Row { json: r##"["Wall", {"footnote": [{"text": "x", "note": "y"}]}]"##, want: r##"bad_value content[0].text[1].footnote[0] A footnote cannot hold another footnote. | Write this in its place: "x (y)"."## },
         Row { json: r#"["Wall", {"note": "x", "type": "footnote", "number": 1}]"#, want: r#"unknown_field content[0].text[1].note This footnote has no field "note". | Rename it to "footnote".
-unknown_field content[0].text[1].type This footnote has no field "type". | A footnote has no type, because the field "footnote" says what it is. Write only {"footnote": "Measured at low tide."}.
-unknown_field content[0].text[1].number This footnote has no field "number". | Word numbers the footnotes, in the order of the text. Write only {"footnote": "Measured at low tide."}."# },
+unknown_field content[0].text[1].type This footnote has no field "type". | A footnote has no type, because the field "footnote" says what it is. Leave this field out.
+unknown_field content[0].text[1].number This footnote has no field "number". | Word numbers the footnotes, in the order of the text. Leave this field out."# },
         Row { json: r#"["Wall", {"footnot": "x"}]"#, want: r#"unknown_field content[0].text[1].footnot This footnote has no field "footnot". | Rename it to "footnote"."# },
         Row { json: r#"[{"text": "wall", "footnote": "Note"}]"#, want: r#"bad_value content[0].text[0] This span holds a footnote, but a footnote is an item of its own. | Write this in its place: "wall", {"footnote": "Note"}."# },
         Row { json: r##"[{"text": "wall", "bold": true, "link": "#gate", "footnote": "Note"}]"##, want: r##"bad_value content[0].text[0] This span holds a footnote, but a footnote is an item of its own. | Write this in its place: {"text": "wall", "bold": true, "link": "#gate"}, {"footnote": "Note"}."## },
@@ -520,9 +551,10 @@ test "links and footnotes stand in paragraphs, quotes, items, cells and column n
     let good = r#"["See ", {"text": "a", "link": "https://example.com"}, {"footnote": ["b ", {"text": "c", "link": "mailto:office@example.com"}]}, "."]"#
     for place in PLACES {
         std.r#test.assert_eq_str(place, problems(place.replace("TEXT", good))?, "")
-        for lone in [r#"{"footnote": "At low tide."}"#, r#"[{"footnote": "At low tide."}]"#, r#"["", {"footnote": ["At low tide."]}]"#] {
+        for lone in [r#"{"footnote": "At low tide."}"#, r#"[{"footnote": "At low tide."}]"#, r#"["", {"footnote": ["At low tide."]}]"#, r#"[{"footnote": "first"}, " ", {"footnote": ["second"]}, {"footnote": "third"}]"#] {
             let found = problems(place.replace("TEXT", lone))?
-            std.r#test.assert_msg(found.contains(" holds no text. | Put the footnote right after the words it belongs to, such as [") && !found.contains("\n"), "$place: $found")
+            std.r#test.assert_eq_str(place, "${check_fixes(place.replace("TEXT", lone), false)?}", "1")
+            std.r#test.assert_msg(found.contains(" footnote right after the words it belongs to, such as [") && !found.contains("\n"), "$place: $found")
             let shown = shown_after(found, "such as ") ?? found
             std.r#test.assert_eq_str(shown, problems(place.replace("TEXT", shown))?, "")
         }
@@ -542,8 +574,15 @@ test "a heading refuses links and footnotes, and the fix shows a paragraph with 
     check_rows([
         Row { json: r#"[{"text": "Findings", "link": "https://example.com"}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "Findings", "link": "https://example.com"}]}."# },
         Row { json: r#"[{"text": "Findings", "italic": true, "link": "www.example.com"}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "Findings", "italic": true, "link": "https://www.example.com"}]}."# },
-        Row { json: r#"[{"text": "Findings", "link": "tel:+123"}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "the standard", "link": "https://example.com"}]}."# },
-        Row { json: r#"[{"text": "Findings", "link": 5}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "the standard", "link": "https://example.com"}]}."# },
+        Row { json: r#"[{"text": "Findings", "link": "tel:+123"}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | This address cannot be a link in any block, so keep it as text: write "text": "Findings (tel:+123)" and leave out "link"."# },
+        Row { json: r#"[{"text": "Findings", "link": 5}]"#, want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block, such as {"type": "paragraph", "text": [{"text": "the standard", "link": "https://example.com"}]}."# },
+        Row { json: r##"[{"text": "Rules", "link": "ftp://files.example.net/x"}]"##, want: r##"bad_link content[0].text[0].link A heading cannot hold a link. | This address cannot be a link in any block, so keep it as text: write "text": "Rules (ftp://files.example.net/x)" and leave out "link"."## },
+        Row { json: r##"[{"text": "Rules", "bold": true, "url": "wall.html"}]"##, want: r##"bad_link content[0].text[0].url A heading cannot hold a link. | This address cannot be a link in any block, so keep it as text: write "text": "Rules (wall.html)" and leave out "url"."## },
+        Row { json: r##"["Rules", {"text": " ", "link": "ftp://files.example.net/x"}]"##, want: r##"bad_link content[0].text[1].link A heading cannot hold a link. | This address cannot be a link in any block, so keep it as text: write it in round brackets after the words in "text" and leave out "link"."## },
+        Row { json: r##"["Rules", {"text": " ", "link": "https://real.example.org"}]"##, want: r##"bad_link content[0].text[1].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block, such as {"type": "paragraph", "text": [{"text": "the standard", "link": "https://real.example.org"}]}."## },
+        Row { json: r##"[{"text": "Rules", "link": "#gone"}]"##, want: r##"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "Rules", "link": "#gone"}]}. No heading has the id "gone" yet, so add "id": "gone" to the heading it means."## },
+        Row { json: r##"[{"text": "Rules", "link": ""}]"##, want: r##"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block, such as {"type": "paragraph", "text": [{"text": "the standard", "link": "https://example.com"}]}."## },
+        Row { json: "[{\"text\": \"Rules\", \"link\": \"https://example.com/${"a".repeat(2_000)}\"}]", want: r#"bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words here without "link", and put the link in a paragraph block, with the same words and the same address."# },
         Row { json: r#"["Findings", {"footnote": "At low tide."}]"#, want: r#"bad_value content[0].text[1] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}."# },
         Row { json: r#"[{"text": "Findings", "footnote": "At low tide."}]"#, want: r#"bad_value content[0].text[0] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["Findings", {"footnote": "At low tide."}]}."# },
         Row { json: r##"[{"text": "Findings", "url": "https://example.com"}]"##, want: r##"bad_link content[0].text[0].url A heading cannot hold a link. | Keep the words here without "url", and put the link in a paragraph block: {"type": "paragraph", "text": [{"text": "Findings", "link": "https://example.com"}]}."## },
@@ -553,6 +592,23 @@ bad_link content[0].text[0].link A heading cannot hold a link. | Keep the words 
         Row { json: r##"["Findings", {"fn": "At low tide."}]"##, want: r##"bad_value content[0].text[1] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}."## },
         Row { json: r#"[{"footnote": "At low tide."}]"#, want: r#"bad_value content[0].text[0] A heading cannot hold a footnote. | Put it in a paragraph block, right after the words it belongs to, such as {"type": "paragraph", "text": ["The north wall is dry.", {"footnote": "At low tide."}]}."# },
     ], "$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": ", "}]}")?
+}
+
+test "a link that is too long to show is put in a paragraph block without a sample" {
+    let found = problems("$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": \"[${"a".repeat(1_950)}](#gate)\"}]}")?
+    assert found.contains("so put the link in a paragraph block, with the same words and the same address.") && !found.contains("the standard")
+}
+
+test "following the fix for a link where none may stand is accepted and keeps the address" {
+    for place in [
+        "$BEFORE{\"type\": \"heading\", \"level\": 1, \"text\": TEXT}]}", "{\"subtitle\": TEXT, ${BEFORE[1..]}{\"type\": \"paragraph\", \"text\": \"-\"}]}",
+        "$BEFORE{\"type\": \"table\", \"header\": [\"Wall\"], \"rows\": [[\"North\"]], \"caption\": TEXT}]}", "$BEFORE{\"type\": \"image\", $WALL, \"caption\": TEXT}]}",
+    ] {
+        for text in [
+            r#"[{"text": "Rules", "link": "ftp://files.example.net/x"}]"#, r#"["The ", {"text": "rules", "bold": true, "href": "wall.html"}]"#, r#"[{"text": "Office", "link": "tel:+123"}]"#,
+            r#"["Rules", {"text": " ", "link": "https://real.example.org"}]"#, r#"[{"text": "Rules", "link": "www.example.com"}]"#, r##"[{"text": "Rules", "link": "#gone"}]"##, r##"["Rules", {"text": " ", "link": "#gone"}]"##, r##"[{"text": "Rules", "link": "#next steps"}]"##, r#"[{"text": "Rules", "link": 5}]"#,
+        ] { std.r#test.assert_eq_str("$place $text", "${check_fixes(place.replace("TEXT", text), false)?}", "1") }
+    }
 }
 
 test "a link that a heading, a title or its words cannot hold gets a span that is accepted" {
