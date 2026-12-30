@@ -46,7 +46,7 @@ const ODD_NAME: str = "Kim's --> <!-- a!1"
 /// The third row of Costs comes late in the file, and the name of the second sheet is hard on a shell and on a comment.
 fn two_sheets() -> Invented {
     let passages: Vec<Passage> = [listed_after(alone(sheet_at("Costs", "A1:D7", [1, 2, 4])), .Names, "Total")]
-    for row in [1u64, 2, 4, 5, 3, 7] { passages.push(listed_after(sheet_row("Costs", row, [(1, "item $row"), (2, "price $row"), (4, "due $row")]), .Formulas, "B$row")) }
+    for row in [1u64, 2, 4, 5, 3, 7] { passages.push(listed_after(sheet_row("Costs", row, [(1, "item $row"), (2, "price $row"), (4, "due $row")]), .NumberFormats, "B$row")) }
     passages.push(alone(sheet_at(ODD_NAME, "A1:B2", [1, 2])))
     passages.push(sheet_row(ODD_NAME, 1, [(1, "north"), (2, "south")]))
     passages.push(sheet_row(ODD_NAME, 2, [(2, "east")]))
@@ -291,7 +291,7 @@ test "a part of a table names its rows and columns and has its header" {
         (a_document(), ["--only", "t1!1", "--only", "t1!3"], "<!-- table t1, row 1 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
         (a_document(), ["--only", "t1!C1"], "<!-- table t1, row 1 of 3, column C, merged: B1:C1, A2:A3 -->\n| |\n| --- |\n"),
         (a_document(), ["--only", "t1!B2", "--only", "p12"], "<!-- table t1, row 2 of 3, column B, merged: B1:C1, A2:A3 -->\n| Length (m) |\n| --- |\n| 120 |\n<!-- table t1, row 3 of 3, merged: B1:C1, A2:A3 -->\n| Wall | Length (m) | |\n| --- | --- | --- |\n| | 80 | |\n"),
-        (two_sheets(), ["--only", "Costs!B2:B4", "--only", "Costs!D7"], "<!-- sheet Costs, A1:D7, rows 2 to 4 -->\n| | B | D |\n| --- | --- | --- |\n| 2 | price 2 | due 2 |\n| 4 | price 4 | due 4 |\n<!-- formulas: B2 -->\n<!-- formulas: B4 -->\n<!-- sheet Costs, A1:D7, row 3 -->\n| | B | D |\n| --- | --- | --- |\n| 3 | price 3 | due 3 |\n<!-- formulas: B3 -->\n<!-- sheet Costs, A1:D7, row 7 -->\n| | B | D |\n| --- | --- | --- |\n| 7 | price 7 | due 7 |\n<!-- formulas: B7 -->\n"),
+        (two_sheets(), ["--only", "Costs!B2:B4", "--only", "Costs!D7"], "<!-- sheet Costs, A1:D7, rows 2 to 4 -->\n| | B | D |\n| --- | --- | --- |\n| 2 | price 2 | due 2 |\n| 4 | price 4 | due 4 |\n<!-- number formats: B2 -->\n<!-- number formats: B4 -->\n<!-- sheet Costs, A1:D7, row 3 -->\n| | B | D |\n| --- | --- | --- |\n| 3 | price 3 | due 3 |\n<!-- number formats: B3 -->\n<!-- sheet Costs, A1:D7, row 7 -->\n| | B | D |\n| --- | --- | --- |\n| 7 | price 7 | due 7 |\n<!-- number formats: B7 -->\n"),
         (two_sheets(), ["--only", "Costs!C3"], "<!-- sheet Costs, A1:D7 -->\n"),
     ] {
         let text = text_with(file, args)?
@@ -461,4 +461,47 @@ test "the most that one run prints is a cut, unless nothing fits at all" {
         let why = try { let _ = print_blocks(mut choice, mut piece) { => (try left.pop()).ok() }?; "" } catch { Fault { why, .. } => why }
         std.r#test.assert_eq_str("JSON $is_json", why, "The output would take more than 10 bytes, which is the limit.")
     }
+}
+
+fn sheet_of_formulas(rows: u64, columns: u64) -> Invented {
+    let passages: Vec<Passage> = [alone(sheet_at("Costs", "A1:${solstice.excel.Cell { row: rows, col: columns }.name()}", [n for n in 1..=columns]))]
+    for row in 1..=rows {
+        let cells: Vec<(u64, SheetCell)> = [(1, SheetCell { within: .Some(CellRange { kind: .Array, area: an_area("A1:A$rows") }), formula: if row == 1 { "=ROW(A1:A$rows)" } else { "" }, ..a_number("1") })]
+        for col in 2..=columns { cells.push((col, SheetCell { formula: if col % 2 == 0 { "=$$A1*2" } else { "=$$A1&\"${std.text.repeat("x", 30)}\"" }, from: .Some(solstice.excel.Cell { row: 1, col }), ..a_number("$col") })) }
+        passages.push(alone(Block { at: .Some(Place { section: .Named("Costs"), spot: .Grid(.Rows { first: row, last: row }) }), body: .Row(.Values(cells)) }))
+    }
+    invented(.Excel, "1 sheet", ["Costs"], move passages)
+}
+
+fn formula_lines_of(text: str) -> Vec<str> { [line.clone() for line in text.lines() if line.starts_with("<!-- formulas")] }
+
+test "each piece lists the formulas of its own rows, and they count towards the limit" {
+    let file = sheet_of_formulas(12, 3)
+    let long = "&\"${std.text.repeat("x", 30)}\""
+    for limit in 260u64..=400 {
+        let from: u64 = 1
+        while from <= 12 {
+            let out = read_invented(file, ["--limit", "$limit", "--from", "Costs!$from"])?.0.text
+            let blocks = std.text.join([line.clone() for line in out.lines() if !line.starts_with("<!-- solstice") && !line.starts_with("<!-- cut")], "\n")
+            let shown = [line.clone() for line in out.lines() if line.starts_with("| ") && !line.starts_with("| |") && !line.starts_with("| ---")].len()
+            let last = from + shown - 1
+            std.r#test.assert_msg(shown > 0 && std.text.char_count(blocks) < limit, "$limit from $from: $out")
+            std.r#test.assert_eq_str("$limit from $from", std.text.join(formula_lines_of(out), "\n"), "<!-- formulas: array A1:A12${if from == 1 { " =ROW(A1:A12)" } else { "" }}; B$from${if last == from { "" } else { ":B$last" }} =$$A$from*2; C$from${if last == from { "" } else { ":C$last" }} =$$A$from$long -->")
+            from = last + 1
+        }
+    }
+}
+
+test "a row that is too wide lists only the formulas of the columns that it shows" {
+    let text = text_with(sheet_of_formulas(1, 9), ["--limit", "420"])?
+    let row = [line.clone() for line in text.lines() if line.starts_with("| 1 |")][0].clone()
+    let last = row.split("|").len() - 3
+    assert last > 2 && last < 9
+    assert formula_lines_of(text).len() == 1 && formula_lines_of(text)[0].split("; ").len() == last
+    assert text.contains("--only 'Costs!${solstice.excel.Cell { row: 1, col: last + 1 }.name()}:I1'")
+}
+
+test "a part of a sheet lists only the formulas of its cells" {
+    let cases: Vec<(Vec<str>, str)> = [(["--only", "Costs!B3:B5"], "<!-- formulas: B3:B5 =$$A3*2 -->"), (["--only", "Costs!B3", "--only", "Costs!B9"], "<!-- formulas: B3 =$$A3*2 -->\n<!-- formulas: B9 =$$A9*2 -->"), (["--only", "Costs!A4"], "<!-- formulas: array A1:A12 -->")]
+    for (args, want) in cases { std.r#test.assert_eq_str(want, std.text.join(formula_lines_of(text_with(sheet_of_formulas(12, 3), args)?), "\n"), want) }
 }

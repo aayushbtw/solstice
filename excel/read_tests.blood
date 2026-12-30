@@ -72,7 +72,7 @@ test "hidden sheets are read, two sheets can share a part, and other kinds of sh
     }
     let file = opened(parts)?
     std.r#test.assert_eq_str("Markdown", printed(file)?, "<!-- sheet Kites, A1, hidden -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n<!-- sheet Gone, A1, hidden -->\n| | A |\n| --- | --- |\n| 1 | 1 |\n")
-    assert survey(file)?.holds[0].count == 2
+    assert survey(file)?.holds[1].count == 2
     std.r#test.assert_eq_str("shared", unread(file, "xl/worksheets/s0.xml")?, "odd 1 0 $UNREAD_ELEMENT")
     std.r#test.assert_eq_str("chart", unread(file, "xl/worksheets/s2.xml")?, "chartsheet 1 4 \"Chart\" is a chart sheet, a dialog sheet or a macro sheet, not a worksheet.")
     std.r#test.assert_eq_str("missing", unread(file, "xl/workbook.xml")?, " 0 0 The file has no part for the sheet \"Lost\".")
@@ -213,12 +213,6 @@ test "the elements of the workbook are named one by one" {
         ("<definedNames><definedName name=\"a\">Kites!A1</definedName><definedName name=\"b\">1</definedName></definedNames>", "definedName 2 9 $DEFINED_NAME"), ("<calcPr fullCalcOnLoad=\"1\"/>", "calcPr 1 0 $OLD_VALUES"),
         ("<odd>a</odd>", "odd 1 1 $UNREAD_ELEMENT"), ("<extLst><ext><odd/></ext></extLst>", "odd 1 0 $UNREAD_ELEMENT"),
     ] { std.r#test.assert_eq_str(after, unread_in_book("", after)?, want) }
-}
-
-test "a formula is named, and its cell is left out when the file holds no value for it" {
-    let body = rows("<row r=\"1\"><c r=\"A1\"><f>1+1</f><v>2</v></c><c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>3</v></c><c r=\"C1\" t=\"str\"><f>\"\"</f><v></v></c><c r=\"D1\"><f>A1</f></c><c r=\"E1\"><f>B1</f><v/></c></row><row r=\"2\"><c r=\"F2\"><f>1</f></c></row>")
-    std.r#test.assert_eq_str("Markdown", printed(opened(workbook([page(body)], "", "", []))?)?, "<!-- sheet Kites, A1:C1 -->\n| | A | B | C |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | ' |\n")
-    std.r#test.assert_eq_str("named", unread_in_sheet(body)?, "f 3 5 $FORMULA\nf 3 5 $NOT_COMPUTED")
 }
 
 test "numbers that a format shows as a date or a time are named when they print as numbers" {

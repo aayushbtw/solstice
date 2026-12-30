@@ -155,7 +155,6 @@ test "an Excel workbook prints as in the design" {
         Passage {
             block: block_at("Costs!4", .Row(.Values([(1, a_text("Total")), (2, total)]))),
             after: [
-                Block { body: .List { kind: .Formulas, on: sure_place("Costs"), items: [ListItem { range: "B4", value: "=SUM(B2:B3)" }] } },
                 Block { body: .List { kind: .NumberFormats, on: sure_place("Costs"), items: [ListItem { range: "B2", value: "\"$\"#,##0.00" }, ListItem { range: "B3", value: "0%" }, ListItem { range: "D2", value: "d-mmm-yy" }] } },
             ],
         },
@@ -252,7 +251,7 @@ test "a name that reads as more than a name gets quotes" {
     check_line(line_with([field_of("HYPERLINK \"x\"", [])]), "<!-- p1, field \"HYPERLINK \\\"x\\\"\" -->")
     check_line(line_with([.Symbol { font: "A, hidden", code: "F0FC" }]), "� <!-- p1, symbol \"A, hidden F0FC\" -->")
     for (value, want) in [("=IF(A1,\"x\",\"y\")", "=IF(A1,\"x\",\"y\")"), ("0.00;-0.00", "0.00;-0.00"), ("=\"a; B5 =1\"", "\"=\\\"a; B5 =1\\\"\""), ("0;\n", "\"0; \""), ("=1;\u{A0}B7 =2", "\"=1;\u{A0}B7 =2\""), (";;;", "\";;;\""), ("\"a\"", "\"\\\"a\\\"\"")] {
-        check_line(markdown_of([alone(Block { body: .List { kind: .Formulas, on: sure_place("Costs"), items: [ListItem { range: "B4", value: value.clone() }, ListItem { range: "B5" }] } })]), "<!-- formulas: B4 $want; B5 -->\n")
+        check_line(markdown_of([alone(Block { body: .List { kind: .NumberFormats, on: sure_place("Costs"), items: [ListItem { range: "B4", value: value.clone() }, ListItem { range: "B5" }] } })]), "<!-- number formats: B4 $want; B5 -->\n")
     }
 }
 

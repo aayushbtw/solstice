@@ -1,0 +1,114 @@
+namespace solstice.excel
+
+const FIRST_CELL: Cell = Cell { row: 1, col: 1 }
+
+@derive(Copy)
+priv struct Filler { from: Cell, to: Cell, is_key: bool = false }
+
+fn printed_formula(stored: str, from: Cell, to: Cell) -> str { Filler { from, to }.fill(stored) }
+
+fn relative_formula(formula: str, at: Cell) -> str { Filler { from: at, to: FIRST_CELL, is_key: true }.fill(formula) }
+
+/// Excel counts on from the other edge when a reference moves past the edge of the sheet.
+priv fn shifted(number: u64, from: u64, to: u64, size: u64) -> u64 { (number + size + to - from - 1) % size + 1 }
+
+priv fn column_letters(col: u64) -> str {
+    let name = Cell { row: 1, col }.name()
+    name[..name.len() - 1].clone()
+}
+
+priv fn Filler.column(f: Filler, col: u64, is_fixed: bool) -> str {
+    if is_fixed { "$$${column_letters(col)}" } else { column_letters(shifted(col, f.from.col, f.to.col, MAX_COLUMN)) }
+}
+
+priv fn Filler.row(f: Filler, row: u64, is_fixed: bool) -> str { if is_fixed { "$$$row" } else { "${shifted(row, f.from.row, f.to.row, MAX_ROW)}" } }
+
+priv fn Filler.moved(f: Filler, word: str, moved: str) -> str { if !f.is_key && std.text.eq_fold(word, moved) { word.clone() } else { moved.clone() } }
+
+priv fn Filler.cell(f: Filler, word: str, cell: Cell) -> str {
+    f.moved(word, "${f.column(cell.col, word.starts_with("$"))}${f.row(cell.row, word[1..].contains("$"))}")
+}
+
+priv fn Filler.line(f: Filler, word: str, is_row: bool, number: u64) -> str {
+    f.moved(word, if is_row { f.row(number, word.starts_with("$")) } else { f.column(number, word.starts_with("$")) })
+}
+
+priv fn spaces_end(text: str, from: u64) -> u64 {
+    let i = from
+    while byte_at(text, i) == ' ' || byte_at(text, i) == '\n' { i += 1 }
+    i
+}
+
+priv fn is_function_sheet_or_table(text: str, end: u64) -> bool {
+    let next = byte_at(text, end)
+    next == '(' || next == '!' || next == '['
+}
+
+/// Whether the word is the first sheet of a reference such as `Jan:Mar!A1`. In `Data!A1:Data!B2` it is a cell.
+priv fn starts_sheets(text: str, from: u64, end: u64) -> bool {
+    byte_at(text, end) == ':' && byte_at(text, word_end(text, end + 1)) == '!' && (from == 0 || text.byte(from - 1) != '!')
+}
+
+priv fn other_side(text: str, first: str, end: u64) -> Option<(u64, u64)> {
+    let colon = spaces_end(text, end)
+    if byte_at(text, colon) != ':' { return .None }
+    let start = spaces_end(text, colon + 1)
+    let stop = word_end(text, start)
+    let a = parse_line(first)?
+    let b = parse_line(text[start..stop])?
+    let max = if a.0 { MAX_ROW } else { MAX_COLUMN }
+    if a.0 != b.0 || a.1 > max || b.1 > max || is_function_sheet_or_table(text, stop) { .None } else { .Some((start, stop)) }
+}
+
+/// How long the prefix is that Excel stores before the word but does not show.
+priv fn hidden_prefix(word: str, is_call: bool) -> u64 {
+    if !word.starts_with("_") { return 0 }
+    let lower = std.text.ascii_lower_str(word)
+    for prefix in ["_xlfn._xlws.", "_xlfn."] {
+        if is_call && lower.starts_with(prefix) && word.len() > prefix.len() { return prefix.len() }
+    }
+    let start = "_xlpm.".len()
+    if !lower.starts_with("_xlpm.") || word.len() == start { return 0 }
+    if parse_cell(word[start..]) is .Some(cell) && cell.fits() { 0 } else { start }
+}
+
+priv fn closed_end(text: str, from: u64) -> Option<u64> {
+    let mark = text.byte(from)
+    if mark == '[' { return .Some(if bracket_end(text, from) is .Some(end) { end + 1 } else { text.len() }) }
+    if mark != '"' && mark != '\'' { return .None }
+    // Doubled quotes read as two texts in a row, which gives the same copy.
+    .Some(if std.text.find_byte_from(text, from + 1, { b => b == mark }) is .Some(end) { end + 1 } else { text.len() })
+}
+
+priv fn Filler.fill(f: Filler, text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        if closed_end(text, i) is .Some(end) {
+            out.push_str(text[i..end])
+            i = end
+            continue
+        }
+        let end = word_end(text, i)
+        if end == i {
+            out.push_byte(text.byte(i))
+            i += 1
+            continue
+        }
+        let word = text[i..end].clone()
+        if other_side(text, word, end) is .Some((start, stop)) {
+            for (side, gap) in [(word, text[end..start].clone()), (text[start..stop].clone(), "")] {
+                if parse_line(side) is .Some((is_row, number)) { out.push_str(f.line(side, is_row, number)) }
+                out.push_str(gap)
+            }
+            i = stop
+            continue
+        }
+        let cell: Option<Cell> = if is_function_sheet_or_table(text, end) || starts_sheets(text, i, end) { .None } else { parse_cell(word) }
+        if cell is .Some(c) && c.fits() { out.push_str(f.cell(word, c)) } else {
+            out.push_str(word[if f.is_key { 0 } else { hidden_prefix(word, byte_at(text, end) == '(') }..])
+        }
+        i = end
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

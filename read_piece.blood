@@ -151,7 +151,7 @@ priv fn OutputPiece.size(s: OutputPiece) -> u64 {
     size_of(s.markdown) + s.reserved + (if end > 0 && s.lines[end - 1].rows.is_open && !s.lines[end - 1].rows.is_partial { ROWS_NOTE } else { 0 })
 }
 
-priv fn OutputPiece.byte_count(s: OutputPiece) -> u64 { if s.is_json { s.bytes } else { s.markdown.out.len() + s.markdown.waiting.len() } }
+priv fn OutputPiece.byte_count(s: OutputPiece) -> u64 { if s.is_json { s.bytes } else { bytes_of(s.markdown) } }
 
 priv fn OutputPiece.fits(s: OutputPiece) -> bool { (s.limit == 0 || s.size() <= s.limit) && s.byte_count() <= s.max_bytes }
 
@@ -173,7 +173,7 @@ priv fn OutputPiece.put_held(mut s: OutputPiece) {
 
 /// Text that waited at the saved place goes to the output here, so it is kept for `back`.
 priv fn OutputPiece.end_table(mut s: OutputPiece) {
-    if s.saved.markdown.kept is .None { s.saved.markdown.kept = .Some(s.markdown.waiting[..std.num.min(s.saved.markdown.waiting, s.markdown.waiting.len())].clone()) }
+    s.saved.markdown.keep(s.markdown)
     s.markdown.end_table()
     let end = s.lines.len()
     if end > 0 { s.lines[end - 1].rows.is_open = false }

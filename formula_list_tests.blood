@@ -1,0 +1,74 @@
+namespace solstice
+
+fn with_formula(formula: str) -> SheetCell { SheetCell { formula: formula.clone(), ..a_number("1") } }
+
+fn inside(kind: RangeKind, area: str, formula: str) -> SheetCell { SheetCell { within: .Some(CellRange { kind, area: an_area(area) }), ..with_formula(formula) } }
+
+fn line_after(rows: Vec<(u64, Vec<(u64, SheetCell)>)>) -> str needs { std.r#test.Asserts } {
+    let list = FormulaList {}
+    for (number, cells) in rows {
+        let before = list.clone().line()
+        list.add(9, [(3, with_formula("=\"dropped\"")), (4, inside(.Array, "D8:E9", "=C9"))])
+        list.back(list.rows - 1)
+        std.r#test.assert_eq_str("dropped", list.clone().line(), before)
+        list.add(number, cells)
+        let line = list.clone().line()
+        let size = list.line_size()
+        assert size.bytes == (if line == "" { 0 } else { line.len() + 1 })
+        assert size.characters == (if line == "" { 0 } else { std.text.char_count(line) + 1 })
+    }
+    list.line()
+}
+
+test "cells that touch join when their formulas are one filled formula" {
+    let plain: Vec<(u64, SheetCell)> = [(1, a_number("5"))]
+    let block = [(row, [(col, with_formula("=${solstice.excel.Cell { row, col: col - 1 }.name()}*2")) for col in 2u64..=3]) for row in 1u64..=3]
+    let cases: Vec<(str, Vec<(u64, Vec<(u64, SheetCell)>)>, str)> = [
+        ("none", [(1u64, plain.clone())], ""), ("block", block, "<!-- formulas: B1:C3 =A1*2 -->"),
+        ("one", [(4, [(2, with_formula("=SUM(B2:B3)"))])], "<!-- formulas: B4 =SUM(B2:B3) -->"),
+        ("gap in the rows", [(1, [(2, with_formula("=A1"))]), (3, [(2, with_formula("=A3"))])], "<!-- formulas: B1 =A1; B3 =A3 -->"),
+        ("row without a formula", [(1, [(2, with_formula("=A1"))]), (2, plain.clone()), (3, [(2, with_formula("=A3"))])], "<!-- formulas: B1 =A1; B3 =A3 -->"),
+        ("gap in the columns", [(1, [(2, with_formula("=A1")), (4, with_formula("=C1"))])], "<!-- formulas: B1 =A1; D1 =C1 -->"),
+        ("wider", [(1, [(2, with_formula("=A1"))]), (2, [(2, with_formula("=A2")), (3, with_formula("=B2"))])], "<!-- formulas: B1 =A1; B2:C2 =A2 -->"),
+        ("two columns", [(9, [(2, with_formula("=A9")), (5, with_formula("=$$A9"))]), (10, [(2, with_formula("=A10")), (5, with_formula("=$$A10"))])], "<!-- formulas: B9:B10 =A9; E9:E10 =$$A9 -->"),
+        ("equal text", [(1, [(2, with_formula("=A1"))]), (2, [(2, with_formula("=A1"))])], "<!-- formulas: B1 =A1; B2 =A1 -->"),
+        ("absolute", [(1, [(2, with_formula("=$$A$$1"))]), (2, [(2, with_formula("=$$A$$1"))])], "<!-- formulas: B1:B2 =$$A$$1 -->"),
+        ("back", [(5, [(2, with_formula("=A5"))]), (3, [(2, with_formula("=A3"))]), (3, [(2, with_formula("=A3"))]), (4, [(2, with_formula("=A4"))])], "<!-- formulas: B5 =A5; B3 =A3; B3:B4 =A3 -->"),
+    ]
+    for (label, rows, want) in cases { std.r#test.assert_eq_str(label, line_after(rows), want) }
+}
+
+test "an array or a data table is listed once, with its formula when a row has it" {
+    let rest = inside(.Array, "E1:F2", "")
+    let cases: Vec<(str, Vec<(u64, Vec<(u64, SheetCell)>)>, str)> = [
+        ("whole", [(1u64, [(5u64, inside(.Array, "E1:F2", "=A1:B2*2")), (6, rest.clone())]), (2, [(5, rest.clone()), (6, rest.clone())])], "<!-- formulas: array E1:F2 =A1:B2*2 -->"),
+        ("second row", [(2, [(5, rest.clone()), (6, rest.clone())]), (3, [(5, with_formula("=A1"))])], "<!-- formulas: array E1:F2; E3 =A1 -->"),
+        ("later in the row", [(1, [(5, rest.clone()), (6, inside(.Array, "E1:F2", "=A1"))])], "<!-- formulas: array E1:F2 =A1 -->"),
+        ("later row", [(2, [(5, rest.clone())]), (1, [(5, inside(.Array, "E1:F2", "=\u{E9}"))])], "<!-- formulas: array E1:F2 =\u{E9} -->"),
+        ("one cell", [(1, [(5, inside(.Array, "E1", "=A1")), (6, inside(.Array, "F1", "=B1"))])], "<!-- formulas: array E1 =A1; array F1 =B1 -->"),
+        ("around another", [(1, [(4, inside(.Array, "D1:F1", "=A1")), (5, with_formula("=1")), (6, inside(.Array, "D1:F1", ""))])], "<!-- formulas: array D1:F1 =A1; E1 =1 -->"),
+        ("data table", [(5, [(2, inside(.DataTable, "B5:D9", "=TABLE(B1,B2)"))])], "<!-- formulas: data table B5:D9 =TABLE(B1,B2) -->"),
+    ]
+    for (label, rows, want) in cases { std.r#test.assert_eq_str(label, line_after(rows), want) }
+}
+
+test "a formula keeps its quotes and escapes in the list" {
+    for (formula, want) in [
+        ("=\"a; b\"", "\"=\\\"a; b\\\"\""), ("=\"-->\"", "=\"--\\>\""), ("=\"<!-- --!>\"", "=\"\\<!-- --\\!>\""), ("=\"a|b\"", "=\"a|b\""), ("=1\n+2\r\n+3", "=1 +2 +3"), ("=\"\u{1B}\u{E9}\"", "=\"\\x1b\u{E9}\""), ("=1--", "=1--"),
+    ] {
+        std.r#test.assert_eq_str(formula, line_after([(1, [(1, with_formula(formula)), (3, with_formula("=1"))])]), "<!-- formulas: A1 $want; C1 =1 -->")
+        std.r#test.assert_eq_str(formula, line_after([(1, [(1, inside(.Array, "A1", formula))])]), "<!-- formulas: array A1 $want -->")
+    }
+}
+
+test "the list of formulas ends the table, before the text that waits" {
+    let sheet = alone(block_at("Costs", .Sheet { name: "Costs", range: .Some(an_area("A1:B1")), columns: [2] }))
+    let row = Passage { block: block_at("Costs!1", .Row(.Values([(2, with_formula("=A1"))]))), after: [paragraph_at("p9", "early")] }
+    let start = "<!-- sheet Costs, A1:B1 -->\n| | B |\n| --- | --- |\n| 1 | 1 |\n<!-- formulas: B1 =A1 -->\nearly <!-- p9 -->\n"
+    check_line(markdown_of([sheet.clone(), row.clone()]), start)
+    check_line(markdown_of([sheet.clone(), row.clone(), sheet.clone(), alone(block_at("Costs!1", .Row(.Values([(2, a_number("1"))]))))]), "$start<!-- sheet Costs, A1:B1 -->\n| | B |\n| --- | --- |\n| 1 | 1 |\n")
+    let m = Markdown.new()
+    m.add(sheet)
+    m.add(row)
+    assert bytes_of(m) == start.len()
+}

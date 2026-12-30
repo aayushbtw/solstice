@@ -137,7 +137,7 @@ priv fn JsonFields.stored(mut f: JsonFields, kind: str, text: str, stored: str) 
     f.text("stored", stored)
 }
 
-priv fn sheet_cell_json(c: SheetCell) -> str {
+priv fn sheet_cell_json(c: SheetCell, at: solstice.excel.Cell) -> str {
     let f = JsonFields {}
     if c.value is .Some(value) {
         let plain = match value {
@@ -146,7 +146,7 @@ priv fn sheet_cell_json(c: SheetCell) -> str {
             .Bool(on) => "$on",
             _ => "",
         }
-        if plain != "" && c.formula == "" { return plain }
+        if plain != "" && c.formula == "" && c.within is .None { return plain }
         match value {
             .Text(_) | .Number(_) | .Bool(_) => f.raw("value", plain),
             .Date { text, stored } => f.stored("date", text, stored),
@@ -156,18 +156,19 @@ priv fn sheet_cell_json(c: SheetCell) -> str {
             .Rich(stored) => f.text("rich_value", stored),
         }
     }
-    f.text("formula", c.formula)
+    f.text("formula", c.formula_at(at))
+    if c.within is .Some(range) { f.text(if range.kind is .Array { "array" } else { "data_table" }, range.area.name()) }
     f.object()
 }
 
-priv fn cells_json(cells: RowCells) -> str {
+priv fn cells_json(at: Option<Place>, cells: RowCells) -> str {
     let f = JsonFields {}
     match cells {
         .Blocks(list) => {
             for c in list { f.raw(column_name(c.0), json_list([block_json(b, true) for b in c.1])) }
         },
         .Values(list) => {
-            for c in list { f.raw(column_name(c.0), sheet_cell_json(c.1)) }
+            for c in list { f.raw(column_name(c.0), sheet_cell_json(c.1, solstice.excel.Cell { row: grid_row(at) ?? 1, col: c.0 })) }
         },
     }
     f.object()
@@ -209,7 +210,7 @@ priv fn change_name(k: ChangeKind) -> str {
     }
 }
 
-priv fn JsonFields.body(mut f: JsonFields, b: Body) {
+priv fn JsonFields.body(mut f: JsonFields, at: Option<Place>, b: Body) {
     match b {
         .Paragraph(p) => {
             if p.kind is .Heading(level) | .ListItem(level) { f.number("level", level) }
@@ -248,7 +249,7 @@ priv fn JsonFields.body(mut f: JsonFields, b: Body) {
             if range is .Some(a) { f.text("range", a.name()) }
             f.flag("hidden", is_hidden, false)
         },
-        .Row(cells) => f.raw("cells", cells_json(cells)),
+        .Row(cells) => f.raw("cells", cells_json(at, cells)),
         .Slide { number, is_hidden, section } => {
             f.number("number", number)
             f.flag("hidden", is_hidden, false)
@@ -296,7 +297,7 @@ priv fn block_json(b: Block, in_cell: bool) -> str {
     if b.at is .Some(p) { f.text("at", p.name()) }
     let kind = type_name(b.body)
     if !(in_cell && kind == "paragraph") { f.text("type", kind) }
-    f.body(b.body)
+    f.body(b.at, b.body)
     f.flag("edit", b.is_searched && can_be_searched(b.body), true)
     f.object()
 }

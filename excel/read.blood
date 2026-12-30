@@ -12,6 +12,8 @@ const UNKNOWN_TYPE: str = "Solstice does not know the type of this cell. It prin
 const MISPLACED_TEXT: str = "This cell holds text that does not fit its type. Solstice prints the text."
 const UNKNOWN_RICH_VALUE: str = "The file does not say what value this error stands for. Solstice prints the error."
 
+const FORMULAS: u64 = 0
+
 const UNUSED_TEXT: str = "No printed cell uses this shared text, so Solstice does not print it."
 const UNLISTED_SHEET: str = "The workbook does not list this sheet, so Solstice does not read it."
 const UNUSED_TEXTS: str = "This is not the list of shared texts that the workbook uses, so Solstice does not read it."
@@ -130,14 +132,19 @@ priv fn part_role(name: str, root: Option<solstice.Root>) -> solstice.PartRole {
     solstice.shared_role(name, root)
 }
 
+priv struct WaitingFormula { number: u64, element: str, characters: u64 }
+
 /// Names what `Blocks` leaves out of the rows, and marks the shared texts that they print in `used`.
 priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u64, reader: CellReader, mut used: Vec<bool>) fails { solstice.Fault } {
     let part = file.package.name(index)
+    let formulas = SheetFormulas {}
+    let waiting: Vec<WaitingFormula> = []
     let walker = Walker.open(file.package, index)?
     while walker.next_row()? is .Some(row) {
         walker.drain(mut survey, part)
         let hidden = row_reason(row.tag)
         if hidden != "" { survey.name(part, solstice.qualified(row.tag.prefix, row.tag.local), 0, hidden) }
+        formulas.learn(row)
         for c in row.cells {
             let (content, why) = reader.content(c)
             if content is .Shared(text) { used[text] = true }
@@ -146,8 +153,16 @@ priv fn name_unread(mut survey: solstice.Survey, file: solstice.Opened, index: u
                 let reason = reader.dates.reason(c.style, reader.is_1904)
                 if reason != "" { survey.name(part, c.element, 0, reason) }
             }
-            if c.formula is .Some(f) { survey.name(part, solstice.qualified(f.tag.prefix, f.tag.local), std.text.char_count(f.text), formula_reason(f, !(content is .Nothing))) }
+            if c.formula is .Some(f) {
+                let element = solstice.qualified(f.tag.prefix, f.tag.local)
+                let characters = std.text.char_count(f.text)
+                if formulas.holds(f) { survey.holds[FORMULAS].count += 1 } else if formulas.shared_number(f) is .Some(number) { waiting.push(WaitingFormula { number, element, characters }) } else { survey.name(part, element, characters, NO_FORMULA) }
+            }
         }
+    }
+    // The text of a shared formula can come after the cells that use it.
+    for w in waiting {
+        if formulas.has_master(w.number) { survey.holds[FORMULAS].count += 1 } else { survey.name(part, w.element, w.characters, NO_FORMULA) }
     }
     walker.drain(mut survey, part)
 }
@@ -164,6 +179,7 @@ pub fn survey(file: solstice.Opened) -> solstice.Survey fails { solstice.Fault }
         if sheet.index is .None { survey.name(file.main, "", 0, sheet.why) }
     }
     survey.extent = solstice.extent_of(survey.places.len(), "sheet", "sheets")
+    survey.holds = [solstice.Held { one: "formula", many: "formulas", count: 0 }]
     survey.holds.push(solstice.Held { one: "hidden sheet", many: "hidden sheets", count: hidden })
     let main = Walker.open(file.package, file.roots[0].index)?
     let _ = main.next()?
@@ -202,22 +218,33 @@ pub fn Blocks.new(file: solstice.Opened) -> Blocks fails { solstice.Fault } {
     Blocks { book, reader }
 }
 
-priv fn holds_something(content: Content, formula: str) -> bool { !(content is .Nothing) || formula != "" }
-
 priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, sheet: Sheet, index: u64) -> solstice.Passage fails { solstice.Fault } {
     let place = solstice.Place { section: .Named(sheet.name.clone()), spot: .Whole }
-    let formulas = SheetFormulas.read(file, sheet)?
+    let formulas = SheetFormulas {}
     let lists = SheetLists.read(file, sheet)?
     let range: Option<Area> = .None
     let is_used = Vec.filled(MAX_COLUMN + 1, false)
+    let waiting: Vec<(Cell, u64)> = []
     let scan = Walker.open(file.package, index)?
     while scan.next_row()? is .Some(row) {
         scan.left.clear()
+        formulas.learn(row)
         for c in row.cells {
-            if !holds_something(b.reader.content(c).0, formulas.text(c)) { continue }
+            if b.reader.content(c).0 is .Nothing {
+                let .Some(f) = c.formula else { continue }
+                if !formulas.holds(f) {
+                    if formulas.shared_number(f) is .Some(number) { waiting.push((c.at, number)) }
+                    continue
+                }
+            }
             is_used[c.at.col] = true
-            range = .Some(if range is .Some(area) { area.with(c.at) } else { Area { top: c.at.row, left: c.at.col, bottom: c.at.row, right: c.at.col } })
+            range = .Some(if range is .Some(area) { area.with(c.at) } else { c.at.area() })
         }
+    }
+    for (at, number) in waiting {
+        if !formulas.has_master(number) { continue }
+        is_used[at.col] = true
+        range = .Some(if range is .Some(area) { area.with(at) } else { at.area() })
     }
     let after = lists.sheet_blocks(place)
     b.open = .Some(OpenSheet { place: place.clone(), walker: Walker.open(file.package, index)?, formulas, lists })
@@ -228,7 +255,7 @@ priv fn Blocks.open_sheet(mut b: Blocks, file: solstice.Opened, sheet: Sheet, in
 }
 
 /// None when the row holds nothing.
-priv fn CellReader.row(r: CellReader, sheet: OpenSheet, row: StoredRow) -> Option<solstice.Passage> fails { solstice.Fault } {
+priv fn CellReader.row(r: CellReader, mut sheet: OpenSheet, row: StoredRow) -> Option<solstice.Passage> fails { solstice.Fault } {
     let contents: Vec<Content> = []
     let size: u64 = 0
     for c in row.cells {
@@ -236,24 +263,24 @@ priv fn CellReader.row(r: CellReader, sheet: OpenSheet, row: StoredRow) -> Optio
         if content is .Shared(index) { size += r.texts.size(index) }
         contents.push(content)
     }
+    let found = sheet.formulas.find(row)
+    for f in found { size += sheet.formulas.size(f) }
     if size > MAX_ROW_BYTES {
         fail solstice.Fault { kind: .TooLarge, part: sheet.walker.reader.part.clone(), why: "The texts of row ${row.number} take $size bytes together. The limit is $MAX_ROW_BYTES." }
     }
     let cells: Vec<(u64, solstice.SheetCell)> = []
     for i in 0..contents.len() {
-        let formula = sheet.formulas.text(row.cells[i])
-        if !holds_something(contents[i], formula) { continue }
+        if contents[i] is .Nothing && found[i].origin is .Nowhere { continue }
         let value: Option<solstice.CellValue> = match contents[i] {
             .Nothing => .None,
             .Shared(index) => if r.texts.get(index) is .Some(text) { .Some(.Text(text)) } else { .None },
             .Value(value) => .Some(value.clone()),
         }
-        cells.push((row.cells[i].at.col, solstice.SheetCell { value, formula }))
+        cells.push((row.cells[i].at.col, solstice.SheetCell { value, ..sheet.formulas.cell(found[i], row.cells[i].at) }))
     }
     if cells.is_empty() { return .None }
     let place = solstice.Place { section: sheet.place.section.clone(), spot: .Grid(.Rows { first: row.number, last: row.number }) }
-    let after = sheet.formulas.blocks(place, row)
-    after.append_move(sheet.lists.row_blocks(place, row))
+    let after = sheet.lists.row_blocks(place, row)
     .Some(solstice.Passage { block: solstice.Block { at: .Some(place), body: .Row(.Values(cells)) }, after })
 }
 
@@ -264,7 +291,7 @@ pub fn Blocks.next(mut b: Blocks, file: solstice.Opened) -> Option<solstice.Pass
             let row = sheet.walker.next_row()?
             sheet.walker.left.clear()
             if row is .None { continue }
-            let passage: Option<solstice.Passage> = if row is .Some(r) { b.reader.row(sheet, r)? } else { .None }
+            let passage: Option<solstice.Passage> = if row is .Some(r) { b.reader.row(mut sheet, r)? } else { .None }
             b.open = .Some(sheet)
             if passage is .Some(_) { return passage }
             continue

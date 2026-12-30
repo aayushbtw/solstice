@@ -1,20 +1,113 @@
 namespace solstice.excel
 
-const FORMULA: str = "Solstice does not read formulas yet."
-const NOT_COMPUTED: str = "Solstice does not read formulas yet, and the file holds no value for this one, so its cell is left out."
+const NO_FORMULA: str = "The file does not hold the formula of this cell, so Solstice prints only the value that the file stores."
 const OLD_VALUES: str = "The file asks for a new calculation of every formula, so the values that it stores can be old."
 
-/// What the formulas of one sheet need to print.
-struct SheetFormulas {}
+/// A cell that has the text of a shared formula. Other cells name it by its `si`.
+priv struct Master { at: Cell, text: str, area: Option<Area> }
 
-fn SheetFormulas.read(_: solstice.Opened, _: Sheet) -> SheetFormulas fails { solstice.Fault } { SheetFormulas {} }
+priv struct SharedFormula { masters: Vec<Master> = [], masters_found: u64 = 0 }
 
-/// The formula of a cell with its `=`, or "".
-fn SheetFormulas.text(_: SheetFormulas, _: StoredCell) -> str { "" }
+enum Origin { Nowhere, Own { text: str }, Shared { formula: u64, master: u64 } }
 
-/// The blocks under a row that list its formulas.
-fn SheetFormulas.blocks(_: SheetFormulas, _: solstice.Place, _: StoredRow) -> Vec<solstice.Block> { [] }
+struct FoundFormula { origin: Origin = .Nowhere, within: Option<solstice.CellRange> = .None }
 
-fn formula_reason(_: StoredFormula, has_value: bool) -> str { if has_value { FORMULA } else { NOT_COMPUTED } }
+/// `find` needs the rows in the order in which `learn` got them, and all of them learned first.
+struct SheetFormulas { priv shared: Vec<SharedFormula> = [], priv numbers: std.BTreeMap<str, u64> = std.BTreeMap.new(), priv master_areas: OpenAreas = OpenAreas {}, priv ranges: Vec<solstice.CellRange> = [], priv range_areas: OpenAreas = OpenAreas {} }
+
+priv fn stored_text(f: StoredFormula) -> str {
+    let text = decoded(f.text).trim()
+    if text.starts_with("=") { text[1..].clone() } else { text.clone() }
+}
+
+priv fn table_input(tag: solstice.Tag, name: str, gone: str) -> str { if is_true(tag.attr(.None, gone)) { "#REF!" } else { tag.attr(.None, name).to_owned() } }
+
+/// The form in which Excel shows the formula of a data table.
+priv fn table_text(tag: solstice.Tag) -> str {
+    let first = table_input(tag, "r1", "del1")
+    if is_true(tag.attr(.None, "dt2D")) { return "TABLE($first,${table_input(tag, "r2", "del2")})" }
+    if is_true(tag.attr(.None, "dtr")) { "TABLE($first,)" } else { "TABLE(,$first)" }
+}
+
+priv fn shared_name(f: StoredFormula) -> Option<str> { if f.tag.attr(.None, "t") == "shared" { .Some(f.tag.attr(.None, "si").trim()) } else { .None } }
+
+fn SheetFormulas.learn(mut s: SheetFormulas, row: StoredRow) {
+    for c in row.cells {
+        let .Some(f) = c.formula else { continue }
+        let .Some(name) = shared_name(f) else { continue }
+        let number = s.numbers.get_cloned(name) ?? s.shared.len()
+        if number == s.shared.len() {
+            s.numbers.insert(name, number)
+            s.shared.push(SharedFormula {})
+        }
+        let text = stored_text(f)
+        if text != "" { s.shared[number].masters.push(Master { at: c.at, text, area: parse_area(f.tag.attr(.None, "ref").to_owned()) }) }
+    }
+}
+
+fn SheetFormulas.shared_number(s: SheetFormulas, f: StoredFormula) -> Option<u64> { if shared_name(f) is .Some(name) { s.numbers.get_cloned(name) } else { .None } }
+
+fn SheetFormulas.has_master(s: SheetFormulas, number: u64) -> bool { !s.shared[number].masters.is_empty() }
+
+fn SheetFormulas.holds(s: SheetFormulas, f: StoredFormula) -> bool {
+    f.tag.attr(.None, "t") == "dataTable" || stored_text(f) != "" || s.shared_number(f) is .Some(number) && s.has_master(number)
+}
+
+priv fn SheetFormulas.origin(mut s: SheetFormulas, at: Cell, f: StoredFormula) -> Origin {
+    if f.tag.attr(.None, "t") == "dataTable" { return .Own(table_text(f.tag)) }
+    let text = stored_text(f)
+    let .Some(formula) = s.shared_number(f) else { return if text == "" { .Nowhere } else { .Own(text) } }
+    let count = s.shared[formula].masters.len()
+    if text != "" {
+        let master = s.shared[formula].masters_found
+        s.shared[formula].masters_found += 1
+        if count > 1 && s.shared[formula].masters[master].area is .Some(area) { s.master_areas.add(formula, area, master) }
+        return .Shared { formula, master }
+    }
+    if count == 0 { return .Nowhere }
+    .Shared { formula, master: if count > 1 { s.master_areas.last_around(formula, at) ?? 0 } else { 0 } }
+}
+
+fn SheetFormulas.find(mut s: SheetFormulas, row: StoredRow) -> Vec<FoundFormula> {
+    let out: Vec<FoundFormula> = []
+    for c in row.cells {
+        let found = FoundFormula {}
+        if c.formula is .Some(f) {
+            found.origin = s.origin(c.at, f)
+            let kind = f.tag.attr(.None, "t")
+            if kind == "array" || kind == "dataTable" {
+                let area = parse_area(f.tag.attr(.None, "ref").to_owned()) ?? c.at.area()
+                if !area.holds(c.at) || !(Cell { row: area.bottom, col: area.right }).fits() { area = c.at.area() }
+                let range = solstice.CellRange { kind: if kind == "array" { .Array } else { .DataTable }, area }
+                if area != c.at.area() {
+                    s.range_areas.add(0, area, s.ranges.len())
+                    s.ranges.push(range)
+                }
+                if !(found.origin is .Nowhere) { found.within = .Some(range) }
+            }
+        }
+        out.push(found)
+    }
+    for i in 0..out.len() {
+        if out[i].origin is .Nowhere && s.range_areas.last_around(0, row.cells[i].at) is .Some(range) { out[i].within = .Some(s.ranges[range]) }
+    }
+    out
+}
+
+fn SheetFormulas.size(s: SheetFormulas, found: FoundFormula) -> u64 {
+    match found.origin {
+        .Nowhere => 0,
+        .Own(text) => text.len(),
+        .Shared { formula, master } => s.shared[formula].masters[master].text.len(),
+    }
+}
+
+fn SheetFormulas.cell(s: SheetFormulas, found: FoundFormula, at: Cell) -> solstice.SheetCell {
+    match found.origin {
+        .Nowhere => solstice.SheetCell { within: found.within },
+        .Own(text) => solstice.SheetCell { formula: "=${printed_formula(text, at, at)}", within: found.within },
+        .Shared { formula, master } => solstice.SheetCell { formula: "=${s.shared[formula].masters[master].text}", from: .Some(s.shared[formula].masters[master].at), within: found.within },
+    }
+}
 
 fn calculation_role(tag: solstice.Tag) -> ElementRole { if is_true(tag.attr(.None, "fullCalcOnLoad")) { .Named(OLD_VALUES) } else { .NoContent {} } }

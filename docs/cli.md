@@ -60,7 +60,7 @@ See [the summary](#p1) on page 2. <!-- p2, field PAGE "2" -->
 
 The first line says what is shown, such as `all of p1 to p16`, `Costs!B2:D9 of 2 sheets`, or `none of p1 to p6` when nothing is shown. It names at most 5 places, then says how many more there are. The second line counts what the whole file holds, and is absent when all counts are zero. One `not checked` line then follows for each entry in `not_checked`.
 
-Today, the second line counts tables in Word files, hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
+Today, the second line counts tables in Word files, formulas and hidden sheets in Excel files, and tables, slides with notes, comments, replies, and hidden slides in PowerPoint files. Tables in PowerPoint notes count too. Tables in building blocks are not counted. Nothing else is counted yet, so an absent count does not mean the file has none of the rest.
 
 For Word files, `read` prints:
 
@@ -122,11 +122,11 @@ JSON fields:
   - A `picture` has `on`, `alt`, and `part`. An `equation` has `on`, `part`, and `text`.
   - `slide_notes` has the slide in `on`, and the blocks of the notes follow.
   - A `comment` has `on`, `author`, `date`, `text`, `replies`, and `resolved`.
-- `holds`: counts of what the whole file holds (`tables`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero.
+- `holds`: counts of what the whole file holds (`tables`, `formulas`, `slides_with_notes`, `comments`, `replies`, `hidden_sheets`, or `hidden_slides`), or `{}` when those counts are zero. An array or a data table counts as one formula.
 - `problems`: same fields as `check`, with the `opens` kinds, `unreadable`, `unknown_format`, or `unknown_place`.
 - `not_checked`: items with `part`, `reason`, and optional `element`, `count`, and `characters`.
 
-A row whose shared texts take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a single block that is over the 64 MiB of one run.
+A row whose shared texts and formulas take more than 64 MiB exits `2` with the kind `too_large`. In a Word file, so does a table that takes more than 64 MiB with its texts, link addresses, field names and inner tables. So does a single block that is over the 64 MiB of one run.
 
 ### Places
 
@@ -159,6 +159,7 @@ The limit counts the characters of the blocks, in Markdown and in JSON. It does 
 
 The text after `Continue with` is quoted for a shell. When it ends with `and the same --only`, give the same `--only` and `--slide` again.
 
+- The formulas of a sheet count towards the limit.
 - A single paragraph, cell, or row of a Word or PowerPoint table that is over the limit prints whole.
 - A sheet row that is over the limit prints with the columns that fit, but at least one. A comment below it gives the `--only` that prints the other cells: `<!-- row 5: columns F to Z are not shown. Show them with --only 'Costs!F5:Z5' -->`. `--from` does not reach these cells, so run that `--only` too.
 - A row whose number is not above all earlier rows of its sheet stays in one output with the row before it.
@@ -180,7 +181,7 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 - Empty rows and columns are left out. A cell or row without a reference is counted from the one before it.
 - Markdown shows a number with at most 15 significant digits. JSON has the digits of the file.
 - In Markdown, text has a `'` in front when `edit --set` would refuse it or read it as another type, and when it starts with `'` or `=`. JSON has the exact text.
-- A cell with a formula shows the last stored value. Without a stored value, the cell is left out.
+- A cell with a formula shows the last stored value. Without one, it shows `<!-- not computed -->`. Empty text is a value and shows as `'`.
 - A date prints as `2026-01-05`, a date with a time as `2026-01-05 10:30:00`, a time as `10:30:00`, and a duration as `37:30:00`. A date has a time when its cell format shows only a time or when its number has a fraction.
 - Times are rounded to whole seconds. JSON has the exact number of the file in `stored`.
 - A date or time prints as its number when Excel has no real date for it, such as a negative number or a day after 9999-12-31. In a workbook that counts days from 1900, so do 0 in a date format and 60 (Excel's false 1900-02-29). In one that counts from 1904, 0 is 1904-01-01 and 60 is a date.
@@ -188,9 +189,21 @@ Each worksheet is one table with its real column letters and row numbers. Hidden
 - An error prints as itself, such as `#N/A`. A picture in a cell or another rich value prints as `<!-- rich value -->`, because Excel stores it as an error.
 - Text that does not fit the type of its cell prints as it is stored.
 
+After the rows of a sheet, Markdown has one comment with the formulas of the cells that it shows:
+
+```markdown
+<!-- formulas: B4 =SUM(B2:B3); C2:C9 =A2*B2; array E1:F2 =A1:B2*2; data table B5:D9 =TABLE(B1,B2) -->
+```
+
+- `C2:C9 =A2*B2` is the formula of `C2`, filled over the range, so `C3` has `=A3*B3`. Cells share an entry when they touch and their formulas are filled copies.
+- `array` and `data table` name the whole range that one formula gives values to. `edit --set` refuses these cells. `TABLE` lists the row input cell and the column input cell. When the first cell of the range is not shown, the entry has no formula.
+- Formulas use the form that `edit --set` takes, without the `_xlfn.` and `_xlpm.` prefixes that Excel stores. `edit --set` still refuses some formulas that a file can hold. `ANCHORARRAY(A1)` stands for `A1#`, and `SINGLE(A1)` stands for `@A1`.
+- In JSON, each cell with a formula is an object such as `{"value": 20, "formula": "=A3*$B3"}` with its own formula worked out. A date, time, duration, error, or rich value keeps its key beside `formula`. Without `value` or another value key, the file holds no result. Each cell of an array or a data table also has `"array": "E1:F2"` or `"data_table": "B5:D9"`. Only the first cell has `formula`. JSON has no separate block for formulas.
+
 In a worksheet, in the list of shared texts, and in the workbook part, `not_checked` names each kind of element that Solstice does not read, with its count. It names:
 
-- Formulas, cells whose date or time prints as a number, and cells whose place or value is not valid.
+- Formulas whose text the file does not hold, cells whose date or time prints as a number, and cells whose place or value is not valid.
+- Stored values that can be old when the file asks for a new calculation, such as after `edit --set`.
 - Merged cells, hidden rows and columns, links, defined names, and page headers and footers.
 - Rules for data validation, conditional formats, filters, sparklines, embedded objects, and form controls.
 - Text that is struck through, raised, or lowered inside a cell. The text is printed, but not its look. A look that the style of a whole cell gives is not named.

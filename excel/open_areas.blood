@@ -1,0 +1,51 @@
+namespace solstice.excel
+
+@derive(Copy)
+priv struct OpenArea { top: u64, bottom: u64, number: u64 }
+
+/// Finds the area that was added last around a cell, for cells that come row by row. It is a segment tree over the columns, one for each `list`.
+struct OpenAreas { priv places: std.BTreeMap<u64, u64> = std.BTreeMap.new(), priv stacks: Vec<Vec<OpenArea>> = [] }
+
+priv fn OpenAreas.push(mut o: OpenAreas, key: u64, area: OpenArea) {
+    let place = o.places.get_cloned(key) ?? o.stacks.len()
+    if place == o.stacks.len() {
+        o.places.insert(key, place)
+        o.stacks.push([])
+    }
+    o.stacks[place].push(area)
+}
+
+fn OpenAreas.add(mut o: OpenAreas, list: u64, area: Area, number: u64) {
+    let open = OpenArea { top: area.top, bottom: area.bottom, number }
+    let base = list * 2 * MAX_COLUMN
+    let from = MAX_COLUMN + area.left - 1
+    let to = MAX_COLUMN + std.num.min(area.right, MAX_COLUMN)
+    while from < to {
+        if from % 2 == 1 {
+            o.push(base + from, open)
+            from += 1
+        }
+        if to % 2 == 1 {
+            to -= 1
+            o.push(base + to, open)
+        }
+        from /= 2
+        to /= 2
+    }
+}
+
+fn OpenAreas.last_around(mut o: OpenAreas, list: u64, at: Cell) -> Option<u64> {
+    let last: Option<u64> = .None
+    let node = if o.stacks.is_empty() { 0 } else { MAX_COLUMN + at.col - 1 }
+    while node > 0 {
+        if o.places.get_cloned(list * 2 * MAX_COLUMN + node) is .Some(place) {
+            while !o.stacks[place].is_empty() && o.stacks[place][o.stacks[place].len() - 1].bottom < at.row { let _ = o.stacks[place].pop() ?? OpenArea { top: 0, bottom: 0, number: 0 } }
+            if !o.stacks[place].is_empty() {
+                let open = o.stacks[place][o.stacks[place].len() - 1]
+                if open.top <= at.row && (last ?? 0) <= open.number { last = .Some(open.number) }
+            }
+        }
+        node /= 2
+    }
+    last
+}
