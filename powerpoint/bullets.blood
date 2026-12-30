@@ -9,10 +9,7 @@ struct Font { name: str, is_symbol: bool }
 
 /// The looks of text that change its meaning. `.None` is what the style below decides.
 @derive(Eq)
-struct TextStyle { is_struck: Option<bool> = .None, shift: Option<Shift> = .None, latin: Option<Font> = .None, symbol: Option<Font> = .None }
-
-@derive(Copy, Eq)
-enum Shift { Level, Raised, Lowered }
+struct TextStyle { is_struck: Option<bool> = .None, shift: Option<solstice.Shift> = .None, latin: Option<Font> = .None, symbol: Option<Font> = .None }
 
 /// `Off` is a paragraph without a bullet.
 @derive(Eq)
@@ -52,7 +49,7 @@ priv fn font_of(tag: solstice.Tag) -> Option<Font> {
 }
 
 /// Reads a baseline such as `30000`, `-25%` or `0`.
-priv fn shift_of(value: str) -> Shift {
+priv fn shift_of(value: str) -> solstice.Shift {
     if !std.bytes.of_str(value).any({ b => b >= '1' && b <= '9' }) { .Level } else if value.trim().starts_with("-") { .Lowered } else { .Raised }
 }
 

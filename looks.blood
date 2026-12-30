@@ -1,0 +1,51 @@
+namespace solstice
+
+/// The most bytes of the word before a raised or lowered text.
+const MAX_BESIDE: u64 = 60
+
+@derive(Copy, Eq)
+pub enum Shift { Level, Raised, Lowered }
+
+/// The looks of the text from one offset to the next. `font` is the name of a symbol font.
+pub struct LookMark { pub from: u64, pub to: u64, pub is_struck: bool = false, pub is_hidden: bool = false, pub shift: Shift = .Level, pub font: Option<str> = .None }
+
+pub fn is_symbol_code(c: u32) -> bool { c >= 0xF000 && c <= 0xF0FF }
+
+/// The end of the marks from the one at `at` that look the same.
+priv fn marks_end(marks: Vec<LookMark>, at: u64, is_same: (LookMark, LookMark) -> bool) -> u64 {
+    let end = at + 1
+    while end < marks.len() && is_same(marks[end], marks[at]) { end += 1 }
+    marks[end - 1].to
+}
+
+priv fn word_before(text: str, at: u64) -> str {
+    let word = ""
+    for c in text[text.floor_char_boundary(at - std.num.min(at, MAX_BESIDE))..at].trim().chars() {
+        if std.text.is_whitespace(c) { word = "" } else { word.push_char(c) }
+    }
+    word
+}
+
+/// The looks that change the meaning, in the order of the text. `marks` cover all of it in that order. A baseline that all of the text has is none.
+pub fn looks_of(text: str, marks: Vec<LookMark>) -> Vec<NamedLook> {
+    let seen: Vec<Shift> = []
+    for m in marks {
+        if text[m.from..m.to].trim() != "" && !seen.contains(m.shift) { seen.push(m.shift) }
+    }
+    let looks: Vec<NamedLook> = []
+    for i in 0..marks.len() {
+        let from = marks[i].from
+        if marks[i].is_struck && (i == 0 || !marks[i - 1].is_struck) { add_look(mut looks, .Struck, text[from..marks_end(marks, i, { a, b => a.is_struck == b.is_struck })].clone(), "") }
+        if marks[i].is_hidden && (i == 0 || !marks[i - 1].is_hidden) { add_look(mut looks, .Hidden, text[from..marks_end(marks, i, { a, b => a.is_hidden == b.is_hidden })].clone(), "") }
+        if seen.len() > 1 && !(marks[i].shift is .Level) && (i == 0 || marks[i - 1].shift != marks[i].shift) {
+            let end = marks_end(marks, i, { a, b => a.shift == b.shift })
+            add_look(mut looks, if marks[i].shift is .Raised { .Raised } else { .Lowered }, text[from..end].clone(), word_before(text, from))
+        }
+        if marks[i].font is .Some(font) && (i == 0 || marks[i - 1].font != marks[i].font) { add_look(mut looks, .SymbolFont, text[from..marks_end(marks, i, { a, b => a.font == b.font })].clone(), font) }
+    }
+    looks
+}
+
+priv fn add_look(mut looks: Vec<NamedLook>, kind: LookKind, text: str, with: str) {
+    if text.trim() != "" { looks.push(NamedLook { kind, text: text.trim_matches("\n"), with: with.clone() }) }
+}

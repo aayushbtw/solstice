@@ -716,17 +716,25 @@ priv fn rows_shown(shown: Option<(u64, u64)>) -> str {
 
 priv fn columns_named(first: u64, last: u64) -> str { if first == last { "column ${column_name(first)}" } else { "columns ${column_name(first)} to ${column_name(last)}" } }
 
-priv fn change_text(kind: ChangeKind, text: str, before: str, is_paragraph_end: bool) -> str {
+priv fn change_text(on: Option<Place>, kind: ChangeKind, text: str, before: str, is_paragraph_end: bool, link: ChangeLink) -> str {
     let verb = match kind {
         .Insertion => "inserted",
         .Deletion => "deleted",
         .Move => "moved",
         .Formatting => "changed the formatting",
     }
-    let link = if kind is .Formatting { " of" } else { "" }
-    if is_paragraph_end { return "$verb$link the end of the paragraph${if kind is .Deletion { ", so Word joins it with the next one" } else { "" }}" }
-    if text == "" { return verb }
-    "$verb$link ${beside(text, "before", before)}"
+    let things: Vec<str> = []
+    if text != "" { things.push(beside(text, "before", before)) }
+    if is_paragraph_end { things.push("the end of the paragraph") }
+    if things.is_empty() && on is .Some(p) && cells_of(p) is .Some(cells) { things.push(if cells is .Rows { .. } { "the row" } else { "the cell" }) }
+    if things.is_empty() { return verb }
+    let rest = match link {
+        .None => "",
+        .JoinedWith(at) => ", so Word joins ${if on is .Some(p) { p.name() } else { "it" }} with ${at.name()}",
+        .MovedTo(at) => " to ${at.name()}",
+        .MovedFrom(at) => " here from ${at.name()}",
+    }
+    "$verb${if kind is .Formatting { " of" } else { "" }} ${std.text.join(things, " and ")}$rest"
 }
 
 priv fn block_line(b: Block) -> str {
@@ -739,9 +747,9 @@ priv fn block_line(b: Block) -> str {
             for r in replies { lines.push(comment_line(with_text(signed("reply", r.author, r.date), r.text))) }
             std.text.join(lines, "\n")
         },
-        .Change { on, kind, author, date, text, before, is_paragraph_end } => {
+        .Change { on, kind, author, date, text, before, is_paragraph_end, link } => {
             let start = signed(on_place("change${if on is .Some(_) { " in" } else { "" }}", on), author, date)
-            comment_line("$start: ${change_text(kind, text, before, is_paragraph_end)}")
+            comment_line("$start: ${change_text(on, kind, text, before, is_paragraph_end, link)}")
         },
         .Table { rows, merged, shown, shown_columns, .. } => {
             let extent = if shown is .Some(_) { "${rows_shown(shown)} of $rows" } else if rows == 1 { "all 1 row" } else { "all $rows rows" }

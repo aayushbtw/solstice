@@ -21,7 +21,7 @@ SHAPES: Dict[str, Any] = {
     "at": str, "type": str, "text": str, "edit": bool, "level": int, "label": str, "links": [{"text": str, "to": str}], "notes": [str],
     "pictures": [{"alt": str, "part": str}], "looks": [{"kind": str, "text": str, "with": str}], "fields": [{"code": str, "text": str}],
     "mark": str, "on": str, "author": str, "date": str, "about": str, "about_cut": bool, "remark": str, "replies": [{"author": str, "date": str, "text": str}], "resolved": bool,
-    "kind": str, "before": str, "paragraph_end": bool, "rows": int, "columns": int, "merged": [str], "pages": str, "shown": bool,
+    "kind": str, "before": str, "paragraph_end": bool, "joined_with": str, "to": str, "from": str, "rows": int, "columns": int, "merged": [str], "pages": str, "shown": bool,
     "alt": str, "part": str, "title": str, "cells": dict,
 }
 OF_EVERY_BLOCK = "at type text edit"
@@ -30,7 +30,7 @@ FIELDS = {
     name: frozenset(f"{OF_EVERY_BLOCK} {fields}".split())
     for name, fields in {
         "heading": OF_PARAGRAPH, "paragraph": OF_PARAGRAPH, "list_item": OF_PARAGRAPH, "footnote": OF_PARAGRAPH + " mark on remark", "endnote": OF_PARAGRAPH + " mark on remark",
-        "comment": "on author date about about_cut replies resolved", "change": "on kind author date before paragraph_end", "table": "rows columns merged",
+        "comment": "on author date about about_cut replies resolved", "change": "on kind author date before paragraph_end joined_with to from", "table": "rows columns merged",
         "text_box": "on", "header": "pages shown", "footer": "pages shown", "picture": "on alt part", "chart": "on kind title part", "diagram": "on part", "equation": "on part",
     }.items()
 }

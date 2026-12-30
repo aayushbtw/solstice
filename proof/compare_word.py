@@ -576,6 +576,7 @@ class Comparison:
         on, kind = block.get("on", ""), block.get("kind", "")
         if kind not in ("insertion", "deletion", "move", "formatting"):
             return self.find_fault(on or "blocks", f"the kind of change {short(kind)} is not in the design")
+        self.check_change_links(block)
         key = on, kind, block.get("author", "")
         self.budget.keep(100 if key in self.changes else 900)
         for name in ("text", "date", "author", "on"):
@@ -592,6 +593,23 @@ class Comparison:
             self.budget.work(len(text) // 4)
             if bare(before or words) not in bare(text):
                 self.find_fault(on or "blocks", f"a change is {'before' if before else 'on'} {short(before or words)}, which is not in the paragraph")
+
+    def check_change_links(self, block: Dict[str, Any]) -> None:
+        """The other paragraph of a deleted paragraph mark or of a move."""
+        on, home = block.get("on", ""), self.find(block.get("on", ""))
+        for name in ("joined_with", "to", "from"):
+            if name not in block:
+                continue
+            found = self.find(block[name])
+            if not found or not isinstance(found.spot, Paragraph):
+                self.find_fault(on or "blocks", f"a change has `{name}` {short(block[name])}, and the file has no such paragraph")
+            elif name != "joined_with":
+                if block["kind"] != "move":
+                    self.find_fault(on or "blocks", f"a change that is no move has `{name}`")
+            elif block["kind"] != "deletion" or not block.get("paragraph_end"):
+                self.find_fault(on or "blocks", "a change that does not delete the paragraph mark has `joined_with`")
+            elif not home or not isinstance(home.spot, Paragraph) or found.spot.story is not home.spot.story or found.spot.number <= home.spot.number:
+                self.find_fault(on or "blocks", f"the output joins it with {short(block[name])}, which is no later paragraph of its part")
 
     def add_picture(self, block: Dict[str, Any], _: Optional[Cell]) -> None:
         found = self.find(block.get("on", ""))

@@ -735,6 +735,25 @@ class Words(Case):
         self.assert_same(row, output([*blocks, {"type": "change", "on": "t1!1", "kind": "deletion", "author": "Ben", "date": "2026-05-02"}]))
         self.assert_different(row, output(blocks), "t1!1: the deletion of the row or a cell in it by Ben is lost")
 
+    def test_other_paragraph_of_a_change(self) -> None:
+        end = f'<w:pPr><w:rPr>{changed("del", "Ben", "")}</w:rPr></w:pPr>'
+        files = word_file(p(r("a")) + p(end + r("b")) + p(r("c")) + p(changed("moveFrom", "Ben", r("d"))) + p(changed("moveTo", "Ben", r("d"))), (("rId1", "header", "header1.xml"),), {"word/header1.xml": root("hdr", p() * 4)})
+        blocks = [para("p1", "a"), para("p2", "b"), para("p3", "c"), para("p5", "d")]
+
+        def tell(joined: Block, moved: Block, back: Block) -> str:
+            return output([*blocks, told("p2", "deletion", "Ben", **{"paragraph_end": True, **joined}), told("p4", "move", "Ben", "d", **moved), told("p5", "move", "Ben", "d", **back)])
+
+        self.assert_same(files, tell({}, {}, {}))
+        self.assert_same(files, tell({"joined_with": "p3"}, {"to": "p5"}, {"from": "p4"}))
+        for joined, moved, back, want in (
+            ({"joined_with": "p9"}, {}, {}, 'p2: a change has `joined_with` "p9", and the file has no such paragraph'), ({"joined_with": "t1"}, {}, {}, "p2: a change has `joined_with`"),
+            ({"joined_with": "p1"}, {}, {}, 'p2: the output joins it with "p1", which is no later paragraph of its part'), ({"joined_with": "p2"}, {}, {}, 'p2: the output joins it with "p2"'),
+            ({"joined_with": "header1.p3"}, {}, {}, 'p2: the output joins it with "header1.p3"'), ({"to": "p3"}, {}, {}, "p2: a change that is no move has `to`"),
+            ({}, {"to": "p9"}, {}, 'p4: a change has `to` "p9"'), ({}, {}, {"from": "p9"}, 'p5: a change has `from` "p9"'),
+            ({}, {"joined_with": "p5"}, {}, "p4: a change that does not delete the paragraph mark has `joined_with`"), ({"joined_with": 3}, {}, {}, "p2: `joined_with` is not of the right type"),
+        ):
+            self.assert_different(files, tell(joined, moved, back), want)
+
     def test_row_told_by_a_paragraph_in_it(self) -> None:
         deleted_mark = p(f'<w:pPr><w:rPr>{changed("del", "Ben", "")}</w:rPr></w:pPr>')
         inner_table = tbl(1, tr(tc(p(changed("del", "Ben", '<w:r><w:delText>old</w:delText></w:r>')))))

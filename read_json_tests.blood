@@ -114,6 +114,7 @@ test "every other block has its type and fields" {
     check_body(.Comment { text: "a", is_resolved: true, replies: [Reply { author: "Ben", text: "b" }] }, "{\"type\": \"comment\", \"text\": \"a\", \"replies\": [{\"author\": \"Ben\", \"text\": \"b\"}], \"resolved\": true, \"edit\": false}")?
     for (kind, name) in [(ChangeKind.Insertion, "insertion"), (.Deletion, "deletion"), (.Move, "move"), (.Formatting, "formatting")] { check_body(.Change { kind, text: "\n" }, "{\"type\": \"change\", \"kind\": \"$name\", \"text\": \"\\n\", \"edit\": false}")? }
     check_body(.Change { kind: .Deletion, is_paragraph_end: true }, "{\"type\": \"change\", \"kind\": \"deletion\", \"paragraph_end\": true, \"edit\": false}")?
+    for (link, key) in [(ChangeLink.JoinedWith(sure_place("p6")), "joined_with"), (.MovedTo(sure_place("p6")), "to"), (.MovedFrom(sure_place("p6")), "from")] { check_body(.Change { kind: .Move, text: "a", link: link.clone() }, "{\"type\": \"change\", \"kind\": \"move\", \"text\": \"a\", \"$key\": \"p6\", \"edit\": false}")? }
     check_body(.Table { rows: 9, columns: 2, shown: .Some((2, 3)) }, "{\"type\": \"table\", \"rows\": 9, \"columns\": 2}")?
     check_body(.Sheet { name: "Old prices", range: .Some(an_area("A1:B1")), is_hidden: true, columns: [1] }, "{\"type\": \"sheet\", \"name\": \"Old prices\", \"range\": \"A1:B1\", \"hidden\": true}")?
     check_body(.Sheet { name: "Costs" }, "{\"type\": \"sheet\", \"name\": \"Costs\"}")?
